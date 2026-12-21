@@ -119,7 +119,10 @@ def _find_bin(name: str) -> str:
     return shutil.which(name) or name
 
 
-def _discover_codex_models() -> list[dict[str, str]]:
+_EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
+
+
+def _discover_codex_models() -> list[dict[str, Any]]:
     cache_file = HOME / ".codex" / "models_cache.json"
     cfg_file = HOME / ".codex" / "config.toml"
     configured_default: str | None = None
@@ -130,48 +133,199 @@ def _discover_codex_models() -> list[dict[str, str]]:
                 configured_default = m.group(1)
         except Exception:
             pass
-    found: list[str] = []
+
+    items_by_id: dict[str, dict[str, Any]] = {}
+    ordered_ids: list[str] = []
     if cache_file.exists():
         try:
-            text = cache_file.read_text(encoding="utf-8", errors="replace")
-            raw = set(re.findall(r'"((?:gpt-|o[0-9]|codex-)[^"]+)"', text))
-            found = sorted(
-                [m for m in raw if len(m) < 40 and not m.endswith("-auto-review") and m != "gpt-reserve"],
-                reverse=True,
-            )
+            data = json.loads(cache_file.read_text(encoding="utf-8", errors="replace"))
+            for entry in data.get("models") or []:
+                if not isinstance(entry, dict):
+                    continue
+                slug = str(entry.get("slug") or "").strip()
+                if not slug or slug == "gpt-reserve" or slug.endswith("-auto-review"):
+                    continue
+                if entry.get("visibility") == "hide" and slug != configured_default:
+                    continue
+                effs = [
+                    str(r.get("effort")).strip()
+                    for r in (entry.get("supported_reasoning_levels") or [])
+                    if isinstance(r, dict) and r.get("effort")
+                ]
+                if not effs:
+                    effs = ["low", "medium", "high", "xhigh"]
+                def_eff = "medium" if "medium" in effs else str(entry.get("default_reasoning_level") or effs[0])
+                if slug not in items_by_id:
+                    ordered_ids.append(slug)
+                items_by_id[slug] = {
+                    "id": slug,
+                    "label": str(entry.get("display_name") or slug).strip(),
+                    "efforts": effs,
+                    "default_effort": def_eff,
+                }
         except Exception:
             pass
+
+    if configured_default and configured_default in items_by_id:
+        ordered_ids = [configured_default] + [x for x in ordered_ids if x != configured_default]
+
+    if ordered_ids:
+        return [items_by_id[x] for x in ordered_ids]
+
+    fallback = ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol"]
     if configured_default:
-        found = [configured_default] + [m for m in found if m != configured_default]
-    if not found:
-        found = ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol"]
-    return [{"id": m, "label": m} for m in found]
+        fallback = [configured_default] + [m for m in fallback if m != configured_default]
+    return [
+        {
+            "id": m,
+            "label": m,
+            "efforts": ["low", "medium", "high", "xhigh"],
+            "default_effort": "medium",
+        }
+        for m in fallback
+    ]
 
 
-def _discover_agy_models() -> list[dict[str, str]]:
+def _group_agy_raw_models(raw_pairs: list[tuple[str, str]]) -> list[dict[str, Any]]:
+    grouped: dict[str, dict[str, Any]] = {}
+    for mid, label in raw_pairs:
+        m = re.match(r"^(.+)-(low|medium|high|xhigh|max)$", mid, re.I)
+        if m:
+            base_id = m.group(1)
+            eff = m.group(2).lower()
+            clean_label = re.sub(r"\s*\((?:low|medium|high|xhigh|max)\)\s*$", "", label, flags=re.I).strip()
+            entry = grouped.setdefault(
+                base_id,
+                {"id": base_id, "label": clean_label or base_id, "variants": {}},
+            )
+            entry["variants"][eff] = mid
+        else:
+            grouped.setdefault(
+                mid,
+                {"id": mid, "label": label or mid, "variants": {}},
+            )
+
+    result: list[dict[str, Any]] = []
+    for entry in grouped.values():
+        variants: dict[str, str] = entry["variants"]
+        if variants:
+            efforts = [e for e in _EFFORT_ORDER if e in variants] + [
+                e for e in variants if e not in _EFFORT_ORDER
+            ]
+            def_eff = "medium" if "medium" in efforts else efforts[0]
+        else:
+            efforts = []
+            def_eff = ""
+        result.append(
+            {
+                "id": entry["id"],
+                "label": entry["label"],
+                "efforts": efforts,
+                "default_effort": def_eff,
+                "variants": variants,
+            }
+        )
+    return result
+
+
+def _discover_agy_models() -> list[dict[str, Any]]:
     agy_bin = _find_bin("agy")
-    models: list[dict[str, str]] = []
+    raw_pairs: list[tuple[str, str]] = []
     try:
         proc = subprocess.run([agy_bin, "models"], capture_output=True, text=True, timeout=12)
         if proc.returncode == 0:
             for line in proc.stdout.splitlines():
                 line = line.strip()
-                if not line or line.startswith("Fetching") or "\t" not in line:
+                if not line or line.startswith("Fetching"):
                     continue
-                mid, label = line.split("\t", 1)
-                models.append({"id": mid.strip(), "label": label.strip()})
+                if "\t" in line:
+                    mid, label = line.split("\t", 1)
+                else:
+                    parts = re.split(r"\s{2,}", line, maxsplit=1)
+                    if len(parts) != 2:
+                        continue
+                    mid, label = parts
+                raw_pairs.append((mid.strip(), label.strip()))
     except Exception:
         pass
-    if not models:
-        models = [
-            {"id": "gemini-4-neon-medium", "label": "Gemini Neon (Medium)"},
-            {"id": "gemini-4-neon-high", "label": "Gemini Neon (High)"},
-            {"id": "gemini-4-carbon-medium", "label": "Gemini Carbon (Medium)"},
-            {"id": "gemini-4-hydrogen-medium", "label": "Gemini Hydrogen (Medium)"},
-            {"id": "claude-opus-5-5-medium", "label": "Claude Opus 5.5 (Medium)"},
-            {"id": "claude-sonnet-5-5-medium", "label": "Claude Sonnet 5.5 (Medium)"},
+    if not raw_pairs:
+        raw_pairs = [
+            ("gemini-4-neon-low", "Gemini Neon (Low)"),
+            ("gemini-4-neon-medium", "Gemini Neon (Medium)"),
+            ("gemini-4-neon-high", "Gemini Neon (High)"),
+            ("gemini-4-neon-xhigh", "Gemini Neon (XHigh)"),
+            ("gemini-4-carbon-low", "Gemini Carbon (Low)"),
+            ("gemini-4-carbon-medium", "Gemini Carbon (Medium)"),
+            ("gemini-4-carbon-high", "Gemini Carbon (High)"),
+            ("gemini-helium-low", "Gemini Helium (Low)"),
+            ("gemini-helium-medium", "Gemini Helium (Medium)"),
+            ("gemini-helium-high", "Gemini Helium (High)"),
+            ("gemini-helium-xhigh", "Gemini Helium (XHigh)"),
+            ("gemini-4-hydrogen-low", "Gemini Hydrogen (Low)"),
+            ("gemini-4-hydrogen-medium", "Gemini Hydrogen (Medium)"),
+            ("gemini-4-hydrogen-high", "Gemini Hydrogen (High)"),
+            ("gemini-4-hydrogen-xhigh", "Gemini Hydrogen (XHigh)"),
+            ("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"),
+            ("gemini-pro-orchestrator", "Orchestrator (Carbon)"),
+            ("claude-opus-5-5-low", "Claude Opus 5.5 (Low)"),
+            ("claude-opus-5-5-medium", "Claude Opus 5.5 (Medium)"),
+            ("claude-opus-5-5-high", "Claude Opus 5.5 (High)"),
+            ("claude-sonnet-5-5-low", "Claude Sonnet 5.5 (Low)"),
+            ("claude-sonnet-5-5-medium", "Claude Sonnet 5.5 (Medium)"),
+            ("claude-sonnet-5-5-high", "Claude Sonnet 5.5 (High)"),
         ]
-    return models
+    return _group_agy_raw_models(raw_pairs)
+
+
+def _pick_closest_agy_effort(variants: dict[str, str], requested: str) -> str:
+    req = (requested or "medium").lower().strip()
+    if req in variants:
+        return req
+    if req in ("max", "ultra", "persistent", "xhigh"):
+        order = ("xhigh", "high", "medium", "low")
+    elif req == "high":
+        order = ("high", "xhigh", "medium", "low")
+    elif req in ("low", "none"):
+        order = ("low", "medium", "high", "xhigh")
+    else:
+        order = ("medium", "high", "low", "xhigh")
+    for cand in order:
+        if cand in variants:
+            return cand
+    return next(iter(variants.keys()))
+
+
+def _resolve_agy_cli_target(model_id: str | None, effort: str | None) -> tuple[str, str, str, str | None]:
+    """Omsætter (base_model, effort) eller legacy variant-ID til præcist agy --model uden --effort-konflikt."""
+    catalog = get_model_catalog(force_refresh=False)
+    agy_prov = next((p for p in catalog.get("providers", []) if p.get("id") == "agy"), None)
+    agy_models = {m["id"]: m for m in (agy_prov.get("models") if agy_prov else [])}
+
+    raw_model = (model_id or "").strip() or (agy_prov.get("default_model") if agy_prov else "gemini-4-neon")
+    raw_effort = (effort or "medium").strip().lower()
+
+    if raw_model in agy_models:
+        entry = agy_models[raw_model]
+        variants = entry.get("variants") or {}
+        if variants:
+            chosen = _pick_closest_agy_effort(variants, raw_effort)
+            return entry["id"], chosen, variants[chosen], None
+        return entry["id"], "", entry["id"], None
+
+    m = re.match(r"^(.+)-(low|medium|high|xhigh|max)$", raw_model, re.I)
+    if m:
+        base_id, suffix_eff = m.group(1), m.group(2).lower()
+        if base_id in agy_models:
+            entry = agy_models[base_id]
+            variants = entry.get("variants") or {}
+            if variants:
+                chosen = _pick_closest_agy_effort(variants, suffix_eff)
+                return entry["id"], chosen, variants[chosen], None
+        return base_id, suffix_eff, raw_model, None
+
+    if "orchestrator" in raw_model.lower():
+        return raw_model, "", raw_model, None
+    return raw_model, raw_effort, raw_model, (raw_effort or None)
 
 
 def get_model_catalog(force_refresh: bool = False) -> dict[str, Any]:
@@ -181,12 +335,24 @@ def get_model_catalog(force_refresh: bool = False) -> dict[str, Any]:
         return _MODELS_CACHE[1]
 
     claude_models = [
-        {"id": "claude-opus-5-6", "label": "Claude Opus 5.6 (Stærkest)"},
-        {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5 (Balanceret)"},
-        {"id": "claude-haiku-4-5", "label": "Claude Haiku 4.5 (Hurtig)"},
-        {"id": "opus", "label": "Claude Opus (auto-nyeste)"},
-        {"id": "sonnet", "label": "Claude Sonnet (auto-nyeste)"},
-        {"id": "haiku", "label": "Claude Haiku (auto-nyeste)"},
+        {
+            "id": "claude-opus-5-6",
+            "label": "Claude Opus 5.6",
+            "efforts": ["low", "medium", "high", "xhigh", "max"],
+            "default_effort": "medium",
+        },
+        {
+            "id": "claude-sonnet-5-5",
+            "label": "Claude Sonnet 5.5",
+            "efforts": ["low", "medium", "high", "xhigh", "max"],
+            "default_effort": "medium",
+        },
+        {
+            "id": "claude-haiku-4-5",
+            "label": "Claude Haiku 4.5",
+            "efforts": ["low", "medium", "high"],
+            "default_effort": "medium",
+        },
     ]
     codex_models = _discover_codex_models()
     agy_models = _discover_agy_models()
@@ -252,8 +418,8 @@ def get_model_catalog(force_refresh: bool = False) -> dict[str, Any]:
                 "name": "Antigravity (agy)",
                 "vendor": "Google",
                 "color": "#60a5fa",
-                "default_model": "gemini-4-neon-medium",
-                "efforts": ["low", "medium", "high", "xhigh", "max"],
+                "default_model": agy_models[0]["id"] if agy_models else "gemini-4-neon",
+                "efforts": ["low", "medium", "high", "xhigh"],
                 "default_effort": "medium",
                 "models": agy_models,
             },
@@ -535,12 +701,17 @@ async def stream_chat_turn(
         is_heavy = (active_model == "best") or len(raw_prompt) > 280 or any(k in raw_prompt.lower() for k in ("arkitektur", "refactor", "debug", "fejl", "byg", "implement"))
         if active_model == "fast" or not is_heavy:
             # Hurtig opgave: vælg den med mest fri kvote
-            ranked = sorted([("codex", "gpt-6.3-astra"), ("agy", "gemini-4-carbon-medium"), ("claude-primary", "claude-haiku-4-5")], key=lambda x: _free(x[0]), reverse=True)
-            active_provider, active_model = ranked[0]
+            ranked = sorted([("codex", "gpt-6.3-astra", "medium"), ("agy", "gemini-4-carbon", "medium"), ("claude-primary", "claude-haiku-4-5", "medium")], key=lambda x: _free(x[0]), reverse=True)
+            active_provider, active_model, active_effort = ranked[0]
         else:
-            ranked = sorted([("claude-primary", "claude-opus-5-6"), ("codex", "gpt-6.3-astra"), ("agy", "gemini-4-neon-high")], key=lambda x: _free(x[0]), reverse=True)
-            active_provider, active_model = ranked[0]
+            ranked = sorted([("claude-primary", "claude-opus-5-6", "high"), ("codex", "gpt-6.3-astra", "high"), ("agy", "gemini-4-neon", "high")], key=lambda x: _free(x[0]), reverse=True)
+            active_provider, active_model, active_effort = ranked[0]
         routed_note = f"Auto-Router valgte {active_provider} / {active_model}"
+
+    agy_cli_model: str | None = None
+    agy_cli_effort: str | None = None
+    if active_provider == "agy":
+        active_model, active_effort, agy_cli_model, agy_cli_effort = _resolve_agy_cli_target(active_model, active_effort)
 
     # Indsæt evt. projekt-instruktioner hvis chatten hører til et projekt
     proj_instr = ""
@@ -669,24 +840,25 @@ async def stream_chat_turn(
         cmd.append(final_prompt)
 
     elif active_provider == "agy":
-        agy_mode = "plan" if active_mode == "plan" else ("accept-edits" if active_mode in ("accept-edits", "manual") else "auto")
         cmd = [
             _find_bin("agy"),
             "-p",
             final_prompt,
             "--output-format",
             "stream-json",
-            "--mode",
-            agy_mode,
         ]
-        if active_mode == "auto":
+        if active_mode == "plan":
+            cmd.extend(["--mode", "plan"])
+        elif active_mode == "auto":
             cmd.append("--dangerously-skip-permissions")
+        else:
+            cmd.extend(["--mode", "accept-edits"])
         if existing_session_id and not switched_provider:
             cmd.extend(["--conversation", existing_session_id])
-        if active_model:
-            cmd.extend(["--model", active_model])
-        if active_effort:
-            cmd.extend(["--effort", active_effort])
+        if agy_cli_model:
+            cmd.extend(["--model", agy_cli_model])
+        if agy_cli_effort:
+            cmd.extend(["--effort", agy_cli_effort])
     else:
         yield f"data: {json.dumps({'type': 'error', 'message': f'Ukendt udbyder: {active_provider}'})}\n\n"
         return
@@ -696,7 +868,7 @@ async def stream_chat_turn(
     tools_log: list[dict[str, Any]] = []
     thinking_parts: list[str] = []
     new_session_id = existing_session_id
-    used_model = active_model
+    used_model = agy_cli_model or active_model
     usage_info: dict[str, Any] = {}
     stderr_lines: list[str] = []
 

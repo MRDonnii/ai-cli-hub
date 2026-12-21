@@ -79,11 +79,80 @@
     return chatState.catalog.providers.find((p) => p.id === pid) || chatState.catalog.providers[0];
   }
 
+  const EFFORT_LABELS = {
+    low: 'Low',
+    medium: 'Medium',
+    high: 'High',
+    xhigh: 'XHigh',
+    max: 'Max',
+    ultra: 'Ultra',
+    persistent: 'Persistent',
+  };
+
+  function fmtEffortLabel(ef) {
+    return EFFORT_LABELS[ef] || ef;
+  }
+
+  function normalizeSavedModelAndEffort(prov, rawModel, rawEffort) {
+    let model = String(rawModel || '').trim();
+    let effort = String(rawEffort || '').trim().toLowerCase();
+    const claudeAliases = {
+      opus: 'claude-opus-5-6',
+      sonnet: 'claude-sonnet-5-5',
+      haiku: 'claude-haiku-4-5',
+    };
+    if (claudeAliases[model] && (prov?.models || []).some((m) => m.id === claudeAliases[model])) {
+      model = claudeAliases[model];
+    }
+    if (model && !(prov?.models || []).some((m) => m.id === model)) {
+      const match = model.match(/^(.+)-(low|medium|high|xhigh|max)$/i);
+      if (match && (prov?.models || []).some((m) => m.id === match[1])) {
+        model = match[1];
+        effort = match[2].toLowerCase();
+      }
+    }
+    return { model, effort };
+  }
+
+  function syncEffortSelector(prov, modelId, preferredEffort) {
+    const eSel = $('chat-effort');
+    if (!eSel || !prov) return;
+    const modelObj = (prov.models || []).find((m) => m.id === modelId);
+    const efforts = Array.isArray(modelObj?.efforts) ? modelObj.efforts : (prov.efforts || []);
+    const defEffort = (modelObj && Object.prototype.hasOwnProperty.call(modelObj, 'default_effort'))
+      ? modelObj.default_effort
+      : (prov.default_effort || efforts[0] || '');
+
+    if (!efforts.length) {
+      eSel.innerHTML = '<option value="">Effort: Auto</option>';
+      eSel.value = '';
+      eSel.disabled = true;
+      return;
+    }
+
+    eSel.disabled = false;
+    eSel.innerHTML = efforts.map((ef) =>
+      `<option value="${esc(ef)}">Effort: ${esc(fmtEffortLabel(ef))}</option>`
+    ).join('');
+
+    const pref = String(preferredEffort || '').toLowerCase();
+    if (pref && efforts.includes(pref)) {
+      eSel.value = pref;
+    } else if (['max', 'ultra', 'persistent', 'xhigh'].includes(pref)) {
+      eSel.value = ['xhigh', 'high', 'medium', 'low'].find((x) => efforts.includes(x)) || defEffort || efforts[0];
+    } else if (pref === 'high') {
+      eSel.value = ['high', 'xhigh', 'medium', 'low'].find((x) => efforts.includes(x)) || defEffort || efforts[0];
+    } else if (pref === 'low') {
+      eSel.value = ['low', 'medium', 'high'].find((x) => efforts.includes(x)) || defEffort || efforts[0];
+    } else {
+      eSel.value = (defEffort && efforts.includes(defEffort)) ? defEffort : efforts[0];
+    }
+  }
+
   function populateModelSelectors(selectedProvider, selectedModel, selectedEffort) {
     const pSel = $('chat-provider');
     const mSel = $('chat-model');
-    const eSel = $('chat-effort');
-    if (!pSel || !chatState.catalog.providers.length) return;
+    if (!pSel || !mSel || !chatState.catalog.providers.length) return;
 
     pSel.innerHTML = chatState.catalog.providers.map((p) =>
       `<option value="${esc(p.id)}">${esc(p.name)}</option>`
@@ -91,19 +160,18 @@
     const prov = providerInfo(selectedProvider || pSel.value);
     pSel.value = prov.id;
 
+    const norm = normalizeSavedModelAndEffort(prov, selectedModel, selectedEffort);
+
     mSel.innerHTML = prov.models.map((m) =>
       `<option value="${esc(m.id)}">${esc(m.label)}</option>`
     ).join('');
-    if (selectedModel && prov.models.some((m) => m.id === selectedModel)) {
-      mSel.value = selectedModel;
+    if (norm.model && prov.models.some((m) => m.id === norm.model)) {
+      mSel.value = norm.model;
     } else {
-      mSel.value = prov.default_model;
+      mSel.value = prov.default_model || (prov.models[0]?.id || '');
     }
 
-    eSel.innerHTML = prov.efforts.map((ef) =>
-      `<option value="${esc(ef)}">Effort: ${esc(ef)}</option>`
-    ).join('');
-    eSel.value = (selectedEffort && prov.efforts.includes(selectedEffort)) ? selectedEffort : prov.default_effort;
+    syncEffortSelector(prov, mSel.value, norm.effort);
   }
 
   function populateChatProjects(selectedCwd) {
@@ -320,7 +388,8 @@
     const p = providerInfo(m.provider);
     const metaParts = [];
     if (!isUser) {
-      metaParts.push(`<span class="badge badge-muted" style="border-left:3px solid ${esc(p?.color || '#60a5fa')}">${esc(p?.name || m.provider)} · ${esc(m.model || 'default')}</span>`);
+      const effTag = (m.effort && !/-(low|medium|high|xhigh|max)$/i.test(m.model || '')) ? ` · ${esc(m.effort)}` : '';
+      metaParts.push(`<span class="badge badge-muted" style="border-left:3px solid ${esc(p?.color || '#60a5fa')}">${esc(p?.name || m.provider)} · ${esc(m.model || 'default')}${effTag}</span>`);
       if (m.duration_ms) metaParts.push(`<span>${(m.duration_ms / 1000).toFixed(1)}s</span>`);
       if (m.usage?.output_tokens) metaParts.push(`<span>${m.usage.output_tokens} out tok</span>`);
     } else {
@@ -871,6 +940,11 @@
 
   $('chat-provider')?.addEventListener('change', () => {
     populateModelSelectors($('chat-provider').value, null, $('chat-effort').value);
+    if (chatState.activeChat) {
+      chatState.activeChat.provider = $('chat-provider').value;
+      chatState.activeChat.model = $('chat-model').value;
+      chatState.activeChat.effort = $('chat-effort').value;
+    }
     if (chatState.activeChatId) {
       api(`/api/chats/${chatState.activeChatId}`, {
         method: 'PATCH',
@@ -884,10 +958,31 @@
   });
 
   $('chat-model')?.addEventListener('change', () => {
+    const prov = providerInfo($('chat-provider')?.value);
+    syncEffortSelector(prov, $('chat-model').value, $('chat-effort')?.value);
+    if (chatState.activeChat) {
+      chatState.activeChat.model = $('chat-model').value;
+      chatState.activeChat.effort = $('chat-effort').value;
+    }
     if (chatState.activeChatId) {
       api(`/api/chats/${chatState.activeChatId}`, {
         method: 'PATCH',
-        body: JSON.stringify({ model: $('chat-model').value }),
+        body: JSON.stringify({
+          model: $('chat-model').value,
+          effort: $('chat-effort').value,
+        }),
+      }).catch(() => {});
+    }
+  });
+
+  $('chat-effort')?.addEventListener('change', () => {
+    if (chatState.activeChat) {
+      chatState.activeChat.effort = $('chat-effort').value;
+    }
+    if (chatState.activeChatId) {
+      api(`/api/chats/${chatState.activeChatId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ effort: $('chat-effort').value }),
       }).catch(() => {});
     }
   });
