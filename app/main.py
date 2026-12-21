@@ -45,6 +45,7 @@ from app.chat_manager import (
     load_chat,
     save_upload,
     stream_chat_turn,
+    stream_team_turn,
     update_chat_settings,
     upsert_chat_project,
 )
@@ -103,7 +104,7 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="AI CLI Hub", version="3.0.0", lifespan=lifespan)
+app = FastAPI(title="AI CLI Hub", version="3.1.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
@@ -181,6 +182,21 @@ class DualCompareBody(BaseModel):
     left_model: str = ""
     right_provider: str
     right_model: str = ""
+
+
+class TeamAgentSpec(BaseModel):
+    role: str
+    provider: str
+    model: str = ""
+    mode: str = "auto"
+    instructions: str = ""
+
+
+class TeamRunBody(BaseModel):
+    prompt: str
+    strategy: str = "pipeline"
+    cwd: str | None = None
+    agents: list[TeamAgentSpec]
 
 
 class GitCommitBody(BaseModel):
@@ -678,6 +694,24 @@ async def api_chat_compare(body: DualCompareBody, _user: str = Depends(get_curre
         _run_one(body.right_provider, body.right_model),
     )
     return {"left": left, "right": right}
+
+
+@app.post("/api/chats/{chat_id}/team")
+async def api_chat_team(chat_id: str, body: TeamRunBody, _user: str = Depends(get_current_user)):
+    if not body.prompt.strip() or not body.agents:
+        raise HTTPException(status_code=400, detail="Angiv opgave og mindst én agent")
+    gen = stream_team_turn(
+        chat_id=chat_id,
+        task_prompt=body.prompt,
+        agents=[a.model_dump() for a in body.agents],
+        strategy=body.strategy,
+        cwd=body.cwd,
+    )
+    return StreamingResponse(
+        gen,
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 # --- Git & Workspace Panel ---

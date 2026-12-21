@@ -14,6 +14,7 @@
   <link rel="stylesheet" href="/static/chat.css" />
   <link rel="stylesheet" href="/static/usage.css" />
   <link rel="stylesheet" href="/static/v3.css" />
+  <link rel="stylesheet" href="/static/v31.css" />
 </head>
 <body>
   <!-- LOGIN OVERLAY -->
@@ -50,48 +51,48 @@
       </div>
 
       <nav class="nav">
-        <button class="nav-item active" data-view="dashboard">
+        <button class="nav-item active" data-view="dashboard" title="Oversigt">
           <span class="nav-ic">⚡</span><span>Oversigt</span>
         </button>
-        <button class="nav-item" data-view="chat">
+        <button class="nav-item" data-view="chat" title="Chat-Agent">
           <span class="nav-ic">💬</span><span>Chat-Agent</span>
           <span class="pill" id="nav-chat-count">0</span>
         </button>
-        <button class="nav-item" data-view="history">
+        <button class="nav-item" data-view="history" title="Alle Samtaler">
           <span class="nav-ic">🗂️</span><span>Alle Samtaler</span>
           <span class="pill" id="nav-hist-count">0</span>
         </button>
-        <button class="nav-item" data-view="usage">
+        <button class="nav-item" data-view="usage" title="Forbrug &amp; Abonnementer">
           <span class="nav-ic">📊</span><span>Forbrug &amp; Abn.</span>
         </button>
-        <button class="nav-item" data-view="skills">
+        <button class="nav-item" data-view="skills" title="Skills">
           <span class="nav-ic">🧩</span><span>Skills</span>
         </button>
-        <button class="nav-item" data-view="mcp">
+        <button class="nav-item" data-view="mcp" title="MCP-kontrolpanel">
           <span class="nav-ic">🔌</span><span>MCP</span>
         </button>
-        <button class="nav-item" data-view="schedules">
+        <button class="nav-item" data-view="schedules" title="Planlagte opgaver">
           <span class="nav-ic">🕒</span><span>Planlagt</span>
         </button>
-        <button class="nav-item" data-view="terminal">
+        <button class="nav-item" data-view="terminal" title="Terminal">
           <span class="nav-ic">⌘</span><span>Terminal</span>
           <span class="pill" id="nav-sess-count">0</span>
         </button>
-        <button class="nav-item" data-view="remote">
+        <button class="nav-item" data-view="remote" title="Remote Control">
           <span class="nav-ic">📡</span><span>Remote Control</span>
           <span class="pill" id="nav-rc-count">0</span>
         </button>
-        <button class="nav-item" data-view="accounts">
+        <button class="nav-item" data-view="accounts" title="Konti &amp; Login">
           <span class="nav-ic">🔑</span><span>Konti &amp; Login</span>
         </button>
-        <button class="nav-item" data-view="updates">
+        <button class="nav-item" data-view="updates" title="CLI-opdateringer">
           <span class="nav-ic">⬆</span><span>CLI-opdateringer</span>
           <span class="pill pill-warn hidden" id="nav-upd-badge">!</span>
         </button>
-        <button class="nav-item" data-view="projects">
+        <button class="nav-item" data-view="projects" title="Projekter">
           <span class="nav-ic">📁</span><span>Projekter</span>
         </button>
-        <button class="nav-item" data-view="settings">
+        <button class="nav-item" data-view="settings" title="Indstillinger">
           <span class="nav-ic">⚙</span><span>Indstillinger</span>
         </button>
       </nav>
@@ -109,6 +110,7 @@
       <header class="topbar">
         <button class="icon-btn" id="open-menu-btn" aria-label="Skjul/vis sidemenu" title="Skjul/vis sidemenu (Ctrl+B)">☰</button>
         <div class="topbar-title" id="topbar-title">Oversigt</div>
+        <div class="topbar-usage" id="topbar-usage" title="Live abonnementsforbrug — klik for detaljer"></div>
         <div class="topbar-actions">
           <button class="btn btn-primary btn-sm" id="quick-new-btn">+ Ny session</button>
         </div>
@@ -202,9 +204,25 @@
                 <option value="manual">🛡️ Manuel</option>
               </select>
               <select id="chat-cwd" class="input" title="Projektmappe"></select>
+              <button class="btn btn-ghost btn-sm" id="chat-team-btn" title="Kør flere agenter på samme opgave (Team)">👥 Team</button>
               <button class="btn btn-ghost btn-sm" id="chat-compare-btn" title="Sammenlign 2 AI-modeller side om side">⚔️</button>
+              <button class="btn btn-ghost btn-sm" id="chat-quota-btn" title="Vis live forbrugsgrænser for alle agenter">📊 Kvoter</button>
               <button class="btn btn-ghost btn-sm" id="chat-git-toggle" title="Vis Git diff & Commit-panel">◨ Git</button>
               <button class="btn btn-ghost btn-sm" id="chat-open-term-btn" title="Åbn denne mappe i fuld terminal">⌘</button>
+            </div>
+
+            <!-- FLYDENDE KVOTE-POPOVER I CHATTEN -->
+            <div id="quota-popover" class="quota-popover hidden">
+              <div style="display:flex;align-items:center;justify-content:space-between;">
+                <strong style="font-size:13.5px;">📊 Live forbrugsgrænser</strong>
+                <div class="btn-row">
+                  <button class="btn btn-ghost btn-sm" id="qp-refresh-btn">↻</button>
+                  <button class="icon-btn" style="width:26px;height:26px;font-size:12px;" id="qp-close-btn">✕</button>
+                </div>
+              </div>
+              <div id="quota-popover-body" style="display:flex;flex-direction:column;gap:8px;">
+                <div class="muted">Henter kvoter...</div>
+              </div>
             </div>
 
             <div class="chat-messages" id="chat-messages"></div>
@@ -621,6 +639,37 @@
     </div>
   </div>
 
+  <!-- MODAL: MULTI-AGENT TEAM -->
+  <div id="team-modal" class="modal hidden">
+    <div class="modal-card modal-wide" style="max-width:860px;">
+      <div class="panel-head">
+        <div>
+          <h2>👥 Multi-Agent Team (flere agenter på samme opgave)</h2>
+          <p class="muted">Lad Claude, Codex (GPT) og Antigravity samarbejde i samme chat-tråd — enten i stafet eller parallelt.</p>
+        </div>
+        <button class="icon-btn" id="team-close-btn">✕</button>
+      </div>
+      <div class="form-stack">
+        <div class="two-col">
+          <label>
+            <span>Samarbejdsform</span>
+            <select id="team-strategy" class="input">
+              <option value="pipeline">🔗 Stafet (Agent 1 planlægger → Agent 2 koder → Agent 3 reviewer)</option>
+              <option value="parallel">⚡ Parallelt (alle agenter arbejder samtidig på samme opgave)</option>
+            </select>
+          </label>
+        </div>
+        <div id="team-agents-box" class="form-stack"></div>
+        <label>
+          <span>Fælles opgave til teamet</span>
+          <textarea id="team-prompt" class="input" rows="3" placeholder="Beskriv opgaven som agenterne skal løse sammen..."></textarea>
+        </label>
+        <button type="button" id="team-run-btn" class="btn btn-primary">🚀 Start Multi-Agent Team</button>
+        <div id="team-progress" class="team-progress"></div>
+      </div>
+    </div>
+  </div>
+
   <!-- MODAL: DUAL-AI COMPARE -->
   <div id="compare-modal" class="modal hidden">
     <div class="modal-card modal-wide" style="max-width:960px;">
@@ -667,5 +716,6 @@
   <script src="/static/usage.js"></script>
   <script src="/static/history.js"></script>
   <script src="/static/v3.js"></script>
+  <script src="/static/v31.js"></script>
 </body>
 </html>

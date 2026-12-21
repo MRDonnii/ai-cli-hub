@@ -237,6 +237,8 @@
     $('chat-input')?.focus();
   };
 
+  window.__getActiveChatId = () => chatState.activeChatId;
+
   window.__openChat = async (cid) => {
     const data = await api(`/api/chats/${cid}`);
     chatState.activeChatId = cid;
@@ -455,15 +457,44 @@
     liveRow.innerHTML = `
       <div class="msg-head">
         <span class="badge badge-muted" style="border-left:3px solid ${esc(p?.color || '#60a5fa')}">${esc(p?.name || provider)} · ${esc(model)} · ${esc(mode)}</span>
-        <span id="live-status" class="muted">Tænker...</span>
       </div>
       <div class="msg-bubble">
-        <details class="msg-tools hidden" id="live-tools-wrap"><summary id="live-tools-sum">Trin &amp; værktøjer (0)</summary><div class="msg-tools-list" id="live-tools-list"></div></details>
-        <div class="md-body" id="live-md"><span class="muted">Starter agent...</span></div>
+        <div class="live-activity-card" id="live-act-card">
+          <div class="live-act-head">
+            <span class="pulse-dot"></span>
+            <span id="live-status">Starter agent...</span>
+            <span class="live-act-timer" id="live-timer">0.0s</span>
+          </div>
+          <div class="live-task-list" id="live-task-list">
+            <div class="live-task-item active"><span>⏳</span><span>Analyserer opgave og kontekst...</span></div>
+          </div>
+        </div>
+        <div class="md-body" id="live-md"></div>
       </div>
     `;
     box.appendChild(liveRow);
     box.scrollTop = box.scrollHeight;
+
+    const tStart = Date.now();
+    const timerHandle = setInterval(() => {
+      const el = $('live-timer');
+      if (el) el.textContent = `${((Date.now() - tStart) / 1000).toFixed(1)}s`;
+    }, 200);
+
+    const taskSteps = [];
+    function pushLiveTask(label) {
+      taskSteps.forEach((s) => { s.done = true; });
+      taskSteps.push({ label, done: false });
+      const listEl = $('live-task-list');
+      if (listEl) {
+        listEl.innerHTML = taskSteps.map((s) => `
+          <div class="live-task-item ${s.done ? 'done' : 'active'}">
+            <span>${s.done ? '✅' : '⏳'}</span>
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(s.label)}</span>
+          </div>
+        `).join('');
+      }
+    }
 
     chatState.streaming = true;
     chatState.abortController = new AbortController();
@@ -472,7 +503,6 @@
     $('chat-send-btn').title = 'Læg besked i kø';
 
     let accText = '';
-    let toolCount = 0;
 
     try {
       const res = await fetch(`/api/chats/${chatState.activeChatId}/message`, {
@@ -499,19 +529,18 @@
           const ev = JSON.parse(line.slice(5).trim());
           if (ev.type === 'start' && ev.switched_provider) {
             $('live-status').textContent = 'Overtager kontekst fra forrige model...';
+            pushLiveTask('Overtager kontekst fra forrige model');
           } else if (ev.type === 'delta') {
+            if (!accText) pushLiveTask('Skriver svar til dig');
             accText += ev.text;
-            $('live-status').textContent = 'Skriver...';
+            $('live-status').textContent = 'Skriver svar...';
             $('live-md').innerHTML = renderMarkdown(accText);
             box.scrollTop = box.scrollHeight;
           } else if (ev.type === 'tool') {
-            toolCount++;
-            $('live-tools-wrap').classList.remove('hidden');
-            $('live-tools-sum').textContent = `Trin & værktøjer (${toolCount})`;
-            const d = document.createElement('div');
-            d.innerHTML = `🔧 <strong>${esc(ev.tool.name)}</strong> ${esc(ev.tool.input || '')}`;
-            $('live-tools-list').appendChild(d);
+            const tlabel = `${ev.tool.name}${ev.tool.input ? ': ' + ev.tool.input.slice(0, 70) : ''}`;
+            pushLiveTask(tlabel);
             $('live-status').textContent = `Kører ${ev.tool.name}...`;
+            box.scrollTop = box.scrollHeight;
           } else if (ev.type === 'thinking') {
             $('live-status').textContent = 'Tænker...';
           } else if (ev.type === 'error') {
@@ -528,6 +557,7 @@
         $('live-md').innerHTML = renderMarkdown(`⚠️ Forbindelsesfejl: ${err.message}`);
       }
     } finally {
+      clearInterval(timerHandle);
       chatState.streaming = false;
       chatState.abortController = null;
       $('chat-send-now-btn')?.classList.add('hidden');

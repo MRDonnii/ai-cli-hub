@@ -802,3 +802,128 @@ async def stream_chat_turn(
         yield f"data: {json.dumps({'type': 'error', 'message': str(exc)})}\n\n"
     finally:
         _RUNNING_PROCS.pop(chat_id, None)
+
+
+async def stream_team_turn(
+    chat_id: str,
+    task_prompt: str,
+    agents: list[dict[str, Any]],
+    strategy: str = "pipeline",
+    cwd: str | None = None,
+) -> AsyncGenerator[str, None]:
+    """Kører 2-3 agenter i samme opgave (pipeline eller parallelt) og samler alt i chatten."""
+    chat = load_chat(chat_id)
+    if not chat:
+        yield f"data: {json.dumps({'type': 'error', 'message': 'Chat findes ikke'})}\n\n"
+        return
+
+    active_cwd = cwd if (cwd and Path(cwd).is_dir()) else chat.get("cwd", str(HOME / "projects"))
+    if not chat["messages"] and chat.get("title") in ("", "Ny opgave"):
+        chat["title"] = f"👥 {task_prompt.splitlines()[0][:48].strip()}"
+
+    # Gem brugerens samlede team-opgave
+    chat["messages"].append({
+        "id": secrets.token_hex(4),
+        "role": "user",
+        "content": f"[👥 Multi-Agent Team ({'Stafet' if strategy == 'pipeline' else 'Parallelt'})]\n{task_prompt.strip()}",
+        "provider": "team",
+        "model": f"{len(agents)} agenter",
+        "created_at": int(time.time()),
+    })
+    _save_chat(chat)
+
+    yield f"data: {json.dumps({'type': 'team_start', 'strategy': strategy, 'agents': agents})}\n\n"
+
+    async def _run_agent_single(idx: int, ag: dict[str, Any], prompt_text: str) -> dict[str, Any]:
+        tmp_chat = create_chat(
+            title=f"Team-{ag.get('role', idx)}",
+            cwd=active_cwd,
+            provider=ag.get("provider", "claude-primary"),
+            model=ag.get("model", ""),
+            mode=ag.get("mode", "auto"),
+        )
+        final_msg: dict[str, Any] | None = None
+        try:
+            async for chunk in stream_chat_turn(
+                tmp_chat["id"],
+                prompt_text,
+                provider=ag.get("provider"),
+                model=ag.get("model") or None,
+                mode=ag.get("mode", "auto"),
+                cwd=active_cwd,
+            ):
+                if '"type": "done"' in chunk:
+                    ev = json.loads(chunk.strip()[5:].strip())
+                    final_msg = ev.get("message")
+        finally:
+            delete_chat(tmp_chat["id"])
+        return final_msg or {
+            "id": secrets.token_hex(4),
+            "role": "assistant",
+            "content": "(Intet svar fra agent)",
+            "provider": ag.get("provider", ""),
+            "model": ag.get("model", ""),
+            "created_at": int(time.time()),
+        }
+
+    if strategy == "parallel":
+        queue: asyncio.Queue[tuple[int, str, Any]] = asyncio.Queue()
+
+        async def _worker(idx: int, ag: dict[str, Any]) -> None:
+            role = ag.get("role") or f"Agent {idx + 1}"
+            p = (
+                f"[DU ER AGENT '{role}' I ET MULTI-AGENT TEAM]\n"
+                f"Projektmappe: {active_cwd}\n"
+                f"Din specifikke rolle: {ag.get('instructions') or role}\n\n"
+                f"Fælles opgave:\n{task_prompt}"
+            )
+            await queue.put((idx, "running", role))
+            msg = await _run_agent_single(idx, ag, p)
+            msg["agent_role"] = role
+            msg["content"] = f"### 👥 {role} ({msg.get('provider')}/{msg.get('model') or 'default'})\n\n{msg.get('content', '')}"
+            await queue.put((idx, "done", msg))
+
+        tasks = [asyncio.create_task(_worker(i, ag)) for i, ag in enumerate(agents)]
+        done_count = 0
+        collected: list[dict[str, Any]] = []
+        while done_count < len(agents):
+            idx, st, payload = await queue.get()
+            if st == "running":
+                yield f"data: {json.dumps({'type': 'agent_status', 'index': idx, 'status': 'running', 'role': payload})}\n\n"
+            elif st == "done":
+                done_count += 1
+                collected.append(payload)
+                c_now = load_chat(chat_id)
+                if c_now:
+                    c_now["messages"].append(payload)
+                    c_now["updated_at"] = int(time.time())
+                    _save_chat(c_now)
+                yield f"data: {json.dumps({'type': 'agent_done', 'index': idx, 'message': payload})}\n\n"
+        await asyncio.gather(*tasks, return_exceptions=True)
+    else:
+        # Pipeline (stafet): hver agent bygger videre på forrige agents resultat
+        prior_summary = ""
+        for idx, ag in enumerate(agents):
+            role = ag.get("role") or f"Agent {idx + 1}"
+            yield f"data: {json.dumps({'type': 'agent_status', 'index': idx, 'status': 'running', 'role': role})}\n\n"
+            p = (
+                f"[DU ER TRIN {idx + 1}/{len(agents)}: '{role}' I ET MULTI-AGENT TEAM]\n"
+                f"Projektmappe: {active_cwd}\n"
+                f"Din rolle: {ag.get('instructions') or role}\n\n"
+                f"Hovedopgave:\n{task_prompt}\n"
+            )
+            if prior_summary:
+                p += f"\n[RESULTAT FRA FORRIGE AGENT(ER)]:\n{prior_summary[-4500:]}\n"
+            msg = await _run_agent_single(idx, ag, p)
+            msg["agent_role"] = role
+            raw_txt = msg.get("content", "")
+            prior_summary += f"\n--- {role} ---\n{raw_txt[:2200]}\n"
+            msg["content"] = f"### 👥 Trin {idx + 1}: {role} ({msg.get('provider')}/{msg.get('model') or 'default'})\n\n{raw_txt}"
+            c_now = load_chat(chat_id)
+            if c_now:
+                c_now["messages"].append(msg)
+                c_now["updated_at"] = int(time.time())
+                _save_chat(c_now)
+            yield f"data: {json.dumps({'type': 'agent_done', 'index': idx, 'message': msg})}\n\n"
+
+    yield f"data: {json.dumps({'type': 'team_done'})}\n\n"
