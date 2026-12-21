@@ -40,6 +40,8 @@ jobs:
       - name: Build macOS & Windows Desktop Packages
         working-directory: desktop
         run: |
+          VER="${GITHUB_REF_NAME#v}"
+          npm version "$VER" --no-git-tag-version --allow-same-version
           npm install --no-audit --no-fund
           npm run build:all
       - name: Upload Desktop Builds to Release
