@@ -630,7 +630,34 @@ async def api_chats_get(chat_id: str, _user: str = Depends(get_current_user)):
     if not chat:
         raise HTTPException(status_code=404, detail="Chat findes ikke")
     chat = await asyncio.to_thread(sync_chat_from_disk, chat)
-    return {"chat": chat, "active_run": get_active_run(chat_id)}
+    active = get_active_run(chat_id)
+    if not active and chat.get("source_path"):
+        try:
+            sp = Path(chat["source_path"])
+            msgs = chat.get("messages") or []
+            if sp.is_file() and msgs and msgs[-1].get("role") == "user":
+                age = time.time() - sp.stat().st_mtime
+                if age < 25:
+                    active = {
+                        "provider": chat.get("provider", ""),
+                        "model": chat.get("model", ""),
+                        "mode": chat.get("mode", "auto"),
+                        "started_at": sp.stat().st_mtime,
+                        "status": "Arbejder på svar...",
+                        "thinking": "",
+                        "phases": [{
+                            "key": "analyze",
+                            "icon": "🔎",
+                            "title": "Arbejder i baggrunden",
+                            "done": False,
+                            "items": [],
+                        }],
+                        "tasks": [],
+                        "partial_text": "",
+                    }
+        except OSError:
+            pass
+    return {"chat": chat, "active_run": active}
 
 
 @app.patch("/api/chats/{chat_id}")

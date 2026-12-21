@@ -167,35 +167,36 @@ def get_active_runs_summary() -> list[dict[str, Any]]:
 
 
 def _classify_tool_step(name: str, detail: str = "") -> tuple[str, str, str]:
-    low = (name or "").lower()
+    low = f"{name or ''} {detail or ''}".lower()
     if any(k in low for k in ("bash", "run_command", "command_execution", "shell", "terminal")):
         return ("💻", "Kører kommando", "Kører kommando...")
-    if any(k in low for k in ("read_file", "file_read", "view_file")) or low == "read":
+    if any(k in low for k in ("read_file", "file_read", "view_file")) or (name or "").lower() == "read":
         return ("📄", "Læser fil", "Læser filer...")
-    if any(k in low for k in ("edit", "write", "file_change", "replace", "patch")):
+    if any(k in low for k in ("edit_file", "write_file", "file_change", "edit", "write", "replace", "patch")):
         return ("✏️", "Redigerer fil", "Redigerer kode...")
     if any(k in low for k in ("grep", "glob", "search", "find", "webfetch")):
         return ("🔍", "Søger", "Søger i kode og data...")
-    if low.startswith("mcp") or "ha_" in low or "unifi_" in low or "mcp_tool" in low:
-        return ("🔌", name, f"Kalder {name}...")
-    if any(k in low for k in ("subagent", "agent", "swarm")):
+    if (name or "").lower().startswith("mcp") or "ha_" in low or "unifi_" in low or "mcp_tool" in low:
+        return ("🔌", detail or name, f"Kalder {detail or name}...")
+    if any(k in low for k in ("subagent", "invoke_subagent", "swarm")):
         return ("🤖", "Subagent", "Kører subagent...")
-    if any(k in low for k in ("step", "todo", "plan", "task")):
+    if any(k in low for k in ("update_steps", "todowrite", "todo", "plan")):
         return ("📋", "Opdaterer plan", "Opdaterer arbejdsgang...")
-    return ("🔧", name or "Værktøj", f"Kører {name or 'værktøj'}...")
+    return ("🔧", detail or name or "Værktøj", f"Kører {detail or name or 'værktøj'}...")
 
 
 def _classify_phase(name: str, detail: str = "") -> tuple[str, str, str]:
     """Grupperer værktøjskald i overskuelige Antigravity-faser (Analyserer, Udfører rettelser, Tester, Færdiggør & pusher, Skriver svar)."""
     low = (name or "").lower()
     dlow = (detail or "").lower()
+    comb = f"{low} {dlow}"
     if low in ("svar", "answer", "agent_response"):
         return ("answer", "✍️", "Skriver svar")
-    if any(k in low for k in ("step", "todo", "plan", "task")):
+    if any(k in comb for k in ("update_steps", "todowrite", "todo", "plan")):
         return ("plan", "📋", "Planlægger opgaver")
-    if any(k in low for k in ("edit", "write", "file_change", "replace", "patch")):
+    if any(k in comb for k in ("edit_file", "write_file", "file_change", "replace", "patch")) or low in ("edit", "write"):
         return ("edit", "✏️", "Udfører rettelser")
-    if any(k in low for k in ("bash", "run_command", "command_execution", "shell", "terminal")):
+    if any(k in comb for k in ("bash", "run_command", "command_execution", "shell", "terminal")):
         if re.search(r"\b(git\s+(commit|push|tag|add)|gh\s+release|docker\s+(build|run|restart|compose|rm)|deploy|rollout)\b", dlow):
             return ("deploy", "🚀", "Færdiggør & pusher")
         if re.search(r"\b(pytest|npm\s+test|py_compile|node\s+--check|curl\b|vitest|jest|playwright|lint|check|verify)\b", dlow):
@@ -203,11 +204,11 @@ def _classify_phase(name: str, detail: str = "") -> tuple[str, str, str]:
         if re.search(r"\b(ls\b|cat\b|head\b|tail\b|grep\b|rg\b|find\b|git\s+(status|diff|log)|ps\b|docker\s+inspect)\b", dlow):
             return ("analyze", "🔎", "Analyserer kode & kontekst")
         return ("exec", "⚙️", "Kører kommandoer")
-    if any(k in low for k in ("read_file", "file_read", "view_file", "grep", "glob", "search", "find", "webfetch")) or low == "read":
+    if any(k in comb for k in ("read_file", "file_read", "view_file", "grep", "glob", "search", "find", "webfetch")) or low == "read":
         return ("analyze", "🔎", "Analyserer kode & kontekst")
-    if low.startswith("mcp") or "ha_" in low or "unifi_" in low or "mcp_tool" in low:
+    if low.startswith("mcp") or "ha_" in comb or "unifi_" in comb or "mcp_tool" in comb:
         return ("mcp", "🔌", "Tjekker & styrer systemer")
-    if any(k in low for k in ("subagent", "agent", "swarm")):
+    if any(k in comb for k in ("subagent", "invoke_subagent", "swarm")):
         return ("subagent", "🤖", "Koordinerer subagenter")
     return ("analyze", "🔎", "Analyserer opgave")
 
@@ -571,7 +572,7 @@ def list_chats() -> list[dict[str, Any]]:
                 "project_id": c.get("project_id", ""),
                 "message_count": len(c.get("messages", [])),
                 "updated_at": c.get("updated_at", c.get("created_at", 0)),
-                "running": c["id"] in _RUNNING_PROCS,
+                "running": (c["id"] in _RUNNING_PROCS) or (c["id"] in _ACTIVE_RUNS),
             })
         except Exception:
             continue

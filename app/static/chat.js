@@ -726,6 +726,9 @@
   function renderMessages() {
     const box = $('chat-messages');
     if (!box) return;
+    const prevOpenPhases = new Set(
+      [...box.querySelectorAll('#live-task-list details.ag-phase[open]')].map((el, idx) => el.dataset.pkey || String(idx))
+    );
     const activeRun = chatState.activeChatId ? chatState.activeRuns[chatState.activeChatId] : null;
     if ((!chatState.activeChat || !chatState.activeChat.messages.length) && !activeRun) {
       box.innerHTML = `
@@ -757,6 +760,14 @@
     }
     const msgsHtml = (chatState.activeChat?.messages || []).map(renderMessageBubble).join('');
     box.innerHTML = msgsHtml + (activeRun ? renderActiveRunBlock(activeRun) : '');
+    if (activeRun && prevOpenPhases.size) {
+      const phs = activeRun.phases || [];
+      box.querySelectorAll('#live-task-list details.ag-phase').forEach((el, idx) => {
+        const k = `${phs[idx]?.key || ''}:${idx}`;
+        el.dataset.pkey = k;
+        if (prevOpenPhases.has(k)) el.open = true;
+      });
+    }
     box.scrollTop = box.scrollHeight;
   }
 
@@ -1583,14 +1594,26 @@
     });
   });
 
-  // Auto-boot efter login
+  // Auto-boot efter login (håndterer både at app-shell allerede er synlig og at den vises senere)
+  let chatBooted = false;
+  function ensureChatBoot() {
+    if (chatBooted) return;
+    chatBooted = true;
+    bootChatModule();
+  }
   const obs = new MutationObserver(() => {
     if (!$('app-shell')?.classList.contains('hidden')) {
-      bootChatModule();
+      ensureChatBoot();
       obs.disconnect();
     }
   });
-  if ($('app-shell')) obs.observe($('app-shell'), { attributes: true, attributeFilter: ['class'] });
+  if ($('app-shell')) {
+    if (!$('app-shell').classList.contains('hidden')) {
+      ensureChatBoot();
+    } else {
+      obs.observe($('app-shell'), { attributes: true, attributeFilter: ['class'] });
+    }
+  }
 
   // Global live timer for aktiv kørsel (virker også efter F5 / fuld refresh!)
   setInterval(() => {
