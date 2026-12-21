@@ -244,8 +244,8 @@
   }
 
   function shortProvTag(provId) {
-    if (provId === 'claude-primary' || provId === 'claude-primary') return { label: 'Claude', color: '#d97757' };
-    if (provId === 'claude-mols' || provId === 'claude-secondary') return { label: 'Claude 2', color: '#c084fc' };
+    if (provId === 'claude-primary') return { label: 'Claude', color: '#d97757' };
+    if (provId === 'claude-secondary') return { label: 'Claude 2', color: '#c084fc' };
     if (provId === 'codex') return { label: 'GPT', color: '#10a37f' };
     if (provId === 'codex-2') return { label: 'GPT 2', color: '#14b8a6' };
     if (provId === 'agy') return { label: 'Agy', color: '#60a5fa' };

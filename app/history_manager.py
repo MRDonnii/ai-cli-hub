@@ -21,7 +21,7 @@ _SYNC_TASK: asyncio.Task[Any] | None = None
 
 
 def _decode_claude_dir_name(name: str) -> str:
-    # F.eks. "-home-donnii-projects-Th-Beast" -> "/home/aihub/projects/Th-Beast"
+    # F.eks. "-home-aihub-projects-Server" -> "/home/aihub/projects/Server"
     if not name.startswith("-"):
         return str(HOME / "projects")
     guess = "/" + name[1:].replace("-", "/")
