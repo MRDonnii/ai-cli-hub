@@ -95,6 +95,12 @@ from app.rc_manager import (
     start_rc_service,
     stop_rc_service,
 )
+from app.self_update import (
+    APP_VERSION,
+    check_hub_update,
+    get_update_job_status,
+    start_hub_self_update,
+)
 from app.session_manager import (
     CLI_PRESETS,
     PREFIX,
@@ -121,7 +127,7 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="AI CLI Hub", version="4.1.5", lifespan=lifespan)
+app = FastAPI(title="AI CLI Hub", version=APP_VERSION, lifespan=lifespan)
 
 
 @app.middleware("http")
@@ -302,6 +308,11 @@ class HistoryBulkBody(BaseModel):
     limit: int = 15
 
 
+class HubUpdateBody(BaseModel):
+    source: str = "auto"
+    channel: str = "beta"
+
+
 # --- Root & Health ---
 
 @app.get("/")
@@ -311,7 +322,7 @@ async def index():
 
 @app.get("/api/health")
 async def health():
-    return {"ok": True, "uptime_s": int(time.time() - BOOT_TIME)}
+    return {"ok": True, "version": APP_VERSION, "uptime_s": int(time.time() - BOOT_TIME)}
 
 
 # --- Auth ---
@@ -452,6 +463,28 @@ async def api_cli_update_all(_user: str = Depends(get_current_user)):
         except Exception as exc:
             jobs[cid] = {"status": "error", "output": str(exc)}
     return {"jobs": jobs}
+
+
+# --- AI CLI Hub Self-Update ---
+
+@app.get("/api/hub/update")
+async def api_hub_update_check(
+    refresh: bool = False,
+    channel: str = "beta",
+    _user: str = Depends(get_current_user),
+):
+    return await asyncio.to_thread(check_hub_update, refresh, channel)
+
+
+@app.post("/api/hub/update")
+async def api_hub_update_start(body: HubUpdateBody, _user: str = Depends(get_current_user)):
+    job = await start_hub_self_update(source=body.source, channel=body.channel)
+    return {"job": job}
+
+
+@app.get("/api/hub/update/status")
+async def api_hub_update_status(_user: str = Depends(get_current_user)):
+    return get_update_job_status()
 
 
 # --- Accounts & Login ---

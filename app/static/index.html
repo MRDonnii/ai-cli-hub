@@ -9,7 +9,7 @@
   <meta name="theme-color" content="#0b0f17" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <link rel="stylesheet" href="/static/bundle.css?v=414" />
+  <link rel="stylesheet" href="/static/bundle.css?v=420" />
 </head>
 <body>
   <div id="boot-splash" style="position:fixed;inset:0;display:grid;place-items:center;background:#0b0f17;color:#94a3b8;font:14px system-ui,sans-serif;z-index:999;">
@@ -530,8 +530,27 @@
         <div class="panel">
           <div class="panel-head">
             <div>
+              <h2>AI CLI Hub · Software-opdatering</h2>
+              <p class="muted">Tjek for nye versioner på GitHub og opdatér AI CLI Hub direkte herfra med automatisk backup og genstart.</p>
+            </div>
+            <div class="btn-row">
+              <select id="hub-upd-channel" class="input input-sm" title="Udgivelseskanal">
+                <option value="beta">Beta (nyeste)</option>
+                <option value="stable">Stable</option>
+              </select>
+              <button class="btn btn-ghost btn-sm" id="hub-upd-check-btn">Tjek nu</button>
+              <button class="btn btn-ghost btn-sm" id="hub-upd-rebuild-btn" title="Genbyg og genstart fra lokal kildekode">↻ Genbyg</button>
+              <button class="btn btn-primary btn-sm" id="hub-upd-run-btn">⬆ Opdatér Hub</button>
+            </div>
+          </div>
+          <div id="hub-update-box" class="muted">Tjekker version...</div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <div>
               <h2>CLI-opdateringer</h2>
-              <p class="muted">Alle CLI'er ligger på persistent Unraid-disk og overlever container-genstarter.</p>
+              <p class="muted">Alle CLI'er ligger på persistent disk og overlever container-genstarter.</p>
             </div>
             <div class="btn-row">
               <button class="btn btn-ghost btn-sm" id="upd-check-btn">Tjek for nye</button>
@@ -763,6 +782,6 @@
   <script src="/static/vendor/xterm.js" defer></script>
   <script src="/static/vendor/addon-fit.js" defer></script>
   <script src="/static/vendor/addon-web-links.js" defer></script>
-  <script src="/static/bundle.js?v=414" defer></script>
+  <script src="/static/bundle.js?v=420" defer></script>
 </body>
 </html>

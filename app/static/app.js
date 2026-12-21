@@ -144,6 +144,7 @@
       loadProjects(),
       loadSessions(),
       loadClis(false),
+      loadHubUpdate(false),
       loadRemote(),
       loadAccounts(),
     ]);
@@ -359,11 +360,160 @@
   });
 
   // --- CLIs & Updates ---
+  let hubUpdInfo = null;
+  let hubReconnectTimer = null;
+
+  function updateSidebarUpdBadge() {
+    const anyCli = (state.clis || []).some((c) => c.update_available);
+    const anyHub = Boolean(hubUpdInfo && hubUpdInfo.update_available);
+    $('nav-upd-badge')?.classList.toggle('hidden', !(anyCli || anyHub));
+  }
+
+  function renderHubUpdateBox(info) {
+    const box = $('hub-update-box');
+    if (!box || !info) return;
+    const job = info.job || {};
+    const busy = job.status === 'running' || job.status === 'restarting';
+    const badgeCls = info.update_available ? 'badge-warn' : 'badge-ok';
+    const badgeTxt = info.update_available
+      ? `Ny version klar: v${info.latest_version}`
+      : `Opdateret (v${info.current_version})`;
+    const runBtn = $('hub-upd-run-btn');
+    const rebBtn = $('hub-upd-rebuild-btn');
+    if (runBtn) {
+      runBtn.disabled = busy || !info.can_self_update;
+      runBtn.textContent = busy ? 'Opdaterer...' : (info.update_available ? `⬆ Opdatér til v${info.latest_version}` : '⬆ Opdatér Hub');
+    }
+    if (rebBtn) {
+      rebBtn.disabled = busy || !info.can_self_update;
+    }
+
+    let html = `
+      <div class="card" style="gap:10px;">
+        <div class="card-top">
+          <div>
+            <div class="card-title">AI CLI Hub <code>v${esc(info.current_version)}</code></div>
+            <div class="muted">
+              Seneste på GitHub (${esc(info.channel)}): <strong>${esc(info.latest_tag || '—')}</strong>
+              ${info.release_url ? ` · <a href="${esc(info.release_url)}" target="_blank" rel="noopener" style="color:#60a5fa;">Release notes ↗</a>` : ''}
+            </div>
+          </div>
+          <span class="badge ${badgeCls}">${esc(badgeTxt)}</span>
+        </div>
+    `;
+    if (info.release_notes) {
+      html += `<pre class="log-pre" style="max-height:110px;opacity:0.9;">${esc(info.release_notes)}</pre>`;
+    }
+    if (!info.can_self_update) {
+      html += `<div class="muted" style="font-size:12px;">Automatisk 1-klik opdatering er kun aktiv når host-adgang er konfigureret. Opdatér manuelt med: <code>docker compose pull && docker compose up -d</code></div>`;
+    }
+    if (job.phase || job.log) {
+      const stBadge = job.status === 'error' ? 'badge-err' : job.status === 'done' ? 'badge-ok' : 'badge-warn';
+      html += `
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span class="badge ${stBadge}">${esc(job.status || 'info')}</span>
+          <span style="font-size:12.5px;">${esc(job.phase || '')}</span>
+        </div>
+      `;
+      if (job.log) {
+        html += `<pre class="log-pre" style="max-height:180px;">${esc(job.log)}</pre>`;
+      }
+    }
+    html += `</div>`;
+    box.innerHTML = html;
+  }
+
+  function startHubReconnectPoll(prevVersion) {
+    if (hubReconnectTimer) return;
+    let sawDown = false;
+    let ticks = 0;
+    hubReconnectTimer = setInterval(async () => {
+      ticks++;
+      try {
+        const res = await fetch('/api/health', { cache: 'no-store' });
+        if (res.ok) {
+          const h = await res.json().catch(() => ({}));
+          if (sawDown || (h.version && h.version !== prevVersion) || (h.uptime_s !== undefined && h.uptime_s < 12 && ticks > 2)) {
+            clearInterval(hubReconnectTimer);
+            hubReconnectTimer = null;
+            const box = $('hub-update-box');
+            if (box) {
+              box.innerHTML = `<div class="card"><span class="badge badge-ok">✓ AI CLI Hub v${esc(h.version || '')} er oppe igen — genindlæser siden...</span></div>`;
+            }
+            setTimeout(() => location.reload(), 900);
+          }
+        } else {
+          sawDown = true;
+        }
+      } catch {
+        sawDown = true;
+      }
+      if (ticks > 60) {
+        clearInterval(hubReconnectTimer);
+        hubReconnectTimer = null;
+      }
+    }, 1500);
+  }
+
+  async function pollHubUpdateStatus(prevVersion) {
+    try {
+      const st = await api('/api/hub/update/status');
+      if (hubUpdInfo) {
+        hubUpdInfo.job = st.job;
+        renderHubUpdateBox(hubUpdInfo);
+      }
+      if (st.job?.status === 'running') {
+        setTimeout(() => pollHubUpdateStatus(prevVersion), 1500);
+      } else if (st.job?.status === 'restarting') {
+        startHubReconnectPoll(prevVersion);
+      }
+    } catch {
+      startHubReconnectPoll(prevVersion);
+    }
+  }
+
+  async function loadHubUpdate(force) {
+    const ch = $('hub-upd-channel')?.value || 'beta';
+    try {
+      hubUpdInfo = await api(`/api/hub/update?refresh=${force ? 'true' : 'false'}&channel=${encodeURIComponent(ch)}`);
+      renderHubUpdateBox(hubUpdInfo);
+      updateSidebarUpdBadge();
+      if (hubUpdInfo.job?.status === 'running') {
+        setTimeout(() => pollHubUpdateStatus(hubUpdInfo.current_version), 1500);
+      } else if (hubUpdInfo.job?.status === 'restarting') {
+        startHubReconnectPoll(hubUpdInfo.current_version);
+      }
+    } catch (err) {
+      if ($('hub-update-box')) $('hub-update-box').textContent = `Kunne ikke tjekke opdatering: ${err.message}`;
+    }
+  }
+
+  async function triggerHubUpdate(source) {
+    const ch = $('hub-upd-channel')?.value || 'beta';
+    const prevVer = hubUpdInfo?.current_version || '';
+    const msg = source === 'local'
+      ? 'Genbyg og genstart AI CLI Hub fra lokal kildekode? (Tager ca. 5-10 sek., alle chats og terminaler bevares)'
+      : 'Opdatér og genstart AI CLI Hub nu? (Tager backup først og genstarter på ca. 5-15 sek.)';
+    if (!confirm(msg)) return;
+    try {
+      const res = await api('/api/hub/update', {
+        method: 'POST',
+        body: JSON.stringify({ source, channel: ch }),
+      });
+      if (hubUpdInfo) {
+        hubUpdInfo.job = res.job;
+        renderHubUpdateBox(hubUpdInfo);
+      }
+      setTimeout(() => pollHubUpdateStatus(prevVer), 1000);
+    } catch (err) {
+      alert(`Opdatering fejlede: ${err.message}`);
+    }
+  }
+
   async function loadClis(force) {
     const data = await api(`/api/clis?refresh=${force ? 'true' : 'false'}`);
     state.clis = data.clis || [];
-    const anyUpd = state.clis.some((c) => c.update_available);
-    $('nav-upd-badge').classList.toggle('hidden', !anyUpd);
+    updateSidebarUpdBadge();
 
     $('dash-clis').innerHTML = state.clis.map((c) => `
       <div class="list-row">
@@ -600,6 +750,10 @@
 
   $('rc-refresh-btn').onclick = loadRemote;
   $('acc-refresh-btn').onclick = loadAccounts;
+  $('hub-upd-check-btn')?.addEventListener('click', () => loadHubUpdate(true));
+  $('hub-upd-channel')?.addEventListener('change', () => loadHubUpdate(true));
+  $('hub-upd-run-btn')?.addEventListener('click', () => triggerHubUpdate('auto'));
+  $('hub-upd-rebuild-btn')?.addEventListener('click', () => triggerHubUpdate('local'));
   $('upd-check-btn').onclick = () => loadClis(true);
   $('upd-all-btn').onclick = async () => {
     await api('/api/clis/update-all', { method: 'POST' });

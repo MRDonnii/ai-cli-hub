@@ -1,0 +1,326 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import shlex
+import subprocess
+import tarfile
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+APP_VERSION = "4.2.0"
+
+DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
+STATUS_FILE = DATA_DIR / "self_update.json"
+BACKUP_DIR = DATA_DIR / "backups"
+
+GITHUB_REPO = os.environ.get("AI_HUB_UPDATE_REPO", "MRDonnii/ai-cli-hub")
+DOCKER_HOST_SSH = os.environ.get("AI_HUB_DOCKER_SSH", "")
+HOST_SRC_DIR = os.environ.get("AI_HUB_HOST_SRC_DIR", "")
+CONTAINER_SRC_DIR = Path(os.environ.get("AI_HUB_CONTAINER_SRC_DIR", "/opt/ai-cli-hub-src"))
+CONTAINER_NAME = os.environ.get("AI_HUB_CONTAINER_NAME", "AI-CLI-Hub")
+IMAGE_NAME = os.environ.get("AI_HUB_IMAGE_NAME", "ai-cli-hub:latest")
+
+_RELEASE_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_RELEASE_TTL = 300
+_UPDATE_TASK: asyncio.Task[Any] | None = None
+
+
+def _parse_version(raw: str) -> tuple[int, int, int, int, int]:
+    """Parser semver som 'v4.2.0-beta.1' til sammenlignbar tuple (major, minor, patch, is_stable, pre_num)."""
+    s = (raw or "").strip().lstrip("vV")
+    m = re.match(r"^(\d+)\.(\d+)\.(\d+)(?:-(?:beta|rc|alpha)\.?(\d+))?", s, re.I)
+    if not m:
+        return (0, 0, 0, 0, 0)
+    maj, min_, pat = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    if m.group(4) is not None:
+        return (maj, min_, pat, 0, int(m.group(4)))
+    if "-" in s:
+        return (maj, min_, pat, 0, 0)
+    return (maj, min_, pat, 1, 0)
+
+
+def _read_status() -> dict[str, Any]:
+    if STATUS_FILE.exists():
+        try:
+            return json.loads(STATUS_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {"status": "idle", "phase": "", "log": "", "updated_at": 0}
+
+
+def _write_status(data: dict[str, Any]) -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    data["updated_at"] = int(time.time())
+    tmp = STATUS_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(STATUS_FILE)
+
+
+def _detect_local_src_version() -> str | None:
+    cand = CONTAINER_SRC_DIR / "app" / "self_update.py"
+    if cand.is_file():
+        m = re.search(r'^APP_VERSION\s*=\s*"([^"]+)"', cand.read_text(encoding="utf-8", errors="replace"), re.M)
+        if m:
+            return m.group(1)
+    main_py = CONTAINER_SRC_DIR / "app" / "main.py"
+    if main_py.is_file():
+        m = re.search(r'version="([^"]+)"', main_py.read_text(encoding="utf-8", errors="replace"))
+        if m:
+            return m.group(1)
+    return None
+
+
+def _detect_update_mode() -> str:
+    if DOCKER_HOST_SSH and HOST_SRC_DIR and CONTAINER_SRC_DIR.is_dir():
+        try:
+            p = subprocess.run(
+                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=2", DOCKER_HOST_SSH, "echo ok"],
+                capture_output=True,
+                text=True,
+                timeout=4,
+            )
+            if p.returncode == 0 and "ok" in p.stdout:
+                return "host_ssh_build"
+        except Exception:
+            pass
+    if Path("/var/run/docker.sock").exists():
+        return "docker_sock"
+    return "manual"
+
+
+def _fetch_latest_github_release(channel: str = "beta", force_refresh: bool = False) -> dict[str, Any]:
+    now = time.time()
+    cached = _RELEASE_CACHE.get(channel)
+    if not force_refresh and cached and (now - cached[0] < _RELEASE_TTL):
+        return cached[1]
+
+    url = f"https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=15"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": f"AI-CLI-Hub/{APP_VERSION}",
+        },
+    )
+    info: dict[str, Any] = {
+        "latest_version": APP_VERSION,
+        "latest_tag": f"v{APP_VERSION}",
+        "prerelease": False,
+        "release_url": f"https://github.com/{GITHUB_REPO}/releases",
+        "release_notes": "",
+        "published_at": "",
+        "tarball_url": "",
+        "fetch_error": "",
+    }
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            releases = json.loads(resp.read().decode("utf-8", errors="replace"))
+        if isinstance(releases, list):
+            for rel in releases:
+                if rel.get("draft"):
+                    continue
+                if channel == "stable" and rel.get("prerelease"):
+                    continue
+                tag = str(rel.get("tag_name") or "").strip()
+                if not tag:
+                    continue
+                info = {
+                    "latest_version": tag.lstrip("vV"),
+                    "latest_tag": tag,
+                    "prerelease": bool(rel.get("prerelease")),
+                    "release_url": str(rel.get("html_url") or info["release_url"]),
+                    "release_notes": str(rel.get("body") or "")[:3000],
+                    "published_at": str(rel.get("published_at") or ""),
+                    "tarball_url": str(rel.get("tarball_url") or ""),
+                    "fetch_error": "",
+                }
+                break
+    except Exception as exc:
+        info["fetch_error"] = str(exc)
+
+    _RELEASE_CACHE[channel] = (now, info)
+    return info
+
+
+def check_hub_update(force_refresh: bool = False, channel: str = "beta") -> dict[str, Any]:
+    ch = "stable" if channel == "stable" else "beta"
+    rel = _fetch_latest_github_release(channel=ch, force_refresh=force_refresh)
+    mode = _detect_update_mode()
+    local_ver = _detect_local_src_version()
+
+    cur_t = _parse_version(APP_VERSION)
+    lat_t = _parse_version(rel["latest_version"])
+    loc_t = _parse_version(local_ver or APP_VERSION)
+
+    github_newer = lat_t > cur_t
+    local_newer = loc_t > cur_t
+    job = _read_status()
+    if job.get("status") == "restarting" and (time.time() - float(job.get("updated_at") or 0)) < 180:
+        job["status"] = "done"
+        job["phase"] = f"Opdateret og kører nu v{APP_VERSION}"
+        _write_status(job)
+
+    return {
+        "current_version": APP_VERSION,
+        "local_src_version": local_ver,
+        "latest_version": rel["latest_version"],
+        "latest_tag": rel["latest_tag"],
+        "prerelease": rel["prerelease"],
+        "update_available": github_newer or local_newer,
+        "github_update_available": github_newer,
+        "local_rebuild_available": local_newer,
+        "release_url": rel["release_url"],
+        "release_notes": rel["release_notes"],
+        "published_at": rel["published_at"],
+        "fetch_error": rel["fetch_error"],
+        "repo": GITHUB_REPO,
+        "channel": ch,
+        "mode": mode,
+        "can_self_update": mode in ("host_ssh_build",),
+        "job": job,
+    }
+
+
+def get_update_job_status() -> dict[str, Any]:
+    job = _read_status()
+    if job.get("status") == "restarting" and (time.time() - float(job.get("updated_at") or 0)) < 180:
+        job["status"] = "done"
+        job["phase"] = f"Opdateret og kører nu v{APP_VERSION}"
+        _write_status(job)
+    return {"current_version": APP_VERSION, "job": job}
+
+
+def _apply_github_tarball_to_src(tarball_url: str, log_lines: list[str]) -> None:
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    ts = time.strftime("%Y%m%d-%H%M%S")
+    backup_path = BACKUP_DIR / f"src-v{APP_VERSION}-{ts}.tar.gz"
+    with tarfile.open(backup_path, "w:gz") as tf:
+        tf.add(CONTAINER_SRC_DIR / "app", arcname="app")
+    log_lines.append(f"✓ Backup gemt: {backup_path.name}")
+
+    old_backups = sorted(BACKUP_DIR.glob("src-*.tar.gz"), key=lambda p: p.stat().st_mtime, reverse=True)
+    for ob in old_backups[5:]:
+        try:
+            ob.unlink()
+        except OSError:
+            pass
+
+    with tempfile.TemporaryDirectory(prefix="aihub-upd-") as tmpdir:
+        tgz_path = Path(tmpdir) / "release.tar.gz"
+        req = urllib.request.Request(tarball_url, headers={"User-Agent": f"AI-CLI-Hub/{APP_VERSION}"})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            tgz_path.write_bytes(resp.read())
+
+        extract_dir = Path(tmpdir) / "extracted"
+        with tarfile.open(tgz_path, "r:gz") as tf:
+            tf.extractall(extract_dir)
+
+        roots = [p for p in extract_dir.iterdir() if p.is_dir()]
+        if not roots:
+            raise RuntimeError("Kunne ikke udpakke release-arkiv")
+        rel_app = roots[0] / "app"
+        if not rel_app.is_dir():
+            raise RuntimeError("Release-arkiv mangler app/-mappe")
+
+        updated_count = 0
+        for src_file in rel_app.rglob("*"):
+            if not src_file.is_file() or "__pycache__" in src_file.parts:
+                continue
+            rel_path = src_file.relative_to(rel_app)
+            dst_file = CONTAINER_SRC_DIR / "app" / rel_path
+            dst_file.parent.mkdir(parents=True, exist_ok=True)
+            dst_file.write_bytes(src_file.read_bytes())
+            updated_count += 1
+
+        log_lines.append(f"✓ Opdaterede {updated_count} kildefiler fra GitHub-release")
+
+
+async def _run_self_update_worker(source: str, channel: str) -> None:
+    log_lines: list[str] = []
+
+    def _save(status: str, phase: str) -> None:
+        _write_status({
+            "status": status,
+            "phase": phase,
+            "log": "\n".join(log_lines[-80:]),
+            "started_at": started_at,
+        })
+
+    started_at = int(time.time())
+    log_lines.append(f"[{time.strftime('%H:%M:%S')}] Starter AI CLI Hub opdatering (kilde: {source}, kanal: {channel})...")
+    _save("running", "Forbereder opdatering...")
+
+    try:
+        info = await asyncio.to_thread(check_hub_update, True, channel)
+        if not info["can_self_update"]:
+            raise RuntimeError(
+                "Automatisk selv-opdatering kræver host-adgang. Kør i stedet: docker compose pull && docker compose up -d"
+            )
+
+        rel = await asyncio.to_thread(_fetch_latest_github_release, channel, True)
+        if source == "github" or (source == "auto" and info["github_update_available"] and not info["local_rebuild_available"]):
+            if not rel.get("tarball_url"):
+                raise RuntimeError(rel.get("fetch_error") or "Ingen release-pakke fundet på GitHub")
+            log_lines.append(f"[{time.strftime('%H:%M:%S')}] Henter {rel['latest_tag']} fra GitHub ({GITHUB_REPO})...")
+            _save("running", f"Henter {rel['latest_tag']}...")
+            await asyncio.to_thread(_apply_github_tarball_to_src, rel["tarball_url"], log_lines)
+        else:
+            log_lines.append(f"[{time.strftime('%H:%M:%S')}] Bygger direkte fra lokal kildekode ({HOST_SRC_DIR})...")
+
+        _save("running", "Bygger nyt Docker-image...")
+        log_lines.append(f"[{time.strftime('%H:%M:%S')}] Bygger {IMAGE_NAME} på værten...")
+        build_cmd = f"docker build -t {shlex.quote(IMAGE_NAME)} {shlex.quote(HOST_SRC_DIR)}"
+        proc = await asyncio.create_subprocess_exec(
+            "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", DOCKER_HOST_SSH, build_cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+        )
+        assert proc.stdout is not None
+        while True:
+            line = await proc.stdout.readline()
+            if not line:
+                break
+            txt = line.decode("utf-8", errors="replace").rstrip()
+            if txt:
+                log_lines.append(txt)
+                if len(log_lines) % 5 == 0:
+                    _save("running", "Bygger nyt Docker-image...")
+        rc = await proc.wait()
+        if rc != 0:
+            raise RuntimeError(f"Docker build fejlede (kode {rc})")
+
+        log_lines.append(f"[{time.strftime('%H:%M:%S')}] ✓ Docker-image bygget! Genstarter {CONTAINER_NAME}...")
+        _save("restarting", "Genstarter AI CLI Hub (tager ~5 sekunder)...")
+
+        recreate_cmd = os.environ.get(
+            "AI_HUB_RECREATE_CMD",
+            f"docker compose -f {shlex.quote(HOST_SRC_DIR)}/docker-compose.yml up -d --force-recreate",
+        )
+        rollout_script = f"nohup bash -c 'sleep 2 && {recreate_cmd}' >/dev/null 2>&1 < /dev/null &"
+        rproc = await asyncio.create_subprocess_exec(
+            "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", DOCKER_HOST_SSH, rollout_script,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        await rproc.wait()
+    except Exception as exc:
+        log_lines.append(f"❌ Fejl: {exc}")
+        _save("error", f"Opdatering fejlede: {exc}")
+
+
+async def start_hub_self_update(source: str = "auto", channel: str = "beta") -> dict[str, Any]:
+    global _UPDATE_TASK
+    cur = _read_status()
+    if _UPDATE_TASK and not _UPDATE_TASK.done():
+        return cur
+    src = source if source in ("auto", "github", "local") else "auto"
+    ch = "stable" if channel == "stable" else "beta"
+    _UPDATE_TASK = asyncio.create_task(_run_self_update_worker(src, ch))
+    await asyncio.sleep(0.05)
+    return _read_status()
