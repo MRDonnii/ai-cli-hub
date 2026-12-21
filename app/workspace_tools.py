@@ -110,6 +110,55 @@ def git_commit_and_push(cwd: str, message: str, push: bool = False) -> dict[str,
     return {"ok": True, "commit": out_c.strip(), "push": push_out}
 
 
+# --- File Browser & Code Viewer ---
+
+def list_directory_entries(cwd: str, subpath: str = "") -> dict[str, Any]:
+    base = Path(cwd).resolve()
+    target = (base / subpath).resolve() if subpath else base
+    if base != target and base not in target.parents:
+        raise ValueError("Ugyldig sti")
+    if not target.is_dir():
+        raise FileNotFoundError("Mappen findes ikke")
+
+    entries: list[dict[str, Any]] = []
+    skip = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
+    for child in sorted(target.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())):
+        if child.name in skip:
+            continue
+        rel = str(child.relative_to(base))
+        try:
+            sz = child.stat().st_size if child.is_file() else 0
+        except OSError:
+            sz = 0
+        entries.append({
+            "name": child.name,
+            "rel": rel,
+            "is_dir": child.is_dir(),
+            "size": sz,
+        })
+    parent_rel = "" if target == base else str(target.parent.relative_to(base))
+    if parent_rel == ".":
+        parent_rel = ""
+    return {
+        "cwd": str(base),
+        "subpath": "" if target == base else str(target.relative_to(base)),
+        "parent": parent_rel,
+        "entries": entries[:250],
+    }
+
+
+def read_project_file(cwd: str, rel_path: str) -> dict[str, Any]:
+    base = Path(cwd).resolve()
+    target = (base / rel_path).resolve()
+    if base not in target.parents or not target.is_file():
+        raise FileNotFoundError("Fil findes ikke")
+    if target.stat().st_size > 250_000:
+        text = target.read_text(encoding="utf-8", errors="replace")[:250_000] + "\n\n... [forkortet ved 250 KB]"
+    else:
+        text = target.read_text(encoding="utf-8", errors="replace")
+    return {"name": target.name, "rel": rel_path, "path": str(target), "content": text}
+
+
 # --- MCP Control Panel ---
 
 def list_mcp_servers() -> list[dict[str, Any]]:

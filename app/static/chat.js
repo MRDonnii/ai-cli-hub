@@ -12,6 +12,8 @@
     selectedSkillIds: new Set(),
     attachments: [],
     queue: [],
+    unreadChatIds: new Set(),
+    lastMsgCountByChat: {},
     streaming: false,
     abortController: null,
     recognition: null,
@@ -40,7 +42,9 @@
     const blocks = [];
     let safe = src.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
       const idx = blocks.length;
-      blocks.push(`<div class="code-wrap"><button class="code-copy" onclick="window.__copyCode(this)">Kopiér</button><pre><code>${esc(code)}</code></pre></div>`);
+      const isPrev = /^(html|svg|xml)$/i.test(lang || '') || code.trim().startsWith('<svg') || code.trim().startsWith('<!doctype html') || code.trim().startsWith('<html');
+      const prevBtn = isPrev ? `<button class="code-copy" style="right:68px;" onclick="window.__previewCode(this)">🎨 Preview</button>` : '';
+      blocks.push(`<div class="code-wrap">${prevBtn}<button class="code-copy" onclick="window.__copyCode(this)">Kopiér</button><pre><code>${esc(code)}</code></pre></div>`);
       return `\x00CODEBLOCK_${idx}\x00`;
     });
 
@@ -150,15 +154,24 @@
 
   function renderThreadItem(c) {
     const p = providerInfo(c.provider);
+    const isUnread = chatState.unreadChatIds.has(c.id) && c.id !== chatState.activeChatId;
+    const isRun = !!c.running || (chatState.streaming && c.id === chatState.activeChatId);
+    const badgeDot = isRun
+      ? '<span class="running-dot" title="Arbejder på svar..."></span>'
+      : (isUnread ? '<span class="unread-dot" title="Nyt svar klar!"></span>' : '');
     return `
       <div class="chat-thread-item ${c.id === chatState.activeChatId ? 'active' : ''}"
            draggable="true"
            ondragstart="window.__dragChat(event, '${esc(c.id)}')"
            onclick="window.__openChat('${esc(c.id)}')">
-        <div style="min-width:0;">
-          <div class="chat-thread-title"><span style="color:${esc(p?.color || '#60a5fa')}">●</span> ${esc(c.title)}</div>
-          <div class="chat-thread-meta">${esc(c.model || c.provider)} · ${c.message_count} besk.</div>
+        <div style="min-width:0;flex:1;">
+          <div class="chat-thread-title" style="display:flex;align-items:center;gap:6px;">
+            <span style="color:${esc(p?.color || '#60a5fa')}">●</span>
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(c.title)}</span>
+          </div>
+          <div class="chat-thread-meta">${esc(c.model || c.provider)} · ${c.message_count} besk.${isUnread ? ' · <strong style="color:#60a5fa;">Nyt svar</strong>' : ''}</div>
         </div>
+        ${badgeDot}
         <button class="chat-thread-del" onclick="event.stopPropagation(); window.__deleteChat('${esc(c.id)}')" title="Slet">✕</button>
       </div>
     `;
@@ -239,10 +252,17 @@
 
   window.__getActiveChatId = () => chatState.activeChatId;
 
+  window.__pushChatAttachment = (att) => {
+    chatState.attachments.push(att);
+    renderAttachments();
+  };
+
   window.__openChat = async (cid) => {
+    chatState.unreadChatIds.delete(cid);
     const data = await api(`/api/chats/${cid}`);
     chatState.activeChatId = cid;
     chatState.activeChat = data.chat;
+    chatState.lastMsgCountByChat[cid] = (data.chat.messages || []).length;
     populateModelSelectors(data.chat.provider, data.chat.model, data.chat.effort);
     populateChatProjects(data.chat.cwd);
     if ($('chat-mode')) $('chat-mode').value = data.chat.mode || 'auto';
@@ -547,6 +567,7 @@
             accText += `\n\n⚠️ ${ev.message}`;
             $('live-md').innerHTML = renderMarkdown(accText);
           } else if (ev.type === 'done') {
+            if (window.__notifyTaskDone) window.__notifyTaskDone(ev.title || chatState.activeChat?.title, chatState.activeChatId);
             await window.__openChat(chatState.activeChatId);
             await loadChats();
           }
@@ -967,8 +988,17 @@
     try {
       const listData = await api('/api/chats');
       const newChats = listData.chats || [];
-      const prevSig = chatState.chats.map((c) => `${c.id}:${c.updated_at}:${c.message_count}`).join('|');
-      const nextSig = newChats.map((c) => `${c.id}:${c.updated_at}:${c.message_count}`).join('|');
+      // Markér opgaver som "ulæst nyt svar" hvis message_count steg på en ikke-aktiv chat
+      newChats.forEach((c) => {
+        const prevCount = chatState.lastMsgCountByChat[c.id];
+        if (prevCount !== undefined && c.message_count > prevCount && c.id !== chatState.activeChatId) {
+          chatState.unreadChatIds.add(c.id);
+          if (window.__notifyTaskDone) window.__notifyTaskDone(c.title, c.id);
+        }
+        chatState.lastMsgCountByChat[c.id] = c.message_count;
+      });
+      const prevSig = chatState.chats.map((c) => `${c.id}:${c.updated_at}:${c.message_count}:${c.running}`).join('|');
+      const nextSig = newChats.map((c) => `${c.id}:${c.updated_at}:${c.message_count}:${c.running}`).join('|');
       if (prevSig !== nextSig) {
         chatState.chats = newChats;
         const badge = $('nav-chat-count');

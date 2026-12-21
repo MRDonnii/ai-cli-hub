@@ -15,6 +15,7 @@
   <link rel="stylesheet" href="/static/usage.css" />
   <link rel="stylesheet" href="/static/v3.css" />
   <link rel="stylesheet" href="/static/v31.css" />
+  <link rel="stylesheet" href="/static/v4.css" />
 </head>
 <body>
   <!-- LOGIN OVERLAY -->
@@ -111,7 +112,9 @@
         <button class="icon-btn" id="open-menu-btn" aria-label="Skjul/vis sidemenu" title="Skjul/vis sidemenu (Ctrl+B)">☰</button>
         <div class="topbar-title" id="topbar-title">Oversigt</div>
         <div class="topbar-usage" id="topbar-usage" title="Live abonnementsforbrug — klik for detaljer"></div>
-        <div class="topbar-actions">
+        <span id="pc-companion-badge" class="pc-badge hidden" title="Din Desktop-app er forbundet med lokal PC-kontrol">🖥️ PC klar</span>
+        <div class="topbar-actions" style="display:flex;gap:6px;align-items:center;">
+          <button class="btn btn-ghost btn-sm" id="cmdk-open-btn" title="Hurtigsøgning (Ctrl+K)">🔍 Ctrl+K</button>
           <button class="btn btn-primary btn-sm" id="quick-new-btn">+ Ny session</button>
         </div>
       </header>
@@ -207,7 +210,8 @@
               <button class="btn btn-ghost btn-sm" id="chat-team-btn" title="Kør flere agenter på samme opgave (Team)">👥 Team</button>
               <button class="btn btn-ghost btn-sm" id="chat-compare-btn" title="Sammenlign 2 AI-modeller side om side">⚔️</button>
               <button class="btn btn-ghost btn-sm" id="chat-quota-btn" title="Vis live forbrugsgrænser for alle agenter">📊 Kvoter</button>
-              <button class="btn btn-ghost btn-sm" id="chat-git-toggle" title="Vis Git diff & Commit-panel">◨ Git</button>
+              <button class="btn btn-ghost btn-sm" id="chat-git-toggle" title="Vis Git diff & Fil-browser">◨ Git &amp; Filer</button>
+              <button class="btn btn-ghost btn-sm" id="chat-export-btn" title="Eksportér samtale som Markdown">💾</button>
               <button class="btn btn-ghost btn-sm" id="chat-open-term-btn" title="Åbn denne mappe i fuld terminal">⌘</button>
             </div>
 
@@ -236,6 +240,7 @@
                 <div class="chat-input-row">
                   <input type="file" id="chat-file-input" class="hidden" multiple />
                   <button type="button" class="icon-btn" id="chat-upload-btn" title="Vedhæft billede eller fil">＋</button>
+                  <button type="button" class="icon-btn hidden" id="chat-pc-screen-btn" title="Tag live skærmbillede fra din Mac/Windows-PC">📸</button>
                   <button type="button" class="icon-btn" id="chat-voice-btn" title="Stemme-diktering (dansk)">🎤</button>
                   <textarea id="chat-input" class="chat-textarea" rows="1" placeholder="Skriv til Claude, GPT eller Antigravity... (/ for skills, Ctrl+V for billeder)"></textarea>
                   <button type="button" class="btn btn-ghost btn-sm hidden" id="chat-send-now-btn" title="Afbryd nuværende svar og send straks">⚡ Nu</button>
@@ -259,7 +264,11 @@
                 <button class="icon-btn" id="git-close-btn" title="Luk">✕</button>
               </div>
             </div>
-            <div class="git-drawer-body">
+            <div class="drawer-tabs">
+              <button type="button" class="drawer-tab active" data-dtab="git">⎇ Git &amp; Diff</button>
+              <button type="button" class="drawer-tab" data-dtab="files">📂 Filer</button>
+            </div>
+            <div class="git-drawer-body" id="drawer-pane-git">
               <div id="git-drawer-files" class="list-stack"></div>
               <pre id="git-diff-box" class="git-diff-pre"></pre>
               <div class="form-stack" style="margin-top:auto;">
@@ -269,6 +278,16 @@
                   <button class="btn btn-primary btn-sm" id="git-push-btn">Commit &amp; Push</button>
                 </div>
                 <div id="git-commit-status" class="muted"></div>
+              </div>
+            </div>
+            <div class="git-drawer-body hidden" id="drawer-pane-files">
+              <div id="fb-entries" class="list-stack"></div>
+              <div id="fb-viewer-wrap" class="form-stack hidden" style="margin-top:8px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                  <strong id="fb-viewer-name" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;"></strong>
+                  <button class="btn btn-primary btn-sm" id="fb-send-to-chat">📎 Send til chat</button>
+                </div>
+                <pre id="fb-viewer-pre" class="git-diff-pre"></pre>
               </div>
             </div>
           </aside>
@@ -639,6 +658,25 @@
     </div>
   </div>
 
+  <!-- GLOBAL KOMMANDOPALETTE (Ctrl+K) -->
+  <div id="cmdk-modal" class="cmdk-modal hidden">
+    <div class="cmdk-box">
+      <input id="cmdk-input" class="cmdk-input" type="text" placeholder="Søg samtaler, faner, handlinger... (Esc lukker)" />
+      <div id="cmdk-list" class="cmdk-list"></div>
+    </div>
+  </div>
+
+  <!-- MODAL: LIVE HTML/SVG PREVIEW -->
+  <div id="preview-modal" class="modal hidden">
+    <div class="modal-card modal-wide" style="max-width:960px;">
+      <div class="panel-head">
+        <h2>🎨 Live Preview</h2>
+        <button class="icon-btn" id="preview-close-btn">✕</button>
+      </div>
+      <iframe id="preview-frame" class="preview-frame" sandbox="allow-scripts"></iframe>
+    </div>
+  </div>
+
   <!-- MODAL: MULTI-AGENT TEAM -->
   <div id="team-modal" class="modal hidden">
     <div class="modal-card modal-wide" style="max-width:860px;">
@@ -717,5 +755,6 @@
   <script src="/static/history.js"></script>
   <script src="/static/v3.js"></script>
   <script src="/static/v31.js"></script>
+  <script src="/static/v4.js"></script>
 </body>
 </html>

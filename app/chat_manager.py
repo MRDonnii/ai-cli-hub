@@ -189,6 +189,20 @@ def get_model_catalog(force_refresh: bool = False) -> dict[str, Any]:
     catalog = {
         "providers": [
             {
+                "id": "auto",
+                "name": "⚡ Auto-Router (Smart)",
+                "vendor": "Auto",
+                "color": "#f59e0b",
+                "default_model": "smart",
+                "efforts": ["low", "medium", "high"],
+                "default_effort": "medium",
+                "models": [
+                    {"id": "smart", "label": "Smart (vælg bedste & mest ledige kvote)"},
+                    {"id": "fast", "label": "Hurtigst (laveste token-forbrug)"},
+                    {"id": "best", "label": "Stærkest (arkitektur & dyb fejlfinding)"},
+                ],
+            },
+            {
                 "id": "claude-primary",
                 "name": "Claude (Primary)",
                 "vendor": "Anthropic",
@@ -361,6 +375,27 @@ def delete_chat(chat_id: str) -> bool:
     return False
 
 
+def export_chat_markdown(chat_id: str) -> tuple[str, str]:
+    chat = load_chat(chat_id)
+    if not chat:
+        raise ValueError("Chat findes ikke")
+    title = chat.get("title") or "AI-CLI-Hub-Chat"
+    safe = re.sub(r"[^a-zA-Z0-9æøåÆØÅ._-]+", "-", title).strip("-")[:60] or "chat"
+    lines = [
+        f"# {title}",
+        "",
+        f"- **Projektmappe:** `{chat.get('cwd', '')}`",
+        f"- **Antal beskeder:** {len(chat.get('messages', []))}",
+        "",
+        "---",
+        "",
+    ]
+    for m in chat.get("messages", []):
+        who = "Bruger" if m.get("role") == "user" else f"Assistent ({m.get('provider', '')} · {m.get('model', '')})"
+        lines.append(f"## {who}\n\n{m.get('content', '')}\n\n---\n")
+    return f"{safe}.md", "\n".join(lines)
+
+
 def cancel_chat(chat_id: str) -> bool:
     proc = _RUNNING_PROCS.get(chat_id)
     if proc and proc.returncode is None:
@@ -476,6 +511,31 @@ async def stream_chat_turn(
     active_effort = effort or chat.get("effort", "medium")
     active_mode = mode or chat.get("mode", "auto")
     active_cwd = cwd if (cwd and Path(cwd).is_dir()) else chat.get("cwd", str(HOME / "projects"))
+
+    # Smart Auto-Router: vælger bedste udbyder & model ud fra opgavetype og live kvote!
+    routed_note = ""
+    if active_provider == "auto":
+        from app.usage_manager import get_usage_overview
+        try:
+            u = await get_usage_overview(force_refresh=False)
+            subs = {s["chat_provider"]: s for s in u.get("subscriptions", []) if s.get("status") == "ok" and s.get("windows")}
+        except Exception:
+            subs = {}
+        def _free(pid: str) -> float:
+            s = subs.get(pid)
+            if not s:
+                return -1.0
+            return 100.0 - max(w["used_percent"] for w in s["windows"])
+
+        is_heavy = (active_model == "best") or len(raw_prompt) > 280 or any(k in raw_prompt.lower() for k in ("arkitektur", "refactor", "debug", "fejl", "byg", "implement"))
+        if active_model == "fast" or not is_heavy:
+            # Hurtig opgave: vælg den med mest fri kvote
+            ranked = sorted([("codex", "gpt-6.3-astra"), ("agy", "gemini-4-carbon-medium"), ("claude-primary", "claude-haiku-4-5")], key=lambda x: _free(x[0]), reverse=True)
+            active_provider, active_model = ranked[0]
+        else:
+            ranked = sorted([("claude-primary", "claude-opus-5-6"), ("codex", "gpt-6.3-astra"), ("agy", "gemini-4-neon-high")], key=lambda x: _free(x[0]), reverse=True)
+            active_provider, active_model = ranked[0]
+        routed_note = f"Auto-Router valgte {active_provider} / {active_model}"
 
     # Indsæt evt. projekt-instruktioner hvis chatten hører til et projekt
     proj_instr = ""

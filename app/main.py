@@ -38,6 +38,7 @@ from app.chat_manager import (
     create_chat,
     delete_chat,
     delete_chat_project,
+    export_chat_markdown,
     get_model_catalog,
     get_upload_path,
     list_chat_projects,
@@ -48,6 +49,14 @@ from app.chat_manager import (
     stream_team_turn,
     update_chat_settings,
     upsert_chat_project,
+)
+from app.companion_manager import (
+    capture_companion_screenshot,
+    handle_companion_message,
+    list_companions,
+    register_companion,
+    send_companion_command,
+    unregister_companion,
 )
 from app.cli_manager import get_accounts_status, get_cli_status, start_cli_update
 from app.history_manager import (
@@ -71,7 +80,9 @@ from app.workspace_tools import (
     get_git_diff,
     get_git_status,
     git_commit_and_push,
+    list_directory_entries,
     list_mcp_servers,
+    read_project_file,
     test_mcp_server,
 )
 from app.rc_manager import (
@@ -104,7 +115,7 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="AI CLI Hub", version="3.1.0", lifespan=lifespan)
+app = FastAPI(title="AI CLI Hub", version="4.0.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
@@ -221,6 +232,19 @@ class ScheduledTaskBody(BaseModel):
     hour: int = 7
     minute: int = 30
     enabled: bool = True
+
+
+class CompanionExecBody(BaseModel):
+    command: str
+    cwd: str | None = None
+
+
+class CompanionOpenBody(BaseModel):
+    target: str
+
+
+class CompanionScreenshotBody(BaseModel):
+    chat_id: str
 
 
 class SkillBody(BaseModel):
@@ -788,6 +812,101 @@ async def api_schedules_run(task_id: str, _user: str = Depends(get_current_user)
         return await run_task_now(task_id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+
+
+# --- Chat Export (Markdown) ---
+
+@app.get("/api/chats/{chat_id}/export")
+async def api_chat_export(chat_id: str, _user: str = Depends(get_current_user)):
+    try:
+        fname, md = export_chat_markdown(chat_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    return Response(
+        content=md.encode("utf-8"),
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
+
+
+# --- File Browser & Code Viewer ---
+
+@app.get("/api/files/list")
+async def api_files_list(cwd: str, subpath: str = "", _user: str = Depends(get_current_user)):
+    try:
+        return list_directory_entries(cwd, subpath)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/files/read")
+async def api_files_read(cwd: str, path: str, _user: str = Depends(get_current_user)):
+    try:
+        return read_project_file(cwd, path)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+# --- Local PC Control Companion (macOS & Windows Desktop App) ---
+
+@app.websocket("/ws/companion")
+async def ws_companion(websocket: WebSocket):
+    user = get_ws_user(websocket)
+    if not user:
+        await websocket.close(code=4401)
+        return
+    await websocket.accept()
+    client = None
+    try:
+        hello_raw = await asyncio.wait_for(websocket.receive_text(), timeout=10.0)
+        hello = json.loads(hello_raw)
+        client = register_companion(websocket, hello)
+        await websocket.send_text(json.dumps({"type": "registered", "id": client.id}))
+        while True:
+            raw = await websocket.receive_text()
+            msg = json.loads(raw)
+            handle_companion_message(client.id, msg)
+    except Exception:
+        pass
+    finally:
+        if client:
+            unregister_companion(client.id)
+
+
+def _allow_local_or_auth(request: Request) -> str:
+    if request.client and request.client.host in ("127.0.0.1", "::1"):
+        return "local-cli"
+    return get_current_user(request)
+
+
+@app.get("/api/companions")
+async def api_companions_list(_user: str = Depends(_allow_local_or_auth)):
+    return {"companions": list_companions()}
+
+
+@app.post("/api/companions/{cid}/screenshot")
+async def api_companion_screenshot(cid: str, body: CompanionScreenshotBody, _user: str = Depends(_allow_local_or_auth)):
+    try:
+        att = await capture_companion_screenshot(cid, body.chat_id)
+        return {"attachment": att}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/companions/{cid}/exec")
+async def api_companion_exec(cid: str, body: CompanionExecBody, _user: str = Depends(_allow_local_or_auth)):
+    try:
+        return await send_companion_command(cid, "exec", {"command": body.command, "cwd": body.cwd}, timeout=30.0)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/companions/{cid}/open")
+async def api_companion_open(cid: str, body: CompanionOpenBody, _user: str = Depends(_allow_local_or_auth)):
+    try:
+        return await send_companion_command(cid, "open", {"target": body.target}, timeout=15.0)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 # --- WebSocket PTY Terminal ---
