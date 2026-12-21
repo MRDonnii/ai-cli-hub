@@ -890,6 +890,14 @@ async def stream_chat_turn(
         run_state["tasks"] = run_state["tasks"][-20:]
         run_state["status"] = status
 
+    def _persist_session_id(sid: str | None) -> None:
+        if not sid:
+            return
+        ps = chat.setdefault("provider_sessions", {})
+        if ps.get(active_provider) != sid:
+            ps[active_provider] = sid
+            _save_chat(chat)
+
     try:
         proc = await asyncio.create_subprocess_exec(
             *cmd,
@@ -929,6 +937,7 @@ async def stream_chat_turn(
                 etype = ev.get("type")
                 if etype == "system" and ev.get("subtype") == "init":
                     new_session_id = ev.get("session_id") or new_session_id
+                    _persist_session_id(new_session_id)
                     used_model = ev.get("model") or used_model
                     yield f"data: {json.dumps({'type': 'meta', 'model': used_model, 'session_id': new_session_id})}\n\n"
                 elif etype == "stream_event":
@@ -971,6 +980,7 @@ async def stream_chat_turn(
                 etype = ev.get("type")
                 if etype == "thread.started":
                     new_session_id = ev.get("thread_id") or new_session_id
+                    _persist_session_id(new_session_id)
                     yield f"data: {json.dumps({'type': 'meta', 'model': used_model, 'session_id': new_session_id})}\n\n"
                 elif etype in ("item.completed", "item.started"):
                     item = ev.get("item") or {}
@@ -999,6 +1009,7 @@ async def stream_chat_turn(
                 ename = ev.get("event")
                 if ename == "init":
                     new_session_id = ev.get("conversation_id") or new_session_id
+                    _persist_session_id(new_session_id)
                     yield f"data: {json.dumps({'type': 'meta', 'model': used_model, 'session_id': new_session_id})}\n\n"
                 elif ename == "step_update":
                     su = ev.get("step_update") or {}

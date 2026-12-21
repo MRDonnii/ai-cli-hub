@@ -410,13 +410,23 @@ def _load_messages_from_source(item: dict[str, Any], max_messages: int = 30) -> 
     return msgs[-max_messages:]
 
 
+def _chat_owned_uids(chat: dict[str, Any]) -> set[str]:
+    uids: set[str] = set()
+    if chat.get("imported_uid"):
+        uids.add(str(chat["imported_uid"]))
+    for prov, sid in (chat.get("provider_sessions") or {}).items():
+        if prov and sid:
+            uids.add(f"{prov}:{sid}")
+    return uids
+
+
 def _find_existing_imported_chat(uid: str) -> dict[str, Any] | None:
     if not CHATS_DIR.exists():
         return None
     for f in CHATS_DIR.glob("*.json"):
         try:
             c = json.loads(f.read_text(encoding="utf-8"))
-            if c.get("imported_uid") == uid:
+            if uid in _chat_owned_uids(c):
                 return c
         except Exception:
             continue
@@ -447,6 +457,12 @@ def _resolve_source_file(chat: dict[str, Any]) -> tuple[str, Path] | None:
 
 def sync_chat_from_disk(chat: dict[str, Any]) -> dict[str, Any]:
     """Hvis kildefilen (Antigravity/Claude/Codex) er opdateret på disk, synkroniseres beskederne straks."""
+    from app.chat_manager import _RUNNING_PROCS
+
+    if chat.get("id") in _RUNNING_PROCS:
+        return chat
+    if not chat.get("imported_uid") or len(chat.get("provider_sessions") or {}) > 1:
+        return chat
     resolved = _resolve_source_file(chat)
     if not resolved:
         return chat
@@ -476,6 +492,8 @@ def sync_chat_from_disk(chat: dict[str, Any]) -> dict[str, Any]:
 
 def auto_sync_latest_to_chats(limit: int = 20) -> None:
     """Kører i baggrundstråd: holder Chat-Agent opdateret uden nogensinde at blokere HTTP-requests."""
+    from app.chat_manager import _ACTIVE_RUNS, _RUNNING_PROCS
+
     try:
         items = get_history_index(force_refresh=True)[:limit]
     except Exception:
@@ -486,20 +504,28 @@ def auto_sync_latest_to_chats(limit: int = 20) -> None:
         for f in CHATS_DIR.glob("*.json"):
             try:
                 c = json.loads(f.read_text(encoding="utf-8"))
-                if c.get("imported_uid"):
-                    existing_by_uid[c["imported_uid"]] = c
+                for owned_uid in _chat_owned_uids(c):
+                    existing_by_uid[owned_uid] = c
             except Exception:
                 continue
+
+    active_providers = {str(r.get("provider") or "") for r in _ACTIVE_RUNS.values()}
+    now = int(time.time())
 
     for it in items:
         uid = it["uid"]
         ex = existing_by_uid.get(uid)
         if ex:
-            ex["source_path"] = it.get("source_path") or ex.get("source_path")
-            if it["title"] and ex.get("title") != it["title"]:
-                ex["title"] = it["title"]
-            sync_chat_from_disk(ex)
+            if ex.get("id") in _RUNNING_PROCS:
+                continue
+            if ex.get("imported_uid") == uid:
+                ex["source_path"] = it.get("source_path") or ex.get("source_path")
+                if it["title"] and ex.get("title") != it["title"]:
+                    ex["title"] = it["title"]
+                sync_chat_from_disk(ex)
         else:
+            if it.get("provider") in active_providers and (now - int(it.get("updated_at") or 0)) < 30:
+                continue
             try:
                 import_history_item(uid)
             except Exception:
