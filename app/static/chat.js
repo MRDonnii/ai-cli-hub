@@ -11,15 +11,34 @@
     skills: [],
     selectedSkillIds: new Set(),
     attachments: [],
-    queue: [],
+    attachmentsByChat: {},
+    draftsByChat: {},
+    queuesByChat: {},
     unreadChatIds: new Set(),
     lastMsgCountByChat: {},
     activeRuns: {},
-    streamingChatId: null,
-    streaming: false,
-    abortController: null,
+    streamingChats: new Set(),
+    abortByChat: {},
     recognition: null,
   };
+
+  function getChatQueue(cid) {
+    if (!cid) return [];
+    if (!chatState.queuesByChat[cid]) chatState.queuesByChat[cid] = [];
+    return chatState.queuesByChat[cid];
+  }
+
+  function isChatBusy(cid) {
+    return Boolean(cid && (chatState.streamingChats.has(cid) || chatState.activeRuns[cid]));
+  }
+
+  function syncComposerControls() {
+    const busy = isChatBusy(chatState.activeChatId);
+    $('chat-send-now-btn')?.classList.toggle('hidden', !busy);
+    $('chat-stop-btn')?.classList.toggle('hidden', !busy);
+    const sendBtn = $('chat-send-btn');
+    if (sendBtn) sendBtn.title = busy ? 'Læg besked i kø' : 'Send';
+  }
 
   async function api(path, opts = {}) {
     const res = await fetch(path, {
@@ -225,7 +244,8 @@
   function renderThreadItem(c) {
     const p = providerInfo(c.provider);
     const isUnread = chatState.unreadChatIds.has(c.id) && c.id !== chatState.activeChatId;
-    const isRun = !!c.running || (chatState.streaming && c.id === chatState.activeChatId);
+    const isRun = !!c.running || isChatBusy(c.id);
+    const qLen = (chatState.queuesByChat[c.id] || []).length;
     const badgeDot = isRun
       ? '<span class="running-dot" title="Arbejder på svar..."></span>'
       : (isUnread ? '<span class="unread-dot" title="Nyt svar klar!"></span>' : '');
@@ -239,7 +259,7 @@
             <span style="color:${esc(p?.color || '#60a5fa')}">●</span>
             <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(c.title)}</span>
           </div>
-          <div class="chat-thread-meta">${esc(c.model || c.provider)} · ${c.message_count} besk.${isUnread ? ' · <strong style="color:#60a5fa;">Nyt svar</strong>' : ''}</div>
+          <div class="chat-thread-meta">${esc(c.model || c.provider)} · ${c.message_count} besk.${qLen ? ` · <strong style="color:#f59e0b;">📥 ${qLen} i kø</strong>` : ''}${isUnread ? ' · <strong style="color:#60a5fa;">Nyt svar</strong>' : ''}</div>
         </div>
         ${badgeDot}
         <button class="chat-thread-del" onclick="event.stopPropagation(); window.__deleteChat('${esc(c.id)}')" title="Slet">✕</button>
@@ -328,13 +348,19 @@
   };
 
   window.__openChat = async (cid) => {
+    const prevCid = chatState.activeChatId;
+    if (prevCid && prevCid !== cid) {
+      const inp = $('chat-input');
+      if (inp) chatState.draftsByChat[prevCid] = inp.value;
+      chatState.attachmentsByChat[prevCid] = [...chatState.attachments];
+    }
     chatState.unreadChatIds.delete(cid);
     const data = await api(`/api/chats/${cid}`);
     chatState.activeChatId = cid;
     chatState.activeChat = data.chat;
     chatState.lastMsgCountByChat[cid] = (data.chat.messages || []).length;
     if (data.active_run) {
-      if (!chatState.activeRuns[cid] || chatState.streamingChatId !== cid) {
+      if (!chatState.activeRuns[cid] || !chatState.streamingChats.has(cid)) {
         chatState.activeRuns[cid] = {
           provider: data.active_run.provider,
           model: data.active_run.model,
@@ -345,8 +371,15 @@
           text: data.active_run.partial_text || '',
         };
       }
-    } else if (chatState.streamingChatId !== cid) {
+    } else if (!chatState.streamingChats.has(cid)) {
       delete chatState.activeRuns[cid];
+    }
+    if (prevCid !== cid) {
+      const inp = $('chat-input');
+      if (inp) inp.value = chatState.draftsByChat[cid] || '';
+      chatState.attachments = [...(chatState.attachmentsByChat[cid] || [])];
+      renderAttachments();
+      hideSlashMenu();
     }
     populateModelSelectors(data.chat.provider, data.chat.model, data.chat.effort);
     populateChatProjects(data.chat.cwd);
@@ -354,15 +387,29 @@
     if ($('chat-project-sel')) $('chat-project-sel').value = data.chat.project_id || '';
     renderChatThreads();
     renderMessages();
+    renderQueue();
+    syncComposerControls();
     $('chat-sidebar')?.classList.remove('open');
   };
 
   window.__deleteChat = async (cid) => {
     await api(`/api/chats/${cid}`, { method: 'DELETE' });
+    delete chatState.queuesByChat[cid];
+    delete chatState.draftsByChat[cid];
+    delete chatState.attachmentsByChat[cid];
+    delete chatState.activeRuns[cid];
+    chatState.streamingChats.delete(cid);
+    chatState.abortByChat[cid]?.abort();
+    delete chatState.abortByChat[cid];
     if (chatState.activeChatId === cid) {
       chatState.activeChatId = null;
       chatState.activeChat = null;
+      chatState.attachments = [];
+      if ($('chat-input')) $('chat-input').value = '';
+      renderAttachments();
       renderMessages();
+      renderQueue();
+      syncComposerControls();
     }
     await loadChats();
   };
@@ -504,14 +551,19 @@
   function renderQueue() {
     const bar = $('chat-queue-bar');
     if (!bar) return;
-    bar.classList.toggle('hidden', !chatState.queue.length);
-    if (!chatState.queue.length) return;
+    const cid = chatState.activeChatId;
+    const qList = cid ? (chatState.queuesByChat[cid] || []) : [];
+    bar.classList.toggle('hidden', !qList.length);
+    if (!qList.length) {
+      bar.innerHTML = '';
+      return;
+    }
     bar.innerHTML = `
       <div class="queue-head">
-        <span>📥 Beskeder i kø (${chatState.queue.length}) — sendes automatisk når nuværende svar er færdigt</span>
+        <span>📥 Beskeder i kø (${qList.length}) — sendes automatisk når denne samtale er færdig</span>
         <button type="button" class="btn btn-ghost btn-sm" onclick="window.__clearQueue()">Tøm kø</button>
       </div>
-      ${chatState.queue.map((q, i) => `
+      ${qList.map((q, i) => `
         <div class="queue-item">
           <span class="queue-item-txt">${i + 1}. ${esc(q.prompt)}</span>
           <button type="button" class="btn btn-primary btn-sm" onclick="window.__sendQueuedNow(${i})">⚡ Send nu</button>
@@ -521,14 +573,29 @@
     `;
   }
 
-  window.__rmQueue = (i) => { chatState.queue.splice(i, 1); renderQueue(); };
-  window.__clearQueue = () => { chatState.queue = []; renderQueue(); };
-  window.__sendQueuedNow = async (i) => {
-    const item = chatState.queue.splice(i, 1)[0];
+  window.__rmQueue = (i) => {
+    const cid = chatState.activeChatId;
+    if (!cid) return;
+    getChatQueue(cid).splice(i, 1);
     renderQueue();
+    renderChatThreads();
+  };
+  window.__clearQueue = () => {
+    const cid = chatState.activeChatId;
+    if (!cid) return;
+    chatState.queuesByChat[cid] = [];
+    renderQueue();
+    renderChatThreads();
+  };
+  window.__sendQueuedNow = async (i) => {
+    const cid = chatState.activeChatId;
+    if (!cid) return;
+    const item = getChatQueue(cid).splice(i, 1)[0];
+    renderQueue();
+    renderChatThreads();
     if (!item) return;
-    if (chatState.streaming) {
-      await stopMessage();
+    if (isChatBusy(cid)) {
+      await stopMessage(cid);
       await new Promise((r) => setTimeout(r, 350));
     }
     await sendMessagePayload(item);
@@ -539,7 +606,13 @@
     const prompt = (input.value || '').trim();
     if (!prompt) return;
 
+    if (!chatState.activeChatId) {
+      await createNewChat();
+    }
+    const targetChatId = chatState.activeChatId;
+
     const payload = {
+      chatId: targetChatId,
       prompt,
       provider: $('chat-provider').value,
       model: $('chat-model').value,
@@ -551,18 +624,21 @@
     };
 
     input.value = '';
+    chatState.draftsByChat[targetChatId] = '';
     chatState.attachments = [];
+    chatState.attachmentsByChat[targetChatId] = [];
     renderAttachments();
     hideSlashMenu();
 
-    if (chatState.streaming) {
+    if (isChatBusy(targetChatId)) {
       if (forceNow) {
-        await stopMessage();
+        await stopMessage(targetChatId);
         await new Promise((r) => setTimeout(r, 350));
         await sendMessagePayload(payload);
       } else {
-        chatState.queue.push(payload);
+        getChatQueue(targetChatId).push(payload);
         renderQueue();
+        renderChatThreads();
       }
       return;
     }
@@ -571,13 +647,14 @@
   }
 
   async function sendMessagePayload(payload) {
-    if (!chatState.activeChatId) {
+    let runChatId = payload.chatId || chatState.activeChatId;
+    if (!runChatId) {
       await createNewChat();
+      runChatId = chatState.activeChatId;
     }
 
     const { prompt, provider, model, effort, mode, cwd, skill_ids, attachments } = payload;
 
-    const runChatId = chatState.activeChatId;
     const runObj = {
       provider,
       model,
@@ -588,19 +665,21 @@
       text: '',
     };
     chatState.activeRuns[runChatId] = runObj;
-    chatState.streamingChatId = runChatId;
+    chatState.streamingChats.add(runChatId);
 
-    chatState.activeChat.messages.push({
-      role: 'user',
-      content: prompt,
-      provider,
-      model,
-      effort,
-      mode,
-      skills: chatState.skills.filter((s) => skill_ids.includes(s.id)),
-      attachments,
-    });
-    renderMessages();
+    if (chatState.activeChatId === runChatId && chatState.activeChat) {
+      chatState.activeChat.messages.push({
+        role: 'user',
+        content: prompt,
+        provider,
+        model,
+        effort,
+        mode,
+        skills: chatState.skills.filter((s) => skill_ids.includes(s.id)),
+        attachments,
+      });
+      renderMessages();
+    }
 
     const timerHandle = setInterval(() => {
       if (chatState.activeChatId !== runChatId) return;
@@ -634,11 +713,10 @@
       syncLiveDom();
     }
 
-    chatState.streaming = true;
-    chatState.abortController = new AbortController();
-    $('chat-send-now-btn')?.classList.remove('hidden');
-    $('chat-stop-btn').classList.remove('hidden');
-    $('chat-send-btn').title = 'Læg besked i kø';
+    const ac = new AbortController();
+    chatState.abortByChat[runChatId] = ac;
+    syncComposerControls();
+    renderChatThreads();
 
     try {
       const res = await fetch(`/api/chats/${runChatId}/message`, {
@@ -646,7 +724,7 @@
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ prompt, provider, model, effort, mode, cwd, skill_ids, attachments }),
-        signal: chatState.abortController.signal,
+        signal: ac.signal,
       });
 
       const reader = res.body.getReader();
@@ -697,25 +775,28 @@
     } finally {
       clearInterval(timerHandle);
       delete chatState.activeRuns[runChatId];
-      chatState.streaming = false;
-      chatState.streamingChatId = null;
-      chatState.abortController = null;
-      $('chat-send-now-btn')?.classList.add('hidden');
-      $('chat-stop-btn').classList.add('hidden');
-      $('chat-send-btn').title = 'Send';
-      if (chatState.queue.length > 0) {
-        const nextItem = chatState.queue.shift();
+      chatState.streamingChats.delete(runChatId);
+      if (chatState.abortByChat[runChatId] === ac) {
+        delete chatState.abortByChat[runChatId];
+      }
+      syncComposerControls();
+      renderChatThreads();
+      const nextQueue = chatState.queuesByChat[runChatId] || [];
+      if (nextQueue.length > 0) {
+        const nextItem = nextQueue.shift();
         renderQueue();
+        renderChatThreads();
         setTimeout(() => sendMessagePayload(nextItem), 150);
       }
     }
   }
 
-  async function stopMessage() {
-    if (chatState.activeChatId) {
-      await api(`/api/chats/${chatState.activeChatId}/cancel`, { method: 'POST' }).catch(() => {});
+  async function stopMessage(targetChatId) {
+    const cid = (typeof targetChatId === 'string' && targetChatId) ? targetChatId : chatState.activeChatId;
+    if (cid) {
+      await api(`/api/chats/${cid}/cancel`, { method: 'POST' }).catch(() => {});
+      chatState.abortByChat[cid]?.abort();
     }
-    chatState.abortController?.abort();
   }
 
   // --- Skills ---
@@ -1125,15 +1206,14 @@
   });
   if ($('app-shell')) obs.observe($('app-shell'), { attributes: true, attributeFilter: ['class'] });
 
-  // Automatisk live-synk af aktiv chat + samtaleliste (hvert 4. sek når fanen er synlig)
+  // Automatisk live-synk af aktiv chat, igangværende server-proces (active_run) + samtaleliste (hvert 2,5 sek)
   setInterval(async () => {
-    if (document.hidden || chatState.streaming) return;
+    if (document.hidden) return;
     const chatView = $('view-chat');
     if (!chatView || !chatView.classList.contains('active')) return;
     try {
       const listData = await api('/api/chats');
       const newChats = listData.chats || [];
-      // Markér opgaver som "ulæst nyt svar" hvis message_count steg på en ikke-aktiv chat
       newChats.forEach((c) => {
         const prevCount = chatState.lastMsgCountByChat[c.id];
         if (prevCount !== undefined && c.message_count > prevCount && c.id !== chatState.activeChatId) {
@@ -1150,22 +1230,57 @@
         if (badge) badge.textContent = newChats.length;
         renderChatThreads();
       }
-      if (chatState.activeChatId) {
-        const cdata = await api(`/api/chats/${chatState.activeChatId}`);
+      // Opdatér aktiv chat + serverens live active_run (hvis vi ikke selv ejer SSE-streamen for denne chat)
+      if (chatState.activeChatId && !chatState.streamingChats.has(chatState.activeChatId)) {
+        const cid = chatState.activeChatId;
+        const cdata = await api(`/api/chats/${cid}`);
         const fresh = cdata.chat;
+        const srvRun = cdata.active_run;
+        let runChanged = false;
+        let finishedServerRun = false;
+        if (srvRun) {
+          const prevRun = chatState.activeRuns[cid];
+          const nextRun = {
+            provider: srvRun.provider,
+            model: srvRun.model,
+            mode: srvRun.mode || 'auto',
+            startedAt: (srvRun.started_at || (Date.now() / 1000)) * 1000,
+            status: srvRun.status || 'Arbejder...',
+            tasks: srvRun.tasks || [],
+            text: srvRun.partial_text || '',
+          };
+          if (!prevRun || prevRun.status !== nextRun.status || prevRun.text !== nextRun.text || (prevRun.tasks?.length || 0) !== nextRun.tasks.length) {
+            chatState.activeRuns[cid] = nextRun;
+            runChanged = true;
+          }
+        } else if (chatState.activeRuns[cid]) {
+          delete chatState.activeRuns[cid];
+          runChanged = true;
+          finishedServerRun = true;
+        }
         const curMsgs = chatState.activeChat?.messages || [];
         const newMsgs = fresh?.messages || [];
-        const changed =
+        const msgChanged =
           curMsgs.length !== newMsgs.length ||
           (newMsgs.length > 0 && curMsgs[curMsgs.length - 1]?.content !== newMsgs[newMsgs.length - 1]?.content);
-        if (changed) {
+        if (msgChanged || runChanged) {
           const box = $('chat-messages');
-          const nearBottom = box ? (box.scrollHeight - box.scrollTop - box.clientHeight < 120) : true;
+          const nearBottom = box ? (box.scrollHeight - box.scrollTop - box.clientHeight < 140) : true;
           chatState.activeChat = fresh;
           renderMessages();
+          syncComposerControls();
           if (box && nearBottom) box.scrollTop = box.scrollHeight;
+        }
+        if (finishedServerRun) {
+          const nextQueue = chatState.queuesByChat[cid] || [];
+          if (nextQueue.length > 0) {
+            const nextItem = nextQueue.shift();
+            renderQueue();
+            renderChatThreads();
+            setTimeout(() => sendMessagePayload(nextItem), 150);
+          }
         }
       }
     } catch {}
-  }, 4000);
+  }, 2500);
 })();

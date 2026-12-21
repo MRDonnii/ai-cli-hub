@@ -121,7 +121,7 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="AI CLI Hub", version="4.1.3", lifespan=lifespan)
+app = FastAPI(title="AI CLI Hub", version="4.1.4", lifespan=lifespan)
 
 
 @app.middleware("http")
