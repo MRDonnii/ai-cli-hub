@@ -1,0 +1,778 @@
+(() => {
+  const $ = (id) => document.getElementById(id);
+
+  const chatState = {
+    catalog: { providers: [] },
+    chats: [],
+    activeChatId: null,
+    activeChat: null,
+    skills: [],
+    selectedSkillIds: new Set(),
+    attachments: [],
+    streaming: false,
+    abortController: null,
+    recognition: null,
+  };
+
+  async function api(path, opts = {}) {
+    const res = await fetch(path, {
+      credentials: 'same-origin',
+      headers: opts.body instanceof FormData ? {} : { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+      ...opts,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+    return data;
+  }
+
+  function esc(str) {
+    return String(str ?? '').replace(/[&<>"']/g, (c) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[c]));
+  }
+
+  // Letvægts sikker Markdown-renderer med 1-klik kopiér på kodeblokke
+  function renderMarkdown(text) {
+    const src = String(text || '');
+    const blocks = [];
+    let safe = src.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+      const idx = blocks.length;
+      blocks.push(`<div class="code-wrap"><button class="code-copy" onclick="window.__copyCode(this)">Kopiér</button><pre><code>${esc(code)}</code></pre></div>`);
+      return `\x00CODEBLOCK_${idx}\x00`;
+    });
+
+    safe = esc(safe);
+    safe = safe.replace(/^### (.+)$/gm, '<h3>$1</h3>');
+    safe = safe.replace(/^## (.+)$/gm, '<h2>$1</h2>');
+    safe = safe.replace(/^# (.+)$/gm, '<h1>$1</h1>');
+    safe = safe.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    safe = safe.replace(/`([^`]+)`/g, '<code>$1</code>');
+    safe = safe.replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>');
+    safe = safe.replace(/^- (.+)$/gm, '<li>$1</li>');
+    safe = safe.replace(/(<li>.*<\/li>\n?)+/g, (m) => `<ul>${m}</ul>`);
+    safe = safe.replace(/\n{2,}/g, '</p><p>').replace(/\n/g, '<br>');
+    safe = `<p>${safe}</p>`;
+
+    blocks.forEach((html, idx) => {
+      safe = safe.replace(`\x00CODEBLOCK_${idx}\x00`, html);
+    });
+    return safe;
+  }
+
+  window.__copyCode = (btn) => {
+    const code = btn.parentElement.querySelector('code')?.textContent || '';
+    navigator.clipboard?.writeText(code);
+    btn.textContent = 'Kopieret!';
+    setTimeout(() => { btn.textContent = 'Kopiér'; }, 1200);
+  };
+
+  function providerInfo(pid) {
+    return chatState.catalog.providers.find((p) => p.id === pid) || chatState.catalog.providers[0];
+  }
+
+  function populateModelSelectors(selectedProvider, selectedModel, selectedEffort) {
+    const pSel = $('chat-provider');
+    const mSel = $('chat-model');
+    const eSel = $('chat-effort');
+    if (!pSel || !chatState.catalog.providers.length) return;
+
+    pSel.innerHTML = chatState.catalog.providers.map((p) =>
+      `<option value="${esc(p.id)}">${esc(p.name)}</option>`
+    ).join('');
+    const prov = providerInfo(selectedProvider || pSel.value);
+    pSel.value = prov.id;
+
+    mSel.innerHTML = prov.models.map((m) =>
+      `<option value="${esc(m.id)}">${esc(m.label)}</option>`
+    ).join('');
+    if (selectedModel && prov.models.some((m) => m.id === selectedModel)) {
+      mSel.value = selectedModel;
+    } else {
+      mSel.value = prov.default_model;
+    }
+
+    eSel.innerHTML = prov.efforts.map((ef) =>
+      `<option value="${esc(ef)}">Effort: ${esc(ef)}</option>`
+    ).join('');
+    eSel.value = (selectedEffort && prov.efforts.includes(selectedEffort)) ? selectedEffort : prov.default_effort;
+  }
+
+  function populateChatProjects(selectedCwd) {
+    const projSel = $('chat-cwd');
+    const source = $('ql-project');
+    if (!projSel) return;
+    if (source && source.innerHTML) {
+      projSel.innerHTML = source.innerHTML;
+    }
+    if (selectedCwd) {
+      if (![...projSel.options].some((o) => o.value === selectedCwd)) {
+        const opt = document.createElement('option');
+        opt.value = selectedCwd;
+        opt.textContent = selectedCwd;
+        projSel.prepend(opt);
+      }
+      projSel.value = selectedCwd;
+    }
+  }
+
+  async function loadCatalog(refresh = false) {
+    chatState.catalog = await api(`/api/chat/models?refresh=${refresh ? 'true' : 'false'}`);
+    populateModelSelectors(
+      chatState.activeChat?.provider,
+      chatState.activeChat?.model,
+      chatState.activeChat?.effort
+    );
+  }
+
+  async function loadChats() {
+    const data = await api('/api/chats');
+    chatState.chats = data.chats || [];
+    const badge = $('nav-chat-count');
+    if (badge) badge.textContent = chatState.chats.length;
+    renderChatThreads();
+  }
+
+  function renderChatThreads() {
+    const el = $('chat-thread-list');
+    if (!el) return;
+    if (!chatState.chats.length) {
+      el.innerHTML = '<div class="muted" style="padding:10px;">Ingen opgaver endnu. Klik "+ Ny opgave".</div>';
+      return;
+    }
+    el.innerHTML = chatState.chats.map((c) => {
+      const p = providerInfo(c.provider);
+      return `
+        <div class="chat-thread-item ${c.id === chatState.activeChatId ? 'active' : ''}" onclick="window.__openChat('${esc(c.id)}')">
+          <div style="min-width:0;">
+            <div class="chat-thread-title"><span style="color:${esc(p?.color || '#60a5fa')}">●</span> ${esc(c.title)}</div>
+            <div class="chat-thread-meta">${esc(c.model || c.provider)} · ${c.message_count} besk.</div>
+          </div>
+          <button class="chat-thread-del" onclick="event.stopPropagation(); window.__deleteChat('${esc(c.id)}')" title="Slet">✕</button>
+        </div>
+      `;
+    }).join('');
+  }
+
+  window.__openChat = async (cid) => {
+    const data = await api(`/api/chats/${cid}`);
+    chatState.activeChatId = cid;
+    chatState.activeChat = data.chat;
+    populateModelSelectors(data.chat.provider, data.chat.model, data.chat.effort);
+    populateChatProjects(data.chat.cwd);
+    renderChatThreads();
+    renderMessages();
+    $('chat-sidebar')?.classList.remove('open');
+  };
+
+  window.__deleteChat = async (cid) => {
+    await api(`/api/chats/${cid}`, { method: 'DELETE' });
+    if (chatState.activeChatId === cid) {
+      chatState.activeChatId = null;
+      chatState.activeChat = null;
+      renderMessages();
+    }
+    await loadChats();
+  };
+
+  async function createNewChat() {
+    const provider = $('chat-provider')?.value || 'claude-primary';
+    const model = $('chat-model')?.value || '';
+    const effort = $('chat-effort')?.value || 'medium';
+    const cwd = $('chat-cwd')?.value || '/home/aihub/projects';
+    const data = await api('/api/chats', {
+      method: 'POST',
+      body: JSON.stringify({ provider, model, effort, cwd }),
+    });
+    await loadChats();
+    await window.__openChat(data.chat.id);
+    $('chat-input')?.focus();
+  }
+
+  function renderMessageBubble(m) {
+    const isUser = m.role === 'user';
+    const p = providerInfo(m.provider);
+    const metaParts = [];
+    if (!isUser) {
+      metaParts.push(`<span class="badge badge-muted" style="border-left:3px solid ${esc(p?.color || '#60a5fa')}">${esc(p?.name || m.provider)} · ${esc(m.model || 'default')}</span>`);
+      if (m.duration_ms) metaParts.push(`<span>${(m.duration_ms / 1000).toFixed(1)}s</span>`);
+      if (m.usage?.output_tokens) metaParts.push(`<span>${m.usage.output_tokens} out tok</span>`);
+    } else {
+      if (m.skills?.length) {
+        m.skills.forEach((s) => metaParts.push(`<span class="badge badge-ok">/${esc(s.slug)}</span>`));
+      }
+      if (m.attachments?.length) {
+        m.attachments.forEach((a) => metaParts.push(`<span class="badge badge-muted">📎 ${esc(a.name)}</span>`));
+      }
+    }
+
+    let toolsHtml = '';
+    if (!isUser && ((m.tools && m.tools.length) || m.thinking)) {
+      const items = (m.tools || []).map((t) => `<div>🔧 <strong>${esc(t.name)}</strong> ${esc(t.input || '')}</div>`).join('');
+      const think = m.thinking ? `<div style="white-space:pre-wrap;margin-top:4px;opacity:0.85;">💭 ${esc(m.thinking)}</div>` : '';
+      toolsHtml = `<details class="msg-tools"><summary>Trin &amp; værktøjer (${(m.tools || []).length})</summary><div class="msg-tools-list">${items}${think}</div></details>`;
+    }
+
+    let attHtml = '';
+    if (isUser && m.attachments?.length) {
+      const items = m.attachments.map((a) => {
+        if (a.is_image && a.url) {
+          return `<img class="msg-att-img" src="${esc(a.url)}" alt="${esc(a.name)}" onclick="window.__openLightbox('${esc(a.url)}')" />`;
+        }
+        return a.url
+          ? `<a class="msg-att-file" href="${esc(a.url)}" target="_blank" rel="noopener">📄 ${esc(a.name)}</a>`
+          : `<span class="msg-att-file">📄 ${esc(a.name)}</span>`;
+      }).join('');
+      attHtml = `<div class="msg-att-grid">${items}</div>`;
+    }
+
+    return `
+      <div class="msg-row ${isUser ? 'user' : 'assistant'}">
+        <div class="msg-head">${metaParts.join('')}</div>
+        <div class="msg-bubble">
+          ${attHtml}
+          ${toolsHtml}
+          <div class="md-body">${renderMarkdown(m.content)}</div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderMessages() {
+    const box = $('chat-messages');
+    if (!box) return;
+    if (!chatState.activeChat || !chatState.activeChat.messages.length) {
+      box.innerHTML = `
+        <div class="chat-empty">
+          <div class="brand-badge">AI CLI HUB · CLAUDE · GPT · ANTIGRAVITY</div>
+          <h2>Hvad skal vi bygge i dag?</h2>
+          <p>Skift frit mellem alle dine modeller og udbydere i samme samtale — eller skriv <code>/</code> for at aktivere en skill.</p>
+          <div class="starter-grid">
+            <button type="button" class="starter-card" onclick="window.__useStarter('/ha Tjek status på mit Home Assistant-system og fortæl hvis noget kræver opmærksomhed.')">
+              <div class="starter-card-title">🏠 Home Assistant-tjek</div>
+              <div class="starter-card-sub">Status på entiteter, logs og automationer</div>
+            </button>
+            <button type="button" class="starter-card" onclick="window.__useStarter('/plan Jeg vil bygge en ny funktion — lad os lægge en skarp plan først.')">
+              <div class="starter-card-title">📋 Planlæg ny opgave</div>
+              <div class="starter-card-sub">Trin-for-trin arkitektur før vi koder</div>
+            </button>
+            <button type="button" class="starter-card" onclick="window.__useStarter('/review Gennemgå de seneste git-ændringer i dette projekt for fejl og forbedringer.')">
+              <div class="starter-card-title">🔍 Code Review</div>
+              <div class="starter-card-sub">Find bugs, sikkerhed og edge cases</div>
+            </button>
+            <button type="button" class="starter-card" onclick="window.__useStarter('/debug Hjælp mig med at finde rodårsagen til en fejl.')">
+              <div class="starter-card-title">🐛 Fejlfinding</div>
+              <div class="starter-card-sub">Systematisk diagnose via logs og test</div>
+            </button>
+          </div>
+        </div>
+      `;
+      return;
+    }
+    box.innerHTML = chatState.activeChat.messages.map(renderMessageBubble).join('');
+    box.scrollTop = box.scrollHeight;
+  }
+
+  async function sendMessage() {
+    if (chatState.streaming) return;
+    const input = $('chat-input');
+    const prompt = (input.value || '').trim();
+    if (!prompt) return;
+
+    if (!chatState.activeChatId) {
+      await createNewChat();
+    }
+
+    const provider = $('chat-provider').value;
+    const model = $('chat-model').value;
+    const effort = $('chat-effort').value;
+    const cwd = $('chat-cwd').value;
+    const skill_ids = [...chatState.selectedSkillIds];
+    const attachments = [...chatState.attachments];
+
+    input.value = '';
+    chatState.attachments = [];
+    renderAttachments();
+    hideSlashMenu();
+
+    // Tilføj brugerbesked visuelt med det samme
+    chatState.activeChat.messages.push({
+      role: 'user',
+      content: prompt,
+      provider,
+      model,
+      effort,
+      skills: chatState.skills.filter((s) => skill_ids.includes(s.id)),
+      attachments,
+    });
+    renderMessages();
+
+    // Opret live streaming-boble
+    const box = $('chat-messages');
+    const liveRow = document.createElement('div');
+    liveRow.className = 'msg-row assistant';
+    const p = providerInfo(provider);
+    liveRow.innerHTML = `
+      <div class="msg-head">
+        <span class="badge badge-muted" style="border-left:3px solid ${esc(p?.color || '#60a5fa')}">${esc(p?.name || provider)} · ${esc(model)}</span>
+        <span id="live-status" class="muted">Tænker...</span>
+      </div>
+      <div class="msg-bubble">
+        <details class="msg-tools hidden" id="live-tools-wrap"><summary id="live-tools-sum">Trin &amp; værktøjer (0)</summary><div class="msg-tools-list" id="live-tools-list"></div></details>
+        <div class="md-body" id="live-md"><span class="muted">Starter agent...</span></div>
+      </div>
+    `;
+    box.appendChild(liveRow);
+    box.scrollTop = box.scrollHeight;
+
+    chatState.streaming = true;
+    chatState.abortController = new AbortController();
+    $('chat-send-btn').classList.add('hidden');
+    $('chat-stop-btn').classList.remove('hidden');
+
+    let accText = '';
+    let toolCount = 0;
+
+    try {
+      const res = await fetch(`/api/chats/${chatState.activeChatId}/message`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt, provider, model, effort, cwd, skill_ids, attachments }),
+        signal: chatState.abortController.signal,
+      });
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const parts = buf.split('\n\n');
+        buf = parts.pop() || '';
+        for (const chunk of parts) {
+          const line = chunk.trim();
+          if (!line.startsWith('data:')) continue;
+          const ev = JSON.parse(line.slice(5).trim());
+          if (ev.type === 'start' && ev.switched_provider) {
+            $('live-status').textContent = 'Overtager kontekst fra forrige model...';
+          } else if (ev.type === 'delta') {
+            accText += ev.text;
+            $('live-status').textContent = 'Skriver...';
+            $('live-md').innerHTML = renderMarkdown(accText);
+            box.scrollTop = box.scrollHeight;
+          } else if (ev.type === 'tool') {
+            toolCount++;
+            $('live-tools-wrap').classList.remove('hidden');
+            $('live-tools-sum').textContent = `Trin & værktøjer (${toolCount})`;
+            const d = document.createElement('div');
+            d.innerHTML = `🔧 <strong>${esc(ev.tool.name)}</strong> ${esc(ev.tool.input || '')}`;
+            $('live-tools-list').appendChild(d);
+            $('live-status').textContent = `Kører ${ev.tool.name}...`;
+          } else if (ev.type === 'thinking') {
+            $('live-status').textContent = 'Tænker...';
+          } else if (ev.type === 'error') {
+            accText += `\n\n⚠️ ${ev.message}`;
+            $('live-md').innerHTML = renderMarkdown(accText);
+          } else if (ev.type === 'done') {
+            await window.__openChat(chatState.activeChatId);
+            await loadChats();
+          }
+        }
+      }
+    } catch (err) {
+      if (err.name !== 'AbortError') {
+        $('live-md').innerHTML = renderMarkdown(`⚠️ Forbindelsesfejl: ${err.message}`);
+      }
+    } finally {
+      chatState.streaming = false;
+      chatState.abortController = null;
+      $('chat-send-btn').classList.remove('hidden');
+      $('chat-stop-btn').classList.add('hidden');
+    }
+  }
+
+  async function stopMessage() {
+    if (chatState.activeChatId) {
+      await api(`/api/chats/${chatState.activeChatId}/cancel`, { method: 'POST' }).catch(() => {});
+    }
+    chatState.abortController?.abort();
+  }
+
+  // --- Skills ---
+  async function loadSkills() {
+    const data = await api('/api/skills');
+    chatState.skills = data.skills || [];
+    renderSkillChips();
+    renderSkillsView();
+  }
+
+  function renderSkillChips() {
+    const bar = $('chat-skill-bar');
+    if (!bar) return;
+    const activeSkills = chatState.skills.filter((s) => s.enabled);
+    bar.innerHTML = '<span class="muted" style="font-size:11px;">Skills:</span>' + activeSkills.map((s) => `
+      <button type="button" class="skill-chip ${chatState.selectedSkillIds.has(s.id) ? 'active' : ''}" onclick="window.__toggleChatSkill('${esc(s.id)}')" title="${esc(s.description)}">
+        /${esc(s.slug)}
+      </button>
+    `).join('');
+  }
+
+  window.__toggleChatSkill = (sid) => {
+    if (chatState.selectedSkillIds.has(sid)) chatState.selectedSkillIds.delete(sid);
+    else chatState.selectedSkillIds.add(sid);
+    renderSkillChips();
+  };
+
+  function renderSkillsView() {
+    const list = $('skills-list');
+    if (!list) return;
+    list.innerHTML = chatState.skills.map((s) => `
+      <div class="card">
+        <div class="card-top">
+          <div>
+            <div class="card-title">${esc(s.name)} <code>/${esc(s.slug)}</code></div>
+            <div class="muted">${esc(s.description)}</div>
+          </div>
+          <span class="badge ${s.enabled ? 'badge-ok' : 'badge-muted'}">${s.enabled ? 'Aktiv' : 'Slået fra'}</span>
+        </div>
+        <div class="muted" style="white-space:pre-wrap;font-size:12px;">${esc(s.prompt)}</div>
+        <div class="btn-row">
+          <button class="btn btn-ghost btn-sm" onclick="window.__editSkill('${esc(s.id)}')">Redigér</button>
+          <button class="btn btn-danger btn-sm" onclick="window.__deleteSkill('${esc(s.id)}')">Slet</button>
+        </div>
+      </div>
+    `).join('');
+  }
+
+  window.__editSkill = (sid) => {
+    const s = chatState.skills.find((x) => x.id === sid);
+    if (!s) return;
+    $('sk-id').value = s.id;
+    $('sk-name').value = s.name;
+    $('sk-slug').value = s.slug;
+    $('sk-desc').value = s.description;
+    $('sk-prompt').value = s.prompt;
+    $('sk-enabled').checked = !!s.enabled;
+    $('sk-name').focus();
+  };
+
+  window.__deleteSkill = async (sid) => {
+    await api(`/api/skills/${sid}`, { method: 'DELETE' });
+    chatState.selectedSkillIds.delete(sid);
+    await loadSkills();
+  };
+
+  // --- Slash autocomplete ---
+  function updateSlashMenu() {
+    const menu = $('slash-menu');
+    const val = $('chat-input').value;
+    if (!val.startsWith('/') || val.includes(' ')) {
+      hideSlashMenu();
+      return;
+    }
+    const q = val.slice(1).toLowerCase();
+    const matches = chatState.skills.filter((s) => s.enabled && (s.slug.includes(q) || s.name.toLowerCase().includes(q)));
+    if (!matches.length) {
+      hideSlashMenu();
+      return;
+    }
+    menu.innerHTML = matches.map((s) => `
+      <button type="button" class="slash-item" onclick="window.__pickSlash('${esc(s.slug)}')">
+        <span><strong>/${esc(s.slug)}</strong> · ${esc(s.name)}</span>
+        <span class="muted">${esc(s.description).slice(0, 45)}</span>
+      </button>
+    `).join('');
+    menu.classList.remove('hidden');
+  }
+
+  function hideSlashMenu() { $('slash-menu')?.classList.add('hidden'); }
+  window.__pickSlash = (slug) => {
+    $('chat-input').value = `/${slug} `;
+    hideSlashMenu();
+    $('chat-input').focus();
+  };
+
+  // --- Attachments (Upload, Drag & Drop, Ctrl+V Paste, Lightbox) ---
+  function fmtBytes(n) {
+    if (!n) return '';
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  window.__openLightbox = (url) => {
+    const lb = $('img-lightbox');
+    const img = $('img-lightbox-el');
+    if (lb && img) {
+      img.src = url;
+      lb.classList.remove('hidden');
+    }
+  };
+
+  function renderAttachments() {
+    const bar = $('chat-att-bar');
+    if (!bar) return;
+    bar.classList.toggle('hidden', !chatState.attachments.length);
+    bar.innerHTML = chatState.attachments.map((a, i) => `
+      <div class="att-chip">
+        ${a.is_image && a.url ? `<img src="${esc(a.url)}" alt="${esc(a.name)}" onclick="window.__openLightbox('${esc(a.url)}')" />` : '<span style="font-size:18px;">📄</span>'}
+        <div class="att-chip-info">
+          <span class="att-chip-name" title="${esc(a.name)}">${esc(a.name)}</span>
+          <span class="att-chip-size">${fmtBytes(a.size)}</span>
+        </div>
+        <button type="button" class="chat-thread-del" onclick="window.__rmAtt(${i})" title="Fjern">✕</button>
+      </div>
+    `).join('');
+  }
+  window.__useStarter = (txt) => {
+    const inp = $('chat-input');
+    if (inp) {
+      inp.value = txt;
+      inp.focus();
+    }
+  };
+
+  window.__rmAtt = (i) => { chatState.attachments.splice(i, 1); renderAttachments(); };
+
+  async function uploadFiles(fileList) {
+    const files = [...(fileList || [])];
+    if (!files.length) return;
+    if (!chatState.activeChatId) await createNewChat();
+    for (const f of files) {
+      const fd = new FormData();
+      fd.append('file', f, f.name || `billede_${Date.now()}.png`);
+      const res = await api(`/api/chats/${chatState.activeChatId}/upload`, { method: 'POST', body: fd });
+      chatState.attachments.push(res.attachment);
+    }
+    renderAttachments();
+  }
+
+  // --- Init & Wiring ---
+  async function bootChatModule() {
+    if (!$('view-chat')) return;
+    await Promise.allSettled([loadCatalog(false), loadChats(), loadSkills()]);
+    populateChatProjects();
+    if (chatState.chats.length && !chatState.activeChatId) {
+      await window.__openChat(chatState.chats[0].id);
+    } else {
+      renderMessages();
+    }
+  }
+
+  $('chat-new-btn')?.addEventListener('click', createNewChat);
+  $('chat-threads-toggle')?.addEventListener('click', () => {
+    const cs = $('chat-sidebar');
+    if (!cs) return;
+    if (window.innerWidth <= 820) {
+      cs.classList.toggle('open');
+    } else {
+      const col = cs.classList.toggle('collapsed');
+      try { localStorage.setItem('aihub_chat_sidebar_collapsed', col ? '1' : '0'); } catch {}
+    }
+  });
+  try {
+    if (localStorage.getItem('aihub_chat_sidebar_collapsed') === '1' && window.innerWidth > 820) {
+      $('chat-sidebar')?.classList.add('collapsed');
+    }
+  } catch {}
+  $('chat-send-btn')?.addEventListener('click', sendMessage);
+  $('chat-stop-btn')?.addEventListener('click', stopMessage);
+
+  $('chat-provider')?.addEventListener('change', () => {
+    populateModelSelectors($('chat-provider').value, null, $('chat-effort').value);
+    if (chatState.activeChatId) {
+      api(`/api/chats/${chatState.activeChatId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          provider: $('chat-provider').value,
+          model: $('chat-model').value,
+          effort: $('chat-effort').value,
+        }),
+      }).catch(() => {});
+    }
+  });
+
+  $('chat-model')?.addEventListener('change', () => {
+    if (chatState.activeChatId) {
+      api(`/api/chats/${chatState.activeChatId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ model: $('chat-model').value }),
+      }).catch(() => {});
+    }
+  });
+
+  $('chat-cwd')?.addEventListener('change', () => {
+    if (chatState.activeChatId) {
+      api(`/api/chats/${chatState.activeChatId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ cwd: $('chat-cwd').value }),
+      }).catch(() => {});
+    }
+  });
+
+  $('chat-open-term-btn')?.addEventListener('click', () => {
+    const preset = $('chat-provider').value || 'claude-primary';
+    const cwd = $('chat-cwd').value || '/home/aihub/projects';
+    if (window.__openProj) window.__openProj(preset, cwd);
+  });
+
+  $('chat-input')?.addEventListener('input', updateSlashMenu);
+  $('chat-input')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      sendMessage();
+    }
+  });
+
+  $('chat-upload-btn')?.addEventListener('click', () => $('chat-file-input')?.click());
+  $('chat-file-input')?.addEventListener('change', async (e) => {
+    await uploadFiles(e.target.files);
+    e.target.value = '';
+  });
+
+  // Ctrl+V / Cmd+V direkte billede- og fil-paste i chatfeltet
+  $('chat-input')?.addEventListener('paste', async (e) => {
+    const items = [...(e.clipboardData?.items || [])];
+    const files = items.filter((it) => it.kind === 'file').map((it) => it.getAsFile()).filter(Boolean);
+    if (files.length) {
+      e.preventDefault();
+      await uploadFiles(files);
+    }
+  });
+
+  // Drag & Drop over hele chat-vinduet
+  const chatMain = $('chat-main');
+  const dropOverlay = $('chat-drop-overlay');
+  if (chatMain && dropOverlay) {
+    let dragDepth = 0;
+    chatMain.addEventListener('dragenter', (e) => {
+      e.preventDefault();
+      dragDepth++;
+      dropOverlay.classList.remove('hidden');
+    });
+    chatMain.addEventListener('dragover', (e) => e.preventDefault());
+    chatMain.addEventListener('dragleave', () => {
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) dropOverlay.classList.add('hidden');
+    });
+    chatMain.addEventListener('drop', async (e) => {
+      e.preventDefault();
+      dragDepth = 0;
+      dropOverlay.classList.add('hidden');
+      if (e.dataTransfer?.files?.length) {
+        await uploadFiles(e.dataTransfer.files);
+      }
+    });
+  }
+
+  // Stemme-diktering (Web Speech API)
+  $('chat-voice-btn')?.addEventListener('click', () => {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) { alert('Stemme-diktering er ikke understøttet i denne browser.'); return; }
+    if (chatState.recognition) {
+      chatState.recognition.stop();
+      chatState.recognition = null;
+      $('chat-voice-btn').textContent = '🎤';
+      return;
+    }
+    const rec = new SR();
+    rec.lang = 'da-DK';
+    rec.interimResults = false;
+    rec.onresult = (ev) => {
+      const txt = ev.results[0][0].transcript;
+      const inp = $('chat-input');
+      inp.value = (inp.value ? inp.value + ' ' : '') + txt;
+      inp.focus();
+    };
+    rec.onend = () => { chatState.recognition = null; $('chat-voice-btn').textContent = '🎤'; };
+    chatState.recognition = rec;
+    $('chat-voice-btn').textContent = '⏹';
+    rec.start();
+  });
+
+  // Skills form
+  $('skill-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    await api('/api/skills', {
+      method: 'POST',
+      body: JSON.stringify({
+        id: $('sk-id').value || null,
+        name: $('sk-name').value.trim(),
+        slug: $('sk-slug').value.trim() || null,
+        description: $('sk-desc').value.trim(),
+        prompt: $('sk-prompt').value.trim(),
+        enabled: $('sk-enabled').checked,
+      }),
+    });
+    $('sk-id').value = '';
+    $('sk-name').value = '';
+    $('sk-slug').value = '';
+    $('sk-desc').value = '';
+    $('sk-prompt').value = '';
+    $('sk-enabled').checked = true;
+    await loadSkills();
+  });
+
+  $('skills-sync-btn')?.addEventListener('click', async () => {
+    const res = await api('/api/skills/sync', { method: 'POST' });
+    $('skills-sync-msg').textContent = `Synkroniseret til Claude, Codex og Antigravity (${Object.values(res.synced || {}).join(' / ')} skills).`;
+  });
+
+  // Kør når appen er logget ind eller når man klikker på Chat/Skills
+  document.querySelectorAll('.nav-item').forEach((b) => {
+    b.addEventListener('click', () => {
+      if (b.dataset.view === 'chat') {
+        populateChatProjects(chatState.activeChat?.cwd);
+        if (!chatState.catalog.providers.length) bootChatModule();
+      } else if (b.dataset.view === 'skills') {
+        loadSkills();
+      }
+    });
+  });
+
+  // Auto-boot efter login
+  const obs = new MutationObserver(() => {
+    if (!$('app-shell')?.classList.contains('hidden')) {
+      bootChatModule();
+      obs.disconnect();
+    }
+  });
+  if ($('app-shell')) obs.observe($('app-shell'), { attributes: true, attributeFilter: ['class'] });
+
+  // Automatisk live-synk af aktiv chat + samtaleliste (hvert 4. sek når fanen er synlig)
+  setInterval(async () => {
+    if (document.hidden || chatState.streaming) return;
+    const chatView = $('view-chat');
+    if (!chatView || !chatView.classList.contains('active')) return;
+    try {
+      const listData = await api('/api/chats');
+      const newChats = listData.chats || [];
+      const prevSig = chatState.chats.map((c) => `${c.id}:${c.updated_at}:${c.message_count}`).join('|');
+      const nextSig = newChats.map((c) => `${c.id}:${c.updated_at}:${c.message_count}`).join('|');
+      if (prevSig !== nextSig) {
+        chatState.chats = newChats;
+        const badge = $('nav-chat-count');
+        if (badge) badge.textContent = newChats.length;
+        renderChatThreads();
+      }
+      if (chatState.activeChatId) {
+        const cdata = await api(`/api/chats/${chatState.activeChatId}`);
+        const fresh = cdata.chat;
+        const curMsgs = chatState.activeChat?.messages || [];
+        const newMsgs = fresh?.messages || [];
+        const changed =
+          curMsgs.length !== newMsgs.length ||
+          (newMsgs.length > 0 && curMsgs[curMsgs.length - 1]?.content !== newMsgs[newMsgs.length - 1]?.content);
+        if (changed) {
+          const box = $('chat-messages');
+          const nearBottom = box ? (box.scrollHeight - box.scrollTop - box.clientHeight < 120) : true;
+          chatState.activeChat = fresh;
+          renderMessages();
+          if (box && nearBottom) box.scrollTop = box.scrollHeight;
+        }
+      }
+    } catch {}
+  }, 4000);
+})();

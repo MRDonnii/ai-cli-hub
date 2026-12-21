@@ -1,0 +1,11 @@
+.env
+data/
+home/
+workspace/
+__pycache__/
+*.pyc
+node_modules/
+desktop/dist/
+desktop/node_modules/
+app/static/vendor/
+.DS_Store

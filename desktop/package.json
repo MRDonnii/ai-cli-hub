@@ -1,0 +1,51 @@
+{
+  "name": "ai-cli-hub-desktop",
+  "productName": "AI CLI Hub",
+  "version": "2.4.0",
+  "description": "AI CLI Hub Desktop App til macOS og Windows (Claude, Codex/GPT og Antigravity på Server)",
+  "main": "main.js",
+  "author": "MRDonnii",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "build:mac": "electron-builder --mac zip --arm64 --x64",
+    "build:win": "electron-builder --win zip --x64",
+    "build:all": "electron-builder --mac zip --arm64 --x64 --win zip --x64"
+  },
+  "devDependencies": {
+    "electron": "^35.1.5",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "dk.primary.aiclihub",
+    "productName": "AI CLI Hub",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "connect.html",
+      "assets/*"
+    ],
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "icon": "assets/icon.png",
+      "identity": null,
+      "target": [
+        {
+          "target": "zip",
+          "arch": ["arm64", "x64"]
+        }
+      ]
+    },
+    "win": {
+      "icon": "assets/icon.png",
+      "target": [
+        {
+          "target": "zip",
+          "arch": ["x64"]
+        }
+      ]
+    }
+  }
+}

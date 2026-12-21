@@ -1,0 +1,518 @@
+<!doctype html>
+<html lang="da">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+  <title>AI CLI Hub · Server</title>
+  <link rel="manifest" href="/static/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="/static/icon.svg" />
+  <meta name="theme-color" content="#0b0f17" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="stylesheet" href="/static/vendor/xterm.css" />
+  <link rel="stylesheet" href="/static/app.css" />
+  <link rel="stylesheet" href="/static/chat.css" />
+  <link rel="stylesheet" href="/static/usage.css" />
+</head>
+<body>
+  <!-- LOGIN OVERLAY -->
+  <div id="login-screen" class="login-screen hidden">
+    <form id="login-form" class="login-card">
+      <div class="brand-badge">SERVER · AI CLI HUB</div>
+      <h1>Velkommen tilbage</h1>
+      <p class="muted">Log ind for at styre Claude, Codex (GPT) og Antigravity fra alle enheder.</p>
+      <label>
+        <span>Brugernavn</span>
+        <input id="login-user" type="text" autocomplete="username" value="Admin" required />
+      </label>
+      <label>
+        <span>Adgangskode</span>
+        <input id="login-pass" type="password" autocomplete="current-password" required />
+      </label>
+      <div id="login-error" class="error-box hidden"></div>
+      <button type="submit" class="btn btn-primary btn-full">Log ind</button>
+    </form>
+  </div>
+
+  <!-- MAIN APP -->
+  <div id="app-shell" class="app-shell hidden">
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-top">
+        <div class="logo">
+          <span class="logo-dot"></span>
+          <div>
+            <div class="logo-title">AI CLI Hub</div>
+            <div class="logo-sub" id="host-sub">Server</div>
+          </div>
+        </div>
+        <button class="icon-btn mobile-only" id="close-menu-btn" aria-label="Luk menu">✕</button>
+      </div>
+
+      <nav class="nav">
+        <button class="nav-item active" data-view="dashboard">
+          <span class="nav-ic">⚡</span><span>Oversigt</span>
+        </button>
+        <button class="nav-item" data-view="chat">
+          <span class="nav-ic">💬</span><span>Chat-Agent</span>
+          <span class="pill" id="nav-chat-count">0</span>
+        </button>
+        <button class="nav-item" data-view="history">
+          <span class="nav-ic">🗂️</span><span>Alle Samtaler</span>
+          <span class="pill" id="nav-hist-count">0</span>
+        </button>
+        <button class="nav-item" data-view="usage">
+          <span class="nav-ic">📊</span><span>Forbrug &amp; Abn.</span>
+        </button>
+        <button class="nav-item" data-view="skills">
+          <span class="nav-ic">🧩</span><span>Skills</span>
+        </button>
+        <button class="nav-item" data-view="terminal">
+          <span class="nav-ic">⌘</span><span>Terminal</span>
+          <span class="pill" id="nav-sess-count">0</span>
+        </button>
+        <button class="nav-item" data-view="remote">
+          <span class="nav-ic">📡</span><span>Remote Control</span>
+          <span class="pill" id="nav-rc-count">0</span>
+        </button>
+        <button class="nav-item" data-view="accounts">
+          <span class="nav-ic">🔑</span><span>Konti &amp; Login</span>
+        </button>
+        <button class="nav-item" data-view="updates">
+          <span class="nav-ic">⬆</span><span>CLI-opdateringer</span>
+          <span class="pill pill-warn hidden" id="nav-upd-badge">!</span>
+        </button>
+        <button class="nav-item" data-view="projects">
+          <span class="nav-ic">📁</span><span>Projekter</span>
+        </button>
+        <button class="nav-item" data-view="settings">
+          <span class="nav-ic">⚙</span><span>Indstillinger</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="user-row">
+          <span class="user-dot"></span>
+          <span id="current-user">admin</span>
+        </div>
+        <button id="logout-btn" class="btn btn-ghost btn-sm">Log ud</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <button class="icon-btn" id="open-menu-btn" aria-label="Skjul/vis sidemenu" title="Skjul/vis sidemenu (Ctrl+B)">☰</button>
+        <div class="topbar-title" id="topbar-title">Oversigt</div>
+        <div class="topbar-actions">
+          <button class="btn btn-primary btn-sm" id="quick-new-btn">+ Ny session</button>
+        </div>
+      </header>
+
+      <!-- VIEW: DASHBOARD -->
+      <section class="view active" id="view-dashboard">
+        <div class="stats-grid" id="stats-grid"></div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Abonnementer &amp; live kvote</h2>
+            <button class="btn btn-ghost btn-sm" data-goto="usage">Fuld forbrugsoversigt →</button>
+          </div>
+          <div id="dash-usage-grid" class="dash-usage-grid">
+            <div class="muted">Henter live forbrugsdata...</div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Hurtig start</h2>
+            <span class="muted">Start en vedvarende tmux-session direkte i browseren</span>
+          </div>
+          <div class="quick-launch">
+            <select id="ql-cli" class="input">
+              <option value="claude-primary">Claude Code (Primary)</option>
+              <option value="claude-secondary">Claude Code (Secondary)</option>
+              <option value="codex">Codex / GPT (Primary)</option>
+              <option value="codex-2">Codex / GPT (Secondary)</option>
+              <option value="agy">Antigravity CLI (agy)</option>
+              <option value="bash">Bash Shell</option>
+            </select>
+            <select id="ql-project" class="input"></select>
+            <button id="ql-start-btn" class="btn btn-primary">Åbn terminal</button>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="panel">
+            <div class="panel-head">
+              <h2>CLI-status</h2>
+              <button class="btn btn-ghost btn-sm" data-goto="updates">Opdateringer →</button>
+            </div>
+            <div id="dash-clis" class="list-stack"></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <h2>Aktive sessioner</h2>
+              <button class="btn btn-ghost btn-sm" data-goto="terminal">Åbn terminal →</button>
+            </div>
+            <div id="dash-sessions" class="list-stack"></div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Netværk &amp; tjenester</h2>
+          </div>
+          <div id="dash-net" class="chip-row"></div>
+        </div>
+      </section>
+
+      <!-- VIEW: CHAT AGENT -->
+      <section class="view view-chat" id="view-chat">
+        <div class="chat-layout">
+          <aside class="chat-sidebar" id="chat-sidebar">
+            <div class="chat-sidebar-head">
+              <button class="btn btn-primary btn-sm btn-full" id="chat-new-btn">+ Ny opgave</button>
+            </div>
+            <div class="chat-thread-list" id="chat-thread-list"></div>
+          </aside>
+
+          <div class="chat-main" id="chat-main">
+            <div id="chat-drop-overlay" class="chat-drop-overlay hidden">
+              <div style="font-size:32px;">📎</div>
+              <div>Slip billeder eller filer her for at vedhæfte</div>
+            </div>
+            <div class="chat-controls">
+              <button class="icon-btn" id="chat-threads-toggle" title="Skjul/vis samtaleliste">◧</button>
+              <select id="chat-provider" class="input" title="Udbyder / Konto"></select>
+              <select id="chat-model" class="input" title="Model"></select>
+              <select id="chat-effort" class="input" title="Reasoning Effort"></select>
+              <select id="chat-cwd" class="input" title="Projektmappe"></select>
+              <button class="btn btn-ghost btn-sm" id="chat-open-term-btn" title="Åbn denne mappe i fuld terminal">⌘ Terminal</button>
+            </div>
+
+            <div class="chat-messages" id="chat-messages"></div>
+
+            <div class="chat-composer-wrap">
+              <div id="slash-menu" class="slash-menu hidden"></div>
+              <div class="composer-shell">
+                <div class="chat-skill-bar" id="chat-skill-bar"></div>
+                <div class="chat-att-bar hidden" id="chat-att-bar"></div>
+                <div class="chat-input-row">
+                  <input type="file" id="chat-file-input" class="hidden" multiple />
+                  <button type="button" class="icon-btn" id="chat-upload-btn" title="Vedhæft billede eller fil">＋</button>
+                  <button type="button" class="icon-btn" id="chat-voice-btn" title="Stemme-diktering (dansk)">🎤</button>
+                  <textarea id="chat-input" class="chat-textarea" rows="1" placeholder="Skriv til Claude, GPT eller Antigravity... (/ for skills, Ctrl+V for billeder)"></textarea>
+                  <button type="button" class="btn btn-primary composer-send" id="chat-send-btn" title="Send">↑</button>
+                  <button type="button" class="btn btn-danger composer-send hidden" id="chat-stop-btn" title="Stop">■</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: HISTORY (ALL CLI CONVERSATIONS) -->
+      <section class="view" id="view-history">
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Alle samtaler (Claude · Codex · Antigravity)</h2>
+              <p class="muted">Søg og fortsæt alle dine tidligere samtaler fra alle CLI'er direkte i Chat-Agent — med mulighed for at skifte model undervejs.</p>
+            </div>
+            <div class="btn-row">
+              <button class="btn btn-ghost btn-sm" id="hist-refresh-btn">Opdatér indeks</button>
+              <button class="btn btn-primary btn-sm" id="hist-bulk-btn">Importér seneste 20 til Chat-Agent</button>
+            </div>
+          </div>
+          <div id="hist-msg" class="muted" style="margin-bottom:8px;"></div>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:12px;">
+            <input id="hist-search" class="input input-sm" type="search" placeholder="Søg i alle samtaler..." />
+            <div id="hist-filters" class="chip-row"></div>
+          </div>
+          <div id="hist-list" class="list-stack">
+            <div class="muted">Indekserer samtaler...</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: USAGE & SUBSCRIPTIONS -->
+      <section class="view" id="view-usage">
+        <div id="usage-rec" class="rec-banner hidden"></div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Forbrug &amp; Abonnementer (Live)</h2>
+              <p class="muted">Realtidskvoter for alle dine AI-abonnementer på Claude, Codex / ChatGPT og Antigravity.</p>
+            </div>
+            <button class="btn btn-primary btn-sm" id="usage-refresh-btn">Opdatér kvoter</button>
+          </div>
+          <div id="usage-subs-grid" class="sub-grid">
+            <div class="muted">Henter live forbrugsdata...</div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Lokal Chat-Agent statistik</h2>
+          </div>
+          <div id="usage-local-stats" class="list-stack"></div>
+        </div>
+      </section>
+
+      <!-- VIEW: SKILLS -->
+      <section class="view" id="view-skills">
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Fælles Skills (Claude + Codex + Antigravity)</h2>
+              <p class="muted">Skills du opretter her virker i Chat-Agent på tværs af alle modeller og synkroniseres automatisk som <code>SKILL.md</code> til alle 3 CLI'er.</p>
+            </div>
+            <button class="btn btn-primary btn-sm" id="skills-sync-btn">Synkronisér til alle CLI'er</button>
+          </div>
+          <div id="skills-sync-msg" class="muted" style="margin-bottom:10px;"></div>
+          <form id="skill-form" class="form-stack">
+            <input type="hidden" id="sk-id" />
+            <div class="two-col">
+              <label>
+                <span>Navn</span>
+                <input id="sk-name" type="text" class="input" placeholder="F.eks. Docker Deploy" required />
+              </label>
+              <label>
+                <span>Slash-kommando (slug)</span>
+                <input id="sk-slug" type="text" class="input" placeholder="F.eks. deploy (bliver /deploy)" />
+              </label>
+            </div>
+            <label>
+              <span>Kort beskrivelse</span>
+              <input id="sk-desc" type="text" class="input" placeholder="Hvad gør denne skill?" />
+            </label>
+            <label>
+              <span>Instruktion / Prompt</span>
+              <textarea id="sk-prompt" class="input" rows="4" placeholder="Skriv de præcise regler/trin agenten skal følge..." required></textarea>
+            </label>
+            <label style="flex-direction:row;align-items:center;gap:8px;">
+              <input id="sk-enabled" type="checkbox" checked />
+              <span>Aktivér skill</span>
+            </label>
+            <button type="submit" class="btn btn-primary" style="align-self:flex-start;">Gem skill</button>
+          </form>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head"><h2>Dine Skills</h2></div>
+          <div id="skills-list" class="card-grid"></div>
+        </div>
+      </section>
+
+      <!-- VIEW: TERMINAL -->
+      <section class="view view-terminal" id="view-terminal">
+        <div class="term-bar">
+          <div class="term-tabs" id="term-tabs"></div>
+          <div class="term-tools">
+            <button class="btn btn-ghost btn-sm" id="term-font-dec" title="Mindre tekst">A-</button>
+            <button class="btn btn-ghost btn-sm" id="term-font-inc" title="Større tekst">A+</button>
+            <button class="btn btn-primary btn-sm" id="term-new-btn">+ Ny</button>
+          </div>
+        </div>
+        <div class="term-keys" id="term-keys">
+          <button data-seq="&#x03;">Ctrl+C</button>
+          <button data-seq="&#x1b;">Esc</button>
+          <button data-seq="&#x09;">Tab</button>
+          <button data-seq="&#x1b;[A">↑</button>
+          <button data-seq="&#x1b;[B">↓</button>
+          <button data-seq="&#x1b;[D">←</button>
+          <button data-seq="&#x1b;[C">→</button>
+          <button data-seq="&#x04;">Ctrl+D</button>
+          <button data-seq="&#x0c;">Clear</button>
+        </div>
+        <div class="term-stage" id="term-stage">
+          <div id="term-empty" class="term-empty">
+            <p>Ingen aktiv terminal valgt.</p>
+            <button class="btn btn-primary" id="term-empty-new">+ Start ny CLI-session</button>
+          </div>
+          <div id="xterm-container" class="xterm-container hidden"></div>
+        </div>
+      </section>
+
+      <!-- VIEW: REMOTE CONTROL -->
+      <section class="view" id="view-remote">
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Remote Control-tjenester</h2>
+              <p class="muted">Alle importerede Claude Remote Control-profiler fra Local Machine samt Antigravity Remote Control &amp; Web Hub.</p>
+            </div>
+            <button class="btn btn-ghost btn-sm" id="rc-refresh-btn">Opdatér</button>
+          </div>
+          <div id="rc-list" class="card-grid"></div>
+        </div>
+      </section>
+
+      <!-- VIEW: ACCOUNTS & LOGIN -->
+      <section class="view" id="view-accounts">
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Konti &amp; Login</h2>
+              <p class="muted">Log ind på Claude, Codex (GPT), Antigravity og GitHub direkte herfra — uden at skulle over Local Machine.</p>
+            </div>
+            <button class="btn btn-ghost btn-sm" id="acc-refresh-btn">Tjek status</button>
+          </div>
+          <div id="accounts-list" class="card-grid"></div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>OAuth Callback-bro (til browser-login på localhost)</h2>
+              <p class="muted">Hvis et CLI-login sender din browser til <code>http://localhost:XXXXX/...</code> som fejler på din telefon/PC, så kopiér den fulde URL fra adresselinjen og indsæt den her — så leverer AI-Hub koden direkte til CLI'en på Server.</p>
+            </div>
+          </div>
+          <div class="oauth-row">
+            <input id="oauth-url-input" class="input" type="url" placeholder="http://localhost:54321/callback?code=..." />
+            <button id="oauth-send-btn" class="btn btn-primary">Send til CLI</button>
+          </div>
+          <div id="oauth-result" class="muted" style="margin-top:8px;"></div>
+        </div>
+      </section>
+
+      <!-- VIEW: UPDATES -->
+      <section class="view" id="view-updates">
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>CLI-opdateringer</h2>
+              <p class="muted">Alle CLI'er ligger på persistent Unraid-disk og overlever container-genstarter.</p>
+            </div>
+            <div class="btn-row">
+              <button class="btn btn-ghost btn-sm" id="upd-check-btn">Tjek for nye</button>
+              <button class="btn btn-primary btn-sm" id="upd-all-btn">Opdatér alle</button>
+            </div>
+          </div>
+          <div id="updates-list" class="card-grid"></div>
+        </div>
+      </section>
+
+      <!-- VIEW: PROJECTS -->
+      <section class="view" id="view-projects">
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Importerede projekter</h2>
+            <input id="proj-search" class="input input-sm" type="search" placeholder="Søg projekt..." />
+          </div>
+          <div id="projects-list" class="list-stack"></div>
+        </div>
+      </section>
+
+      <!-- VIEW: SETTINGS -->
+      <section class="view" id="view-settings">
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Brugernavn &amp; adgangskode</h2>
+          </div>
+          <form id="pw-form" class="form-stack">
+            <label>
+              <span>Brugernavn</span>
+              <input id="pw-user" type="text" class="input" placeholder="Admin" required />
+            </label>
+            <label>
+              <span>Nuværende adgangskode (påkrævet for at gemme)</span>
+              <input id="pw-cur" type="password" class="input" required />
+            </label>
+            <label>
+              <span>Ny adgangskode (valgfrit — mindst 8 tegn hvis du vil skifte)</span>
+              <input id="pw-new" type="password" class="input" minlength="8" placeholder="Lad stå tom for kun at ændre brugernavn" />
+            </label>
+            <div id="pw-msg" class="muted"></div>
+            <button type="submit" class="btn btn-primary" style="align-self:flex-start;">Gem ændringer</button>
+          </form>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Desktop-app til Mac &amp; Windows</h2>
+          </div>
+          <p class="muted" style="margin-top:0;">
+            Hent den dedikerede <strong>AI CLI Hub</strong> Desktop-app med automatisk LAN/udefra-forbindelse og native vindue:
+          </p>
+          <div id="desktop-downloads" class="btn-row">
+            <a class="btn btn-primary btn-sm" href="/api/downloads/mac" target="_blank"> Hent til macOS</a>
+            <a class="btn btn-primary btn-sm" href="/api/downloads/windows" target="_blank">⊞ Hent til Windows</a>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Reverse-Proxy SSO &amp; Ekstern adgang</h2>
+          </div>
+          <p class="muted">
+            AI-CLI-Hub understøtter trusted reverse-proxy login via miljøvariablen
+            <code>AI_HUB_TRUSTED_PROXY_HEADER</code> (f.eks. <code>X-Remote-User</code>) kombineret med
+            <code>AI_HUB_TRUSTED_PROXY_SECRET</code>, så den kan kobles direkte bag Caddy / Reverse Proxy / Cloudflared.
+          </p>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- MODAL: NEW SESSION -->
+  <div id="new-session-modal" class="modal hidden">
+    <div class="modal-card">
+      <div class="panel-head">
+        <h2>Ny CLI-session</h2>
+        <button class="icon-btn" id="modal-close-btn">✕</button>
+      </div>
+      <form id="new-session-form" class="form-stack">
+        <label>
+          <span>CLI / Konto</span>
+          <select id="ns-preset" class="input">
+            <option value="claude-primary">Claude Code (Primary)</option>
+            <option value="claude-secondary">Claude Code (Secondary)</option>
+            <option value="codex">Codex / GPT (Primary)</option>
+            <option value="codex-2">Codex / GPT (Secondary)</option>
+            <option value="agy">Antigravity CLI (agy)</option>
+            <option value="bash">Bash Shell</option>
+          </select>
+        </label>
+        <label>
+          <span>Projektmappe</span>
+          <select id="ns-cwd" class="input"></select>
+        </label>
+        <label>
+          <span>Navn (valgfrit)</span>
+          <input id="ns-title" type="text" class="input" placeholder="F.eks. HA-kort rettelse" />
+        </label>
+        <div class="btn-row" style="justify-content:flex-end;">
+          <button type="button" class="btn btn-ghost" id="modal-cancel-btn">Annuller</button>
+          <button type="submit" class="btn btn-primary">Start session</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: IMAGE LIGHTBOX -->
+  <div id="img-lightbox" class="modal hidden" onclick="this.classList.add('hidden')">
+    <img id="img-lightbox-el" class="lightbox-img" alt="Forhåndsvisning" />
+  </div>
+
+  <!-- MODAL: LOG VIEWER -->
+  <div id="log-modal" class="modal hidden">
+    <div class="modal-card modal-wide">
+      <div class="panel-head">
+        <h2 id="log-modal-title">Log</h2>
+        <button class="icon-btn" id="log-close-btn">✕</button>
+      </div>
+      <pre id="log-modal-pre" class="log-pre"></pre>
+    </div>
+  </div>
+
+  <script src="/static/vendor/xterm.js"></script>
+  <script src="/static/vendor/addon-fit.js"></script>
+  <script src="/static/vendor/addon-web-links.js"></script>
+  <script src="/static/app.js"></script>
+  <script src="/static/chat.js"></script>
+  <script src="/static/usage.js"></script>
+  <script src="/static/history.js"></script>
+</body>
+</html>

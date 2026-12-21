@@ -1,0 +1,86 @@
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=en_US.UTF-8 \
+    LC_ALL=en_US.UTF-8 \
+    TZ=UTC
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    wget \
+    gnupg \
+    git \
+    tmux \
+    jq \
+    ripgrep \
+    openssh-client \
+    python3 \
+    python3-pip \
+    python3-venv \
+    build-essential \
+    locales \
+    tzdata \
+    sudo \
+    procps \
+    iputils-ping \
+    dnsutils \
+    unzip \
+    zip \
+    nano \
+    vim-tiny \
+    htop \
+    less \
+    file \
+    socat \
+    bsdutils \
+    && locale-gen en_US.UTF-8 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Node.js 22 LTS
+RUN mkdir -p /etc/apt/keyrings \
+    && curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg \
+    && echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main" > /etc/apt/sources.list.d/nodesource.list \
+    && apt-get update && apt-get install -y --no-install-recommends nodejs \
+    && rm -rf /var/lib/apt/lists/*
+
+# uv (Python package/MCP runner)
+RUN curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh
+
+# Create non-root user (UID/GID 1000)
+RUN if id -u ubuntu >/dev/null 2>&1; then userdel -r ubuntu || true; fi \
+    && groupadd -g 1000 aihub || true \
+    && useradd -m -u 1000 -g 1000 -s /bin/bash aihub \
+    && echo "aihub ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/aihub \
+    && chmod 0440 /etc/sudoers.d/aihub
+
+WORKDIR /opt/ai-cli-hub
+
+COPY requirements.txt /opt/ai-cli-hub/requirements.txt
+RUN python3 -m venv /opt/ai-cli-hub/venv \
+    && /opt/ai-cli-hub/venv/bin/pip install --no-cache-dir --upgrade pip \
+    && /opt/ai-cli-hub/venv/bin/pip install --no-cache-dir -r /opt/ai-cli-hub/requirements.txt
+
+COPY app /opt/ai-cli-hub/app
+RUN mkdir -p /opt/ai-cli-hub/app/static/vendor \
+    && curl -fsSL https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js -o /opt/ai-cli-hub/app/static/vendor/xterm.js \
+    && curl -fsSL https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css -o /opt/ai-cli-hub/app/static/vendor/xterm.css \
+    && curl -fsSL https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.js -o /opt/ai-cli-hub/app/static/vendor/addon-fit.js \
+    && curl -fsSL https://cdn.jsdelivr.net/npm/@xterm/addon-web-links@0.11.0/lib/addon-web-links.js -o /opt/ai-cli-hub/app/static/vendor/addon-web-links.js \
+    && mkdir -p /data /data/logs /workspace \
+    && chown -R aihub:aihub /opt/ai-cli-hub /data /workspace
+
+USER aihub
+ENV HOME=/home/aihub \
+    USER=aihub \
+    TERM=xterm-256color \
+    PATH=/home/aihub/.local/bin:/home/aihub/.npm-global/bin:/usr/local/bin:/usr/bin:/bin \
+    AI_HUB_DATA_DIR=/data \
+    AI_HUB_PORT=8560
+
+EXPOSE 8560 4400
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:8560/api/health || exit 1
+
+CMD ["/opt/ai-cli-hub/venv/bin/uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8560", "--proxy-headers", "--forwarded-allow-ips", "*"]

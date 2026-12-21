@@ -1,0 +1,17 @@
+{
+  "name": "AI CLI Hub · Server",
+  "short_name": "AI CLI Hub",
+  "description": "Samlet AI Chat-Agent, Skills og Terminal til Claude, Codex (GPT) og Antigravity på Server.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b0f17",
+  "theme_color": "#0b0f17",
+  "icons": [
+    {
+      "src": "/static/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

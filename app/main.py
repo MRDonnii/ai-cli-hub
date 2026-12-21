@@ -1,0 +1,657 @@
+from __future__ import annotations
+
+import asyncio
+import fcntl
+import json
+import os
+import platform
+import pty
+import signal
+import socket
+import struct
+import termios
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import psutil
+from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from app.auth import (
+    SESSION_COOKIE,
+    SESSION_TTL,
+    change_password,
+    create_session,
+    ensure_auth_initialized,
+    get_current_user,
+    get_ws_user,
+    relay_localhost_oauth_callback,
+    revoke_session,
+    verify_credentials,
+)
+from app.chat_manager import (
+    cancel_chat,
+    create_chat,
+    delete_chat,
+    get_model_catalog,
+    get_upload_path,
+    list_chats,
+    load_chat,
+    save_upload,
+    stream_chat_turn,
+    update_chat_settings,
+)
+from app.cli_manager import get_accounts_status, get_cli_status, start_cli_update
+from app.history_manager import (
+    auto_sync_latest_to_chats,
+    import_history_item,
+    import_recent_bulk,
+    query_history,
+    sync_chat_from_disk,
+)
+from app.skills_manager import delete_skill, list_skills, sync_skills_to_clis, upsert_skill
+from app.usage_manager import get_usage_overview
+from app.rc_manager import (
+    boot_autostart_services,
+    get_rc_logs,
+    list_rc_services,
+    set_rc_autostart,
+    start_rc_service,
+    stop_rc_service,
+)
+from app.session_manager import (
+    CLI_PRESETS,
+    PREFIX,
+    create_session as create_tmux_session,
+    kill_session,
+    list_projects,
+    list_sessions,
+    session_exists,
+)
+
+STATIC_DIR = Path(__file__).parent / "static"
+BOOT_TIME = time.time()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    ensure_auth_initialized()
+    boot_autostart_services()
+    yield
+
+
+app = FastAPI(title="AI CLI Hub", version="2.5.0", lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+# --- Schemas ---
+
+class LoginBody(BaseModel):
+    username: str
+    password: str
+
+
+class PasswordBody(BaseModel):
+    current_password: str
+    new_password: str | None = None
+    new_username: str | None = None
+
+
+class OAuthCallbackBody(BaseModel):
+    url: str
+
+
+class CreateSessionBody(BaseModel):
+    preset: str = "claude-primary"
+    cwd: str | None = None
+    title: str | None = None
+
+
+class AutostartBody(BaseModel):
+    enabled: bool
+
+
+class CreateChatBody(BaseModel):
+    title: str | None = None
+    cwd: str | None = None
+    provider: str = "claude-primary"
+    model: str | None = None
+    effort: str = "medium"
+
+
+class UpdateChatBody(BaseModel):
+    title: str | None = None
+    cwd: str | None = None
+    provider: str | None = None
+    model: str | None = None
+    effort: str | None = None
+
+
+class ChatMessageBody(BaseModel):
+    prompt: str
+    provider: str | None = None
+    model: str | None = None
+    effort: str | None = None
+    cwd: str | None = None
+    skill_ids: list[str] = []
+    attachments: list[dict[str, Any]] = []
+
+
+class SkillBody(BaseModel):
+    id: str | None = None
+    name: str
+    slug: str | None = None
+    description: str = ""
+    prompt: str
+    enabled: bool = True
+
+
+class HistoryImportBody(BaseModel):
+    uid: str
+
+
+class HistoryBulkBody(BaseModel):
+    source: str = "all"
+    limit: int = 15
+
+
+# --- Root & Health ---
+
+@app.get("/")
+async def index():
+    return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/api/health")
+async def health():
+    return {"ok": True, "uptime_s": int(time.time() - BOOT_TIME)}
+
+
+# --- Auth ---
+
+@app.get("/api/auth/me")
+async def auth_me(request: Request):
+    try:
+        user = get_current_user(request)
+        return {"authenticated": True, "username": user}
+    except HTTPException:
+        return {"authenticated": False, "username": None}
+
+
+@app.post("/api/auth/login")
+async def auth_login(body: LoginBody, request: Request, response: Response):
+    if not verify_credentials(body.username, body.password):
+        raise HTTPException(status_code=401, detail="Forkert brugernavn eller adgangskode")
+    token = create_session(body.username.strip())
+    is_https = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
+    response.set_cookie(
+        key=SESSION_COOKIE,
+        value=token,
+        max_age=SESSION_TTL,
+        httponly=True,
+        samesite="lax",
+        secure=is_https,
+        path="/",
+    )
+    return {"ok": True, "username": body.username.strip()}
+
+
+@app.post("/api/auth/logout")
+async def auth_logout(request: Request, response: Response):
+    revoke_session(request.cookies.get(SESSION_COOKIE))
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    return {"ok": True}
+
+
+@app.post("/api/auth/password")
+async def auth_change_password(body: PasswordBody, _user: str = Depends(get_current_user)):
+    change_password(body.current_password, body.new_password, body.new_username)
+    return {"ok": True}
+
+
+@app.post("/api/auth/oauth-callback")
+async def auth_oauth_callback(body: OAuthCallbackBody, _user: str = Depends(get_current_user)):
+    return await relay_localhost_oauth_callback(body.url)
+
+
+# --- System ---
+
+def _tcp_check(host: str, port: int, timeout: float = 0.8) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except Exception:
+        return False
+
+
+@app.get("/api/system")
+async def system_info(_user: str = Depends(get_current_user)):
+    vm = psutil.virtual_memory()
+    disk = psutil.disk_usage("/home/aihub")
+    cpu_pct = psutil.cpu_percent(interval=0.1)
+    load1, load5, load15 = os.getloadavg()
+    return {
+        "hostname": socket.gethostname(),
+        "platform": platform.platform(),
+        "cpu_count": os.cpu_count() or 1,
+        "cpu_percent": round(cpu_pct, 1),
+        "load": [round(load1, 2), round(load5, 2), round(load15, 2)],
+        "mem_total_gb": round(vm.total / (1024**3), 1),
+        "mem_used_gb": round(vm.used / (1024**3), 1),
+        "mem_percent": round(vm.percent, 1),
+        "disk_total_gb": round(disk.total / (1024**3), 1),
+        "disk_free_gb": round(disk.free / (1024**3), 1),
+        "disk_percent": round(disk.percent, 1),
+        "uptime_s": int(time.time() - BOOT_TIME),
+        "connectivity": {
+            "anthropic_api": _tcp_check("api.anthropic.com", 443),
+            "openai_api": _tcp_check("api.openai.com", 443),
+            "github": _tcp_check("github.com", 443),
+            "npmjs": _tcp_check("registry.npmjs.org", 443),
+        },
+        "presets": CLI_PRESETS,
+    }
+
+
+# --- CLIs & Updates ---
+
+@app.get("/api/clis")
+async def api_clis(refresh: bool = False, _user: str = Depends(get_current_user)):
+    return {"clis": await get_cli_status(force_refresh=refresh)}
+
+
+@app.post("/api/clis/{cli_id}/update")
+async def api_cli_update(cli_id: str, _user: str = Depends(get_current_user)):
+    try:
+        job = await start_cli_update(cli_id)
+        return {"job": job}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/clis/update-all")
+async def api_cli_update_all(_user: str = Depends(get_current_user)):
+    jobs = {}
+    for cid in ("claude", "codex", "agy"):
+        try:
+            jobs[cid] = await start_cli_update(cid)
+        except Exception as exc:
+            jobs[cid] = {"status": "error", "output": str(exc)}
+    return {"jobs": jobs}
+
+
+# --- Accounts & Login ---
+
+@app.get("/api/accounts")
+async def api_accounts(_user: str = Depends(get_current_user)):
+    return {"accounts": get_accounts_status()}
+
+
+@app.post("/api/accounts/{account_id}/login")
+async def api_account_login(account_id: str, _user: str = Depends(get_current_user)):
+    accounts = {a["id"]: a for a in get_accounts_status()}
+    acc = accounts.get(account_id)
+    if not acc:
+        raise HTTPException(status_code=404, detail="Ukendt konto")
+    session = create_tmux_session(
+        preset="bash",
+        cwd="/home/aihub",
+        title=f"Login · {acc['name']}",
+        custom_cmd=acc["login_cmd"],
+        kind="login",
+    )
+    return {"session": session}
+
+
+# --- Projects & Terminal Sessions ---
+
+@app.get("/api/projects")
+async def api_projects(_user: str = Depends(get_current_user)):
+    return {"projects": list_projects()}
+
+
+@app.get("/api/sessions")
+async def api_sessions(_user: str = Depends(get_current_user)):
+    return {"sessions": list_sessions()}
+
+
+@app.post("/api/sessions")
+async def api_create_session(body: CreateSessionBody, _user: str = Depends(get_current_user)):
+    try:
+        sess = create_tmux_session(preset=body.preset, cwd=body.cwd, title=body.title)
+        return {"session": sess}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.delete("/api/sessions/{sid}")
+async def api_delete_session(sid: str, _user: str = Depends(get_current_user)):
+    if not kill_session(sid):
+        raise HTTPException(status_code=400, detail="Ugyldigt session-ID")
+    return {"ok": True}
+
+
+# --- Remote Control Services ---
+
+@app.get("/api/rc")
+async def api_rc_list(_user: str = Depends(get_current_user)):
+    return {"services": list_rc_services()}
+
+
+@app.post("/api/rc/{service_id}/start")
+async def api_rc_start(service_id: str, _user: str = Depends(get_current_user)):
+    try:
+        return start_rc_service(service_id)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/rc/{service_id}/stop")
+async def api_rc_stop(service_id: str, _user: str = Depends(get_current_user)):
+    return stop_rc_service(service_id)
+
+
+@app.post("/api/rc/{service_id}/autostart")
+async def api_rc_autostart(service_id: str, body: AutostartBody, _user: str = Depends(get_current_user)):
+    return set_rc_autostart(service_id, body.enabled)
+
+
+@app.get("/api/rc/{service_id}/logs")
+async def api_rc_logs(service_id: str, _user: str = Depends(get_current_user)):
+    return {"logs": get_rc_logs(service_id)}
+
+
+# --- Chat Agent & Models ---
+
+@app.get("/api/chat/models")
+async def api_chat_models(refresh: bool = False, _user: str = Depends(get_current_user)):
+    return get_model_catalog(force_refresh=refresh)
+
+
+@app.get("/api/chats")
+async def api_chats_list(_user: str = Depends(get_current_user)):
+    auto_sync_latest_to_chats(limit=20)
+    return {"chats": list_chats()}
+
+
+@app.post("/api/chats")
+async def api_chats_create(body: CreateChatBody, _user: str = Depends(get_current_user)):
+    chat = create_chat(
+        title=body.title,
+        cwd=body.cwd,
+        provider=body.provider,
+        model=body.model,
+        effort=body.effort,
+    )
+    return {"chat": chat}
+
+
+@app.get("/api/chats/{chat_id}")
+async def api_chats_get(chat_id: str, _user: str = Depends(get_current_user)):
+    try:
+        chat = load_chat(chat_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not chat:
+        raise HTTPException(status_code=404, detail="Chat findes ikke")
+    chat = sync_chat_from_disk(chat)
+    return {"chat": chat}
+
+
+@app.patch("/api/chats/{chat_id}")
+async def api_chats_patch(chat_id: str, body: UpdateChatBody, _user: str = Depends(get_current_user)):
+    try:
+        chat = update_chat_settings(
+            chat_id,
+            title=body.title,
+            cwd=body.cwd,
+            provider=body.provider,
+            model=body.model,
+            effort=body.effort,
+        )
+        return {"chat": chat}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.delete("/api/chats/{chat_id}")
+async def api_chats_delete(chat_id: str, _user: str = Depends(get_current_user)):
+    try:
+        cancel_chat(chat_id)
+        ok = delete_chat(chat_id)
+        return {"ok": ok}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/chats/{chat_id}/cancel")
+async def api_chats_cancel(chat_id: str, _user: str = Depends(get_current_user)):
+    return {"cancelled": cancel_chat(chat_id)}
+
+
+@app.post("/api/chats/{chat_id}/upload")
+async def api_chats_upload(
+    chat_id: str,
+    file: UploadFile = File(...),
+    _user: str = Depends(get_current_user),
+):
+    data = await file.read()
+    if len(data) > 50 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Fil er større end 50 MB")
+    try:
+        saved = save_upload(chat_id, file.filename or "upload.bin", data)
+        return {"attachment": saved}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/chats/{chat_id}/files/{filename}")
+async def api_chats_file(chat_id: str, filename: str, _user: str = Depends(get_current_user)):
+    try:
+        path = get_upload_path(chat_id, filename)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Fil findes ikke")
+    return FileResponse(path)
+
+
+@app.post("/api/chats/{chat_id}/message")
+async def api_chats_message(chat_id: str, body: ChatMessageBody, _user: str = Depends(get_current_user)):
+    if not body.prompt.strip():
+        raise HTTPException(status_code=400, detail="Besked må ikke være tom")
+    gen = stream_chat_turn(
+        chat_id=chat_id,
+        raw_prompt=body.prompt,
+        provider=body.provider,
+        model=body.model,
+        effort=body.effort,
+        cwd=body.cwd,
+        skill_ids=body.skill_ids,
+        attachments=body.attachments,
+    )
+    return StreamingResponse(
+        gen,
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+# --- Skills ---
+
+@app.get("/api/skills")
+async def api_skills_list(_user: str = Depends(get_current_user)):
+    return {"skills": list_skills()}
+
+
+@app.post("/api/skills")
+async def api_skills_upsert(body: SkillBody, _user: str = Depends(get_current_user)):
+    skill = upsert_skill(
+        name=body.name,
+        prompt=body.prompt,
+        description=body.description,
+        slug=body.slug,
+        skill_id=body.id,
+        enabled=body.enabled,
+    )
+    return {"skill": skill}
+
+
+@app.delete("/api/skills/{skill_id}")
+async def api_skills_delete(skill_id: str, _user: str = Depends(get_current_user)):
+    return {"ok": delete_skill(skill_id)}
+
+
+@app.post("/api/skills/sync")
+async def api_skills_sync(_user: str = Depends(get_current_user)):
+    return {"synced": sync_skills_to_clis()}
+
+
+# --- Usage & Subscriptions ---
+
+@app.get("/api/usage")
+async def api_usage(refresh: bool = False, _user: str = Depends(get_current_user)):
+    return await get_usage_overview(force_refresh=refresh)
+
+
+# --- Unified Conversation History (Claude, Codex, Antigravity) ---
+
+@app.get("/api/history")
+async def api_history(
+    source: str = "all",
+    q: str = "",
+    limit: int = 80,
+    refresh: bool = False,
+    _user: str = Depends(get_current_user),
+):
+    return query_history(source=source, q=q, limit=limit, refresh=refresh)
+
+
+@app.post("/api/history/import")
+async def api_history_import(body: HistoryImportBody, _user: str = Depends(get_current_user)):
+    try:
+        chat = import_history_item(body.uid)
+        return {"chat": chat}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.post("/api/history/import-recent")
+async def api_history_import_recent(body: HistoryBulkBody, _user: str = Depends(get_current_user)):
+    return import_recent_bulk(source=body.source, limit=max(1, min(50, body.limit)))
+
+
+# --- Desktop App Downloads (macOS & Windows) ---
+
+@app.get("/api/downloads/{platform_name}")
+async def api_download_desktop(platform_name: str, _user: str = Depends(get_current_user)):
+    rel_dir = Path("/mnt/ai-workspace/AI-CLI-Hub/udgivelser")
+    if platform_name == "mac":
+        matches = sorted(rel_dir.glob("*mac*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
+    elif platform_name == "windows":
+        matches = sorted(rel_dir.glob("*win*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
+    else:
+        raise HTTPException(status_code=404, detail="Ukendt platform")
+    if not matches:
+        raise HTTPException(status_code=404, detail="Installationspakke er ikke bygget endnu")
+    return FileResponse(matches[0], filename=matches[0].name, media_type="application/zip")
+
+
+# --- WebSocket PTY Terminal ---
+
+def _set_winsize(fd: int, rows: int, cols: int) -> None:
+    rows = max(5, min(200, rows))
+    cols = max(20, min(400, cols))
+    winsize = struct.pack("HHHH", rows, cols, 0, 0)
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, winsize)
+
+
+@app.websocket("/ws/terminal/{sid}")
+async def ws_terminal(websocket: WebSocket, sid: str):
+    user = get_ws_user(websocket)
+    if not user:
+        await websocket.close(code=4401)
+        return
+    if not session_exists(sid):
+        await websocket.close(code=4404)
+        return
+
+    await websocket.accept()
+    tmux_name = f"{PREFIX}{sid}"
+    master_fd, slave_fd = pty.openpty()
+    _set_winsize(master_fd, 32, 120)
+
+    env = os.environ.copy()
+    env["TERM"] = "xterm-256color"
+
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.setsid()
+            fcntl.ioctl(slave_fd, termios.TIOCSCTTY, 0)
+            os.dup2(slave_fd, 0)
+            os.dup2(slave_fd, 1)
+            os.dup2(slave_fd, 2)
+            os.close(master_fd)
+            os.close(slave_fd)
+            os.execvpe("tmux", ["tmux", "attach-session", "-t", tmux_name], env)
+        except Exception:
+            os._exit(1)
+
+    os.close(slave_fd)
+    flags = fcntl.fcntl(master_fd, fcntl.F_GETFL)
+    fcntl.fcntl(master_fd, fcntl.F_SETFL, flags | os.O_NONBLOCK)
+
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue[bytes | None] = asyncio.Queue()
+
+    def _on_pty_read() -> None:
+        try:
+            data = os.read(master_fd, 8192)
+            if data:
+                queue.put_nowait(data)
+            else:
+                queue.put_nowait(None)
+        except OSError:
+            queue.put_nowait(None)
+
+    loop.add_reader(master_fd, _on_pty_read)
+
+    async def _send_loop() -> None:
+        while True:
+            chunk = await queue.get()
+            if chunk is None:
+                break
+            await websocket.send_text(chunk.decode("utf-8", errors="replace"))
+
+    sender = asyncio.create_task(_send_loop())
+    try:
+        while True:
+            msg = await websocket.receive_text()
+            if msg.startswith("\x00RESIZE:"):
+                try:
+                    parts = msg[8:].split(",")
+                    cols, rows = int(parts[0]), int(parts[1])
+                    _set_winsize(master_fd, rows, cols)
+                except Exception:
+                    pass
+            else:
+                os.write(master_fd, msg.encode("utf-8"))
+    except (WebSocketDisconnect, Exception):
+        pass
+    finally:
+        loop.remove_reader(master_fd)
+        sender.cancel()
+        try:
+            os.close(master_fd)
+        except OSError:
+            pass
+        try:
+            os.kill(pid, signal.SIGHUP)
+            os.waitpid(pid, os.WNOHANG)
+        except Exception:
+            pass

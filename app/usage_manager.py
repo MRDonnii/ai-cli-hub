@@ -1,0 +1,345 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+HOME = Path(os.environ.get("HOME", "/home/aihub"))
+DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
+LOCAL_BIN = HOME / ".local" / "bin"
+
+_USAGE_CACHE: tuple[float, dict[str, Any]] | None = None
+_USAGE_TTL = 90  # 90 sek cache for hurtig indlæsning
+
+
+def _find_bin(name: str) -> str:
+    cand = LOCAL_BIN / name
+    if cand.is_file() and os.access(cand, os.X_OK):
+        return str(cand)
+    return shutil.which(name) or name
+
+
+def _fmt_iso_from_epoch(ts: int | float | None) -> str | None:
+    if not ts:
+        return None
+    try:
+        return datetime.fromtimestamp(float(ts), tz=timezone.utc).isoformat()
+    except Exception:
+        return None
+
+
+def _pretty_claude_plan(sub: str | None, tier: str | None) -> str:
+    if tier and "max_20x" in tier:
+        return "Max 20x"
+    if tier and "max_5x" in tier:
+        return "Max 5x"
+    if sub:
+        return sub.capitalize()
+    return "Claude"
+
+
+async def _fetch_claude_account(
+    acc_id: str,
+    name: str,
+    cred_path: Path,
+    color: str,
+    chat_provider: str,
+) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "id": acc_id,
+        "vendor": "Anthropic",
+        "name": name,
+        "plan": "Claude",
+        "color": color,
+        "chat_provider": chat_provider,
+        "status": "unknown",
+        "error": None,
+        "windows": [],
+    }
+    if not cred_path.exists():
+        base["status"] = "logged_out"
+        base["error"] = "Ikke logget ind"
+        return base
+
+    try:
+        data = json.loads(cred_path.read_text(encoding="utf-8"))
+        oauth = data.get("claudeAiOauth") or {}
+        tok = oauth.get("accessToken")
+        base["plan"] = _pretty_claude_plan(oauth.get("subscriptionType"), oauth.get("rateLimitTier"))
+        if not tok:
+            base["status"] = "expired"
+            base["error"] = "Token mangler — klik Gen-log ind"
+            return base
+    except Exception as exc:
+        base["status"] = "error"
+        base["error"] = str(exc)
+        return base
+
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.get(
+                "https://api.anthropic.com/api/oauth/usage",
+                headers={
+                    "Authorization": f"Bearer {tok}",
+                    "anthropic-beta": "oauth-2025-04-20",
+                    "User-Agent": "claude-code/2.1.354",
+                },
+            )
+        if resp.status_code in (401, 403):
+            base["status"] = "expired"
+            base["error"] = "Session udløbet — gen-log ind for at se live kvote"
+            return base
+        if resp.status_code != 200:
+            base["status"] = "error"
+            base["error"] = f"HTTP {resp.status_code}"
+            return base
+
+        u = resp.json()
+        windows: list[dict[str, Any]] = []
+        mapping = [
+            ("five_hour", "5-timers kvote"),
+            ("seven_day", "7-dages kvote"),
+            ("seven_day_sonnet", "7-dages Sonnet"),
+            ("seven_day_opus", "7-dages Opus"),
+        ]
+        for key, label in mapping:
+            w = u.get(key)
+            if isinstance(w, dict) and w.get("utilization") is not None:
+                used = round(float(w.get("utilization_precise", w.get("utilization"))), 1)
+                windows.append({
+                    "id": key,
+                    "label": label,
+                    "used_percent": min(100.0, max(0.0, used)),
+                    "remaining_percent": round(max(0.0, 100.0 - used), 1),
+                    "resets_at": w.get("resets_at"),
+                })
+        base["windows"] = windows
+        base["status"] = "ok"
+        return base
+    except Exception as exc:
+        base["status"] = "error"
+        base["error"] = f"Netværksfejl: {exc}"
+        return base
+
+
+async def _fetch_codex_account(
+    acc_id: str,
+    name: str,
+    auth_path: Path,
+    color: str,
+    chat_provider: str,
+) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "id": acc_id,
+        "vendor": "OpenAI",
+        "name": name,
+        "plan": "ChatGPT",
+        "color": color,
+        "chat_provider": chat_provider,
+        "status": "unknown",
+        "error": None,
+        "windows": [],
+    }
+    if not auth_path.exists():
+        base["status"] = "logged_out"
+        base["error"] = "Ikke logget ind"
+        return base
+
+    try:
+        data = json.loads(auth_path.read_text(encoding="utf-8"))
+        tokens = data.get("tokens") or {}
+        tok = tokens.get("access_token")
+        acc_header = tokens.get("account_id")
+        if not tok:
+            base["status"] = "expired"
+            base["error"] = "Token mangler — klik Gen-log ind"
+            return base
+    except Exception as exc:
+        base["status"] = "error"
+        base["error"] = str(exc)
+        return base
+
+    headers = {"Authorization": f"Bearer {tok}", "User-Agent": "codex-cli/0.179.0"}
+    if acc_header:
+        headers["ChatGPT-Account-Id"] = acc_header
+
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.get("https://chatgpt.com/backend-api/wham/usage", headers=headers)
+        if resp.status_code in (401, 403):
+            base["status"] = "expired"
+            base["error"] = "Token udløbet — klik Gen-log ind for at opdatere"
+            return base
+        if resp.status_code != 200:
+            base["status"] = "error"
+            base["error"] = f"HTTP {resp.status_code}"
+            return base
+
+        u = resp.json()
+        plan = u.get("plan_type") or "ChatGPT"
+        base["plan"] = str(plan).capitalize()
+        rl = u.get("rate_limit") or {}
+        windows: list[dict[str, Any]] = []
+        for key, fallback_label in (("primary_window", "5-timers kvote"), ("secondary_window", "7-dages kvote")):
+            w = rl.get(key)
+            if isinstance(w, dict) and w.get("used_percent") is not None:
+                secs = int(w.get("limit_window_seconds") or 0)
+                if secs == 18000:
+                    label = "5-timers kvote"
+                elif secs == 604800:
+                    label = "7-dages kvote"
+                else:
+                    label = fallback_label
+                used = round(float(w["used_percent"]), 1)
+                windows.append({
+                    "id": key,
+                    "label": label,
+                    "used_percent": min(100.0, max(0.0, used)),
+                    "remaining_percent": round(max(0.0, 100.0 - used), 1),
+                    "resets_at": _fmt_iso_from_epoch(w.get("reset_at")),
+                })
+        base["windows"] = windows
+        base["status"] = "ok"
+        return base
+    except Exception as exc:
+        base["status"] = "error"
+        base["error"] = f"Netværksfejl: {exc}"
+        return base
+
+
+def _fetch_agy_usage_sync() -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "id": "agy",
+        "vendor": "Google",
+        "name": "Antigravity CLI (agy)",
+        "plan": "Antigravity",
+        "color": "#60a5fa",
+        "chat_provider": "agy",
+        "status": "unknown",
+        "error": None,
+        "windows": [],
+    }
+    token_file = HOME / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
+    if not token_file.exists():
+        base["status"] = "logged_out"
+        base["error"] = "Ikke logget ind"
+        return base
+
+    agy_bin = _find_bin("agy")
+    try:
+        proc = subprocess.run([agy_bin, "usage"], capture_output=True, text=True, timeout=12)
+        if proc.returncode != 0:
+            base["status"] = "error"
+            base["error"] = (proc.stderr or proc.stdout or "agy usage fejlede").strip()[:160]
+            return base
+
+        windows: list[dict[str, Any]] = []
+        for line in proc.stdout.splitlines():
+            parts = [p.strip() for p in line.split("\t")]
+            if len(parts) < 3:
+                continue
+            group, metric, pct_str = parts[0], parts[1], parts[2]
+            reset_iso = parts[3] if len(parts) >= 4 and parts[3] else None
+            m = re.search(r"(\d+(?:\.\d+)?)\s*%", pct_str)
+            if not m:
+                continue
+            val = float(m.group(1))
+            if "remaining" in metric.lower():
+                remaining = min(100.0, max(0.0, val))
+                used = round(100.0 - remaining, 1)
+            else:
+                used = min(100.0, max(0.0, val))
+                remaining = round(100.0 - used, 1)
+            short_metric = "5-timers" if "five hour" in metric.lower() else ("Uge-kvote" if "weekly" in metric.lower() else metric)
+            short_group = "Gemini" if "gemini" in group.lower() else ("Claude/GPT" if "claude" in group.lower() else group)
+            windows.append({
+                "id": f"{short_group.lower()}-{short_metric.lower()}",
+                "label": f"{short_group} · {short_metric}",
+                "used_percent": used,
+                "remaining_percent": remaining,
+                "resets_at": reset_iso,
+            })
+        base["windows"] = windows
+        base["status"] = "ok"
+        return base
+    except Exception as exc:
+        base["status"] = "error"
+        base["error"] = str(exc)
+        return base
+
+
+def _local_chat_stats() -> dict[str, Any]:
+    chats_dir = DATA_DIR / "chats"
+    total_chats = 0
+    total_msgs = 0
+    by_provider: dict[str, dict[str, int]] = {}
+    if chats_dir.exists():
+        for f in chats_dir.glob("*.json"):
+            try:
+                c = json.loads(f.read_text(encoding="utf-8"))
+                total_chats += 1
+                for m in c.get("messages", []):
+                    total_msgs += 1
+                    if m.get("role") == "assistant":
+                        p = m.get("provider") or "ukendt"
+                        st = by_provider.setdefault(p, {"turns": 0, "input_tokens": 0, "output_tokens": 0})
+                        st["turns"] += 1
+                        u = m.get("usage") or {}
+                        st["input_tokens"] += int(u.get("input_tokens") or 0)
+                        st["output_tokens"] += int(u.get("output_tokens") or 0)
+            except Exception:
+                continue
+    return {"total_chats": total_chats, "total_messages": total_msgs, "by_provider": by_provider}
+
+
+def _pick_recommendation(subs: list[dict[str, Any]]) -> dict[str, Any] | None:
+    candidates: list[tuple[float, dict[str, Any]]] = []
+    for s in subs:
+        if s.get("status") != "ok" or not s.get("windows"):
+            continue
+        max_used = max(w["used_percent"] for w in s["windows"])
+        candidates.append((max_used, s))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda x: x[0])
+    best_used, best = candidates[0]
+    return {
+        "id": best["id"],
+        "name": best["name"],
+        "chat_provider": best["chat_provider"],
+        "max_used_percent": best_used,
+        "remaining_percent": round(100.0 - best_used, 1),
+    }
+
+
+async def get_usage_overview(force_refresh: bool = False) -> dict[str, Any]:
+    global _USAGE_CACHE
+    now = time.time()
+    if not force_refresh and _USAGE_CACHE and (now - _USAGE_CACHE[0] < _USAGE_TTL):
+        return _USAGE_CACHE[1]
+
+    results = await asyncio.gather(
+        _fetch_claude_account("claude-primary", "Claude Code (Primary)", HOME / ".claude" / ".credentials.json", "#d97757", "claude-primary"),
+        _fetch_claude_account("claude-secondary", "Claude Code (Secondary)", HOME / ".claude-secondary" / ".credentials.json", "#c084fc", "claude-secondary"),
+        _fetch_codex_account("codex-1", "Codex / GPT (Primary)", HOME / ".codex" / "auth.json", "#10a37f", "codex"),
+        _fetch_codex_account("codex-2", "Codex / GPT (Secondary)", HOME / ".codex-secondary" / "auth.json", "#14b8a6", "codex-2"),
+        asyncio.to_thread(_fetch_agy_usage_sync),
+    )
+    subs = list(results)
+    payload = {
+        "updated_at": int(now),
+        "subscriptions": subs,
+        "recommended": _pick_recommendation(subs),
+        "local_stats": _local_chat_stats(),
+    }
+    _USAGE_CACHE = (now, payload)
+    return payload

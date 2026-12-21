@@ -1,0 +1,15 @@
+services:
+  ai-cli-hub:
+    build: .
+    container_name: ai-cli-hub
+    hostname: ai-cli-hub
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "8560:8560"
+      - "4400:4400"
+    volumes:
+      - ./data:/data
+      - ./home:/home/aihub
+      - ./workspace:/mnt/ai-workspace

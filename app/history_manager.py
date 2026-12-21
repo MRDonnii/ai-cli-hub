@@ -1,0 +1,568 @@
+from __future__ import annotations
+
+import json
+import os
+import re
+import secrets
+import sqlite3
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+from urllib.parse import unquote
+
+from app.chat_manager import CHATS_DIR, _save_chat, load_chat
+
+HOME = Path(os.environ.get("HOME", "/home/aihub"))
+_INDEX_CACHE: tuple[float, list[dict[str, Any]]] | None = None
+_INDEX_TTL = 15
+_AUTO_SYNC_LAST: float = 0.0
+_AUTO_SYNC_TTL = 12
+
+
+def _decode_claude_dir_name(name: str) -> str:
+    # F.eks. "-home-admin-projects-Server" -> "/home/aihub/projects/Server"
+    if not name.startswith("-"):
+        return str(HOME / "projects")
+    guess = "/" + name[1:].replace("-", "/")
+    if Path(guess).is_dir():
+        return guess
+    return str(HOME / "projects")
+
+
+def _extract_claude_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts: list[str] = []
+        for blk in content:
+            if isinstance(blk, dict) and blk.get("type") == "text" and blk.get("text"):
+                parts.append(str(blk["text"]).strip())
+        return "\n".join(parts).strip()
+    return ""
+
+
+def _scan_claude_dir(base_dir: Path, provider_id: str, label: str, color: str, max_files: int = 350) -> list[dict[str, Any]]:
+    proj_root = base_dir / "projects"
+    if not proj_root.exists():
+        return []
+
+    files: list[tuple[float, Path]] = []
+    for p in proj_root.rglob("*.jsonl"):
+        if "subagents" in p.parts:
+            continue
+        try:
+            st = p.stat()
+            if st.st_size < 200:
+                continue
+            files.append((st.st_mtime, p))
+        except OSError:
+            continue
+
+    files.sort(key=lambda x: x[0], reverse=True)
+    items: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    for mtime, fpath in files[:max_files]:
+        sid = fpath.stem
+        if sid in seen_ids:
+            continue
+        seen_ids.add(sid)
+        title = ""
+        cwd = ""
+        try:
+            with fpath.open("r", encoding="utf-8", errors="replace") as fh:
+                for idx, line in enumerate(fh):
+                    if idx > 45:
+                        break
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        ev = json.loads(line)
+                    except Exception:
+                        continue
+                    if not cwd and ev.get("cwd"):
+                        cwd = str(ev["cwd"])
+                    etype = ev.get("type")
+                    if etype == "custom-title" and ev.get("customTitle"):
+                        title = str(ev["customTitle"]).strip()
+                    elif etype == "summary" and ev.get("summary") and not title:
+                        title = str(ev["summary"]).strip()
+                    elif etype == "user" and not title:
+                        msg = ev.get("message") or {}
+                        txt = _extract_claude_text(msg.get("content"))
+                        if txt and not txt.startswith("<"):
+                            title = txt.splitlines()[0][:90].strip()
+                    elif etype == "queue-operation" and ev.get("content") and not title:
+                        txt = str(ev["content"]).strip()
+                        if txt and not txt.startswith("<"):
+                            title = txt.splitlines()[0][:90].strip()
+                    if title and cwd:
+                        break
+        except Exception:
+            continue
+
+        if not title:
+            title = f"Claude samtale ({sid[:8]})"
+        if not cwd or not Path(cwd).is_dir():
+            cwd = _decode_claude_dir_name(fpath.parent.name if fpath.parent.parent == proj_root else fpath.parent.parent.name)
+
+        items.append({
+            "uid": f"{provider_id}:{sid}",
+            "external_id": sid,
+            "provider": provider_id,
+            "provider_label": label,
+            "color": color,
+            "title": title,
+            "preview": cwd,
+            "cwd": cwd,
+            "updated_at": int(mtime),
+            "source_path": str(fpath),
+        })
+    return items
+
+
+def _scan_codex_dir(base_dir: Path, provider_id: str, label: str, color: str, max_files: int = 200) -> list[dict[str, Any]]:
+    files: list[tuple[float, Path]] = []
+    for sub in ("sessions", "archived_sessions"):
+        root = base_dir / sub
+        if not root.exists():
+            continue
+        for p in root.rglob("*.jsonl"):
+            try:
+                st = p.stat()
+                if st.st_size < 200:
+                    continue
+                files.append((st.st_mtime, p))
+            except OSError:
+                continue
+
+    files.sort(key=lambda x: x[0], reverse=True)
+    items: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    for mtime, fpath in files[:max_files]:
+        sid = ""
+        cwd = ""
+        title = ""
+        try:
+            with fpath.open("r", encoding="utf-8", errors="replace") as fh:
+                for idx, line in enumerate(fh):
+                    if idx > 80:
+                        break
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        ev = json.loads(line)
+                    except Exception:
+                        continue
+                    etype = ev.get("type")
+                    payload = ev.get("payload") or {}
+                    if etype == "session_meta":
+                        sid = str(payload.get("id") or sid)
+                        cwd = str(payload.get("cwd") or cwd)
+                    elif etype == "response_item" and payload.get("role") == "user" and not title:
+                        for c in payload.get("content") or []:
+                            if isinstance(c, dict) and c.get("text"):
+                                t = str(c["text"]).strip()
+                                if t and not t.startswith("# AGENTS") and not t.startswith("<environment"):
+                                    title = t.splitlines()[0][:90].strip()
+                                    break
+                    if sid and cwd and title:
+                        break
+        except Exception:
+            continue
+
+        if not sid:
+            m = re.search(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", fpath.name)
+            sid = m.group(1) if m else fpath.stem
+        if sid in seen_ids:
+            continue
+        seen_ids.add(sid)
+        if not title:
+            title = f"Codex samtale ({sid[:8]})"
+        if not cwd or not Path(cwd).is_dir():
+            cwd = str(HOME / "projects")
+
+        items.append({
+            "uid": f"{provider_id}:{sid}",
+            "external_id": sid,
+            "provider": provider_id,
+            "provider_label": label,
+            "color": color,
+            "title": title,
+            "preview": cwd,
+            "cwd": cwd,
+            "updated_at": int(mtime),
+            "source_path": str(fpath),
+        })
+    return items
+
+
+def _scan_agy_conversations() -> list[dict[str, Any]]:
+    db_path = HOME / ".gemini" / "antigravity-cli" / "conversation_summaries.db"
+    if not db_path.exists():
+        return []
+    items: list[dict[str, Any]] = []
+    try:
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        rows = con.execute(
+            """
+            SELECT conversation_id, title, preview, last_modified_time, workspace_uris, step_count
+            FROM conversation_summaries
+            WHERE nesting_depth = 0 AND (parent_conversation_id IS NULL OR parent_conversation_id = '')
+            ORDER BY last_modified_time DESC
+            LIMIT 300
+            """
+        ).fetchall()
+        con.close()
+    except Exception:
+        return []
+
+    for cid, title, preview, lmt, ws_uris, step_count in rows:
+        ts = int(time.time())
+        if lmt:
+            try:
+                ts = int(datetime.fromisoformat(str(lmt).replace("Z", "+00:00")).timestamp())
+            except Exception:
+                pass
+        cwd = str(HOME / "projects")
+        if ws_uris:
+            m = re.search(r"file://([^\"'\s,\]]+)", str(ws_uris))
+            if m:
+                cand = unquote(m.group(1))
+                if Path(cand).is_dir():
+                    cwd = cand
+        items.append({
+            "uid": f"agy:{cid}",
+            "external_id": str(cid),
+            "provider": "agy",
+            "provider_label": "Antigravity (agy)",
+            "color": "#60a5fa",
+            "title": (title or "").strip() or f"Antigravity samtale ({str(cid)[:8]})",
+            "preview": (preview or "").strip()[:140] or cwd,
+            "cwd": cwd,
+            "updated_at": ts,
+            "step_count": int(step_count or 0),
+            "source_path": str(HOME / ".gemini" / "antigravity-cli" / "brain" / str(cid) / ".system_generated" / "logs" / "transcript.jsonl"),
+        })
+    return items
+
+
+def get_history_index(force_refresh: bool = False) -> list[dict[str, Any]]:
+    global _INDEX_CACHE
+    now = time.time()
+    if not force_refresh and _INDEX_CACHE and (now - _INDEX_CACHE[0] < _INDEX_TTL):
+        return _INDEX_CACHE[1]
+
+    all_items: list[dict[str, Any]] = []
+    all_items.extend(_scan_agy_conversations())
+    all_items.extend(_scan_claude_dir(HOME / ".claude", "claude-primary", "Claude (Primary)", "#d97757"))
+    all_items.extend(_scan_claude_dir(HOME / ".claude-secondary", "claude-secondary", "Claude (Secondary)", "#c084fc", max_files=150))
+    all_items.extend(_scan_codex_dir(HOME / ".codex", "codex", "Codex / GPT (Primary)", "#10a37f"))
+    all_items.extend(_scan_codex_dir(HOME / ".codex-secondary", "codex-2", "Codex / GPT (Secondary)", "#14b8a6", max_files=100))
+
+    all_items.sort(key=lambda x: x["updated_at"], reverse=True)
+    _INDEX_CACHE = (now, all_items)
+    return all_items
+
+
+def query_history(source: str = "all", q: str = "", limit: int = 80, refresh: bool = False) -> dict[str, Any]:
+    items = get_history_index(force_refresh=refresh)
+    counts: dict[str, int] = {
+        "all": len(items),
+        "claude-primary": 0,
+        "claude-secondary": 0,
+        "codex": 0,
+        "codex-2": 0,
+        "agy": 0,
+    }
+    for it in items:
+        p = it["provider"]
+        counts[p] = counts.get(p, 0) + 1
+
+    filtered = items
+    if source and source != "all":
+        filtered = [it for it in filtered if it["provider"] == source]
+    if q.strip():
+        ql = q.strip().lower()
+        filtered = [
+            it for it in filtered
+            if ql in it["title"].lower() or ql in it["preview"].lower() or ql in it["cwd"].lower()
+        ]
+    return {"counts": counts, "total_filtered": len(filtered), "items": filtered[: max(1, min(300, limit))]}
+
+
+def _load_messages_from_source(item: dict[str, Any], max_messages: int = 30) -> list[dict[str, Any]]:
+    src = Path(item.get("source_path") or "")
+    provider = item["provider"]
+    msgs: list[dict[str, Any]] = []
+    if not src.exists():
+        return msgs
+
+    try:
+        if provider in ("claude-primary", "claude-secondary"):
+            for line in src.read_text(encoding="utf-8", errors="replace").splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    ev = json.loads(line)
+                except Exception:
+                    continue
+                etype = ev.get("type")
+                if etype in ("user", "assistant"):
+                    m = ev.get("message") or {}
+                    txt = _extract_claude_text(m.get("content"))
+                    if txt and not txt.startswith("<local-command"):
+                        msgs.append({
+                            "id": secrets.token_hex(4),
+                            "role": "user" if etype == "user" else "assistant",
+                            "content": txt[:8000],
+                            "provider": provider,
+                            "model": m.get("model") or "",
+                            "created_at": item["updated_at"],
+                        })
+
+        elif provider in ("codex", "codex-2"):
+            for line in src.read_text(encoding="utf-8", errors="replace").splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    ev = json.loads(line)
+                except Exception:
+                    continue
+                if ev.get("type") == "response_item":
+                    p = ev.get("payload") or {}
+                    role = p.get("role")
+                    if role in ("user", "assistant"):
+                        parts = [str(c.get("text") or "").strip() for c in (p.get("content") or []) if isinstance(c, dict) and c.get("text")]
+                        txt = "\n".join(parts).strip()
+                        if txt and not txt.startswith("# AGENTS") and not txt.startswith("<environment"):
+                            msgs.append({
+                                "id": secrets.token_hex(4),
+                                "role": role,
+                                "content": txt[:8000],
+                                "provider": provider,
+                                "model": "",
+                                "created_at": item["updated_at"],
+                            })
+
+        elif provider == "agy":
+            for line in src.read_text(encoding="utf-8", errors="replace").splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    ev = json.loads(line)
+                except Exception:
+                    continue
+                etype = str(ev.get("type") or "")
+                raw_content = ev.get("content")
+                if not raw_content:
+                    continue
+                if isinstance(raw_content, list):
+                    raw_content = "\n".join(str(x.get("text") or "") for x in raw_content if isinstance(x, dict))
+                txt = str(raw_content).strip()
+                if etype == "USER_INPUT":
+                    m = re.search(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", txt, re.S)
+                    if m:
+                        txt = m.group(1).strip()
+                    if not txt or txt.startswith("<SYSTEM_MESSAGE>"):
+                        continue
+                    msgs.append({
+                        "id": secrets.token_hex(4),
+                        "role": "user",
+                        "content": txt[:8000],
+                        "provider": "agy",
+                        "model": "",
+                        "created_at": item["updated_at"],
+                    })
+                elif etype == "PLANNER_RESPONSE" and txt:
+                    tools = []
+                    for tc in (ev.get("tool_calls") or []):
+                        if isinstance(tc, dict):
+                            tools.append({"name": str(tc.get("name") or "tool"), "input": str(tc.get("args") or "")[:200]})
+                    msgs.append({
+                        "id": secrets.token_hex(4),
+                        "role": "assistant",
+                        "content": txt[:8000],
+                        "provider": "agy",
+                        "model": str(ev.get("model") or ""),
+                        "tools": tools,
+                        "created_at": item["updated_at"],
+                    })
+    except Exception:
+        pass
+
+    return msgs[-max_messages:]
+
+
+def _find_existing_imported_chat(uid: str) -> dict[str, Any] | None:
+    if not CHATS_DIR.exists():
+        return None
+    for f in CHATS_DIR.glob("*.json"):
+        try:
+            c = json.loads(f.read_text(encoding="utf-8"))
+            if c.get("imported_uid") == uid:
+                return c
+        except Exception:
+            continue
+    return None
+
+
+def _resolve_source_file(chat: dict[str, Any]) -> tuple[str, Path] | None:
+    """Finder den live kildefil på disk for en importeret eller CLI-tilknyttet chat."""
+    uid = chat.get("imported_uid") or ""
+    if uid.startswith("agy:"):
+        cid = uid.split(":", 1)[1]
+        p = HOME / ".gemini" / "antigravity-cli" / "brain" / cid / ".system_generated" / "logs" / "transcript.jsonl"
+        return ("agy", p) if p.exists() else None
+
+    src_path = chat.get("source_path")
+    if src_path:
+        p = Path(src_path)
+        if p.exists():
+            return (chat.get("provider") or "claude-primary", p)
+
+    ps = chat.get("provider_sessions") or {}
+    if ps.get("agy"):
+        p = HOME / ".gemini" / "antigravity-cli" / "brain" / ps["agy"] / ".system_generated" / "logs" / "transcript.jsonl"
+        if p.exists():
+            return ("agy", p)
+    return None
+
+
+def sync_chat_from_disk(chat: dict[str, Any]) -> dict[str, Any]:
+    """Hvis kildefilen (Antigravity/Claude/Codex) er opdateret på disk, synkroniseres beskederne straks."""
+    resolved = _resolve_source_file(chat)
+    if not resolved:
+        return chat
+    provider, src = resolved
+    try:
+        mtime = src.stat().st_mtime
+    except OSError:
+        return chat
+
+    if abs(float(chat.get("source_mtime") or 0.0) - mtime) < 0.01 and len(chat.get("messages", [])) > 1:
+        return chat
+
+    fake_item = {
+        "provider": provider,
+        "source_path": str(src),
+        "updated_at": int(mtime),
+    }
+    fresh_msgs = _load_messages_from_source(fake_item, max_messages=60)
+    if fresh_msgs:
+        chat["messages"] = fresh_msgs
+        chat["updated_at"] = max(int(chat.get("updated_at") or 0), int(mtime))
+        chat["source_mtime"] = mtime
+        chat["source_path"] = str(src)
+        _save_chat(chat)
+    return chat
+
+
+def auto_sync_latest_to_chats(limit: int = 20) -> None:
+    """Holder Chat-Agent automatisk opdateret med de seneste CLI-samtaler (maks hvert 12. sek)."""
+    global _AUTO_SYNC_LAST
+    now = time.time()
+    if now - _AUTO_SYNC_LAST < _AUTO_SYNC_TTL:
+        return
+    _AUTO_SYNC_LAST = now
+
+    try:
+        items = get_history_index(force_refresh=True)[:limit]
+    except Exception:
+        return
+
+    existing_by_uid: dict[str, dict[str, Any]] = {}
+    if CHATS_DIR.exists():
+        for f in CHATS_DIR.glob("*.json"):
+            try:
+                c = json.loads(f.read_text(encoding="utf-8"))
+                if c.get("imported_uid"):
+                    existing_by_uid[c["imported_uid"]] = c
+            except Exception:
+                continue
+
+    for it in items:
+        uid = it["uid"]
+        ex = existing_by_uid.get(uid)
+        if ex:
+            # Opdatér hvis kildefilen er nyere
+            ex["source_path"] = it.get("source_path") or ex.get("source_path")
+            if it["title"] and ex.get("title") != it["title"]:
+                ex["title"] = it["title"]
+            sync_chat_from_disk(ex)
+        else:
+            try:
+                import_history_item(uid)
+            except Exception:
+                continue
+
+
+def import_history_item(uid: str) -> dict[str, Any]:
+    existing = _find_existing_imported_chat(uid)
+    if existing:
+        return sync_chat_from_disk(existing)
+
+    items = {it["uid"]: it for it in get_history_index(force_refresh=False)}
+    item = items.get(uid)
+    if not item:
+        items = {it["uid"]: it for it in get_history_index(force_refresh=True)}
+        item = items.get(uid)
+    if not item:
+        raise ValueError("Samtale ikke fundet i historikken")
+
+    messages = _load_messages_from_source(item, max_messages=60)
+    if not messages:
+        messages = [{
+            "id": secrets.token_hex(4),
+            "role": "assistant",
+            "content": f"*Importeret fra {item['provider_label']}. Skriv videre nedenfor for at fortsætte tråden (`{item['external_id']}`).*",
+            "provider": item["provider"],
+            "model": "",
+            "created_at": item["updated_at"],
+        }]
+
+    src_mtime = 0.0
+    try:
+        src_mtime = Path(item["source_path"]).stat().st_mtime
+    except Exception:
+        pass
+
+    cid = secrets.token_hex(6)
+    chat = {
+        "id": cid,
+        "imported_uid": uid,
+        "source_path": item.get("source_path"),
+        "source_mtime": src_mtime,
+        "title": item["title"],
+        "cwd": item["cwd"],
+        "provider": item["provider"],
+        "model": "",
+        "effort": "medium",
+        "created_at": item["updated_at"],
+        "updated_at": item["updated_at"],
+        "last_provider": item["provider"],
+        "provider_sessions": {item["provider"]: item["external_id"]},
+        "messages": messages,
+    }
+    _save_chat(chat)
+    return chat
+
+
+def import_recent_bulk(source: str = "all", limit: int = 15) -> dict[str, Any]:
+    data = query_history(source=source, q="", limit=limit, refresh=False)
+    imported = 0
+    skipped = 0
+    for it in data["items"]:
+        if _find_existing_imported_chat(it["uid"]):
+            skipped += 1
+            continue
+        try:
+            import_history_item(it["uid"])
+            imported += 1
+        except Exception:
+            continue
+    return {"imported": imported, "skipped": skipped}
