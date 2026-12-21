@@ -224,6 +224,17 @@ code {
   align-items: center;
   justify-content: space-between;
   padding: 2px 6px;
+  -webkit-app-region: drag;
+  user-select: none;
+}
+.sidebar-top button,
+.sidebar-top a,
+.sidebar-top input,
+.sidebar-top select {
+  -webkit-app-region: no-drag;
+}
+html.electron-mac .sidebar-top {
+  padding-top: 26px;
 }
 .logo { display: flex; align-items: center; gap: 10px; }
 .logo-dot {
@@ -292,6 +303,15 @@ code {
   display: flex;
   align-items: center;
   gap: 12px;
+  -webkit-app-region: drag;
+  user-select: none;
+}
+.topbar button,
+.topbar a,
+.topbar input,
+.topbar select,
+.topbar .tb-quota-pill {
+  -webkit-app-region: no-drag;
 }
 .topbar-title { font-weight: 700; font-size: 16px; flex: 1; }
 

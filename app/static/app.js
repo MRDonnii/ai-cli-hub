@@ -1,4 +1,7 @@
 (() => {
+  if (/Electron/i.test(navigator.userAgent || '') && /Mac/i.test(navigator.platform || navigator.userAgent || '')) {
+    document.documentElement.classList.add('electron-mac');
+  }
   const state = {
     user: null,
     view: 'dashboard',

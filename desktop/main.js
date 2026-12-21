@@ -285,11 +285,13 @@ async function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1400,
     height: 900,
-    minWidth: 920,
-    minHeight: 620,
+    minWidth: 760,
+    minHeight: 540,
+    resizable: true,
     backgroundColor: '#13151b',
     title: 'AI CLI Hub',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
+    trafficLightPosition: process.platform === 'darwin' ? { x: 14, y: 14 } : undefined,
     icon: path.join(__dirname, 'assets', 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
