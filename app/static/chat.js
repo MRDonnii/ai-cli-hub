@@ -3,12 +3,15 @@
 
   const chatState = {
     catalog: { providers: [] },
+    chatProjects: [],
+    collapsedProjects: new Set(),
     chats: [],
     activeChatId: null,
     activeChat: null,
     skills: [],
     selectedSkillIds: new Set(),
     attachments: [],
+    queue: [],
     streaming: false,
     abortController: null,
     recognition: null,
@@ -132,26 +135,107 @@
     renderChatThreads();
   }
 
+  async function loadChatProjects() {
+    const data = await api('/api/chat-projects');
+    chatState.chatProjects = data.projects || [];
+    const sel = $('chat-project-sel');
+    if (sel) {
+      sel.innerHTML = '<option value="">📁 Uden projekt</option>' + chatState.chatProjects.map((p) =>
+        `<option value="${esc(p.id)}">${esc(p.icon)} ${esc(p.name)}</option>`
+      ).join('');
+      if (chatState.activeChat) sel.value = chatState.activeChat.project_id || '';
+    }
+    renderChatThreads();
+  }
+
+  function renderThreadItem(c) {
+    const p = providerInfo(c.provider);
+    return `
+      <div class="chat-thread-item ${c.id === chatState.activeChatId ? 'active' : ''}"
+           draggable="true"
+           ondragstart="window.__dragChat(event, '${esc(c.id)}')"
+           onclick="window.__openChat('${esc(c.id)}')">
+        <div style="min-width:0;">
+          <div class="chat-thread-title"><span style="color:${esc(p?.color || '#60a5fa')}">●</span> ${esc(c.title)}</div>
+          <div class="chat-thread-meta">${esc(c.model || c.provider)} · ${c.message_count} besk.</div>
+        </div>
+        <button class="chat-thread-del" onclick="event.stopPropagation(); window.__deleteChat('${esc(c.id)}')" title="Slet">✕</button>
+      </div>
+    `;
+  }
+
   function renderChatThreads() {
     const el = $('chat-thread-list');
     if (!el) return;
-    if (!chatState.chats.length) {
-      el.innerHTML = '<div class="muted" style="padding:10px;">Ingen opgaver endnu. Klik "+ Ny opgave".</div>';
-      return;
-    }
-    el.innerHTML = chatState.chats.map((c) => {
-      const p = providerInfo(c.provider);
+    const groups = [
+      ...chatState.chatProjects.map((p) => ({
+        id: p.id, name: p.name, icon: p.icon || '📁', color: p.color || '#60a5fa', cwd: p.cwd || '',
+      })),
+      { id: '', name: 'Uden projekt', icon: '💬', color: '#94a3b8', cwd: '' },
+    ];
+
+    el.innerHTML = groups.map((g) => {
+      const items = chatState.chats.filter((c) => (c.project_id || '') === g.id);
+      const isCol = chatState.collapsedProjects.has(g.id);
       return `
-        <div class="chat-thread-item ${c.id === chatState.activeChatId ? 'active' : ''}" onclick="window.__openChat('${esc(c.id)}')">
-          <div style="min-width:0;">
-            <div class="chat-thread-title"><span style="color:${esc(p?.color || '#60a5fa')}">●</span> ${esc(c.title)}</div>
-            <div class="chat-thread-meta">${esc(c.model || c.provider)} · ${c.message_count} besk.</div>
+        <div class="proj-group ${isCol ? 'collapsed' : ''}" data-proj="${esc(g.id)}">
+          <div class="proj-group-head"
+               onclick="window.__toggleProjGroup('${esc(g.id)}')"
+               ondragover="event.preventDefault(); this.classList.add('drag-over')"
+               ondragleave="this.classList.remove('drag-over')"
+               ondrop="window.__dropChatOnProj(event, '${esc(g.id)}', this)">
+            <span>${isCol ? '▸' : '▾'}</span>
+            <span>${esc(g.icon)}</span>
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(g.name)}</span>
+            <span class="proj-group-count">${items.length}</span>
+            ${g.id ? `<button class="proj-group-add" onclick="event.stopPropagation(); window.__newChatInProj('${esc(g.id)}')" title="Ny opgave i ${esc(g.name)}">+</button>` : ''}
           </div>
-          <button class="chat-thread-del" onclick="event.stopPropagation(); window.__deleteChat('${esc(c.id)}')" title="Slet">✕</button>
+          <div class="proj-group-items">
+            ${items.map(renderThreadItem).join('') || '<div class="muted" style="font-size:11px;padding:4px 8px;opacity:0.6;">Træk samtaler herind</div>'}
+          </div>
         </div>
       `;
     }).join('');
   }
+
+  window.__toggleProjGroup = (pid) => {
+    if (chatState.collapsedProjects.has(pid)) chatState.collapsedProjects.delete(pid);
+    else chatState.collapsedProjects.add(pid);
+    renderChatThreads();
+  };
+
+  window.__dragChat = (ev, cid) => {
+    ev.dataTransfer.setData('text/plain', cid);
+  };
+
+  window.__dropChatOnProj = async (ev, projId, headEl) => {
+    ev.preventDefault();
+    headEl?.classList.remove('drag-over');
+    const cid = ev.dataTransfer.getData('text/plain');
+    if (!cid) return;
+    await api(`/api/chats/${cid}`, { method: 'PATCH', body: JSON.stringify({ project_id: projId }) });
+    if (chatState.activeChatId === cid && chatState.activeChat) {
+      chatState.activeChat.project_id = projId;
+      if ($('chat-project-sel')) $('chat-project-sel').value = projId;
+    }
+    await loadChats();
+  };
+
+  window.__newChatInProj = async (projId) => {
+    const p = chatState.chatProjects.find((x) => x.id === projId);
+    const provider = $('chat-provider')?.value || 'claude-primary';
+    const model = $('chat-model')?.value || '';
+    const effort = $('chat-effort')?.value || 'medium';
+    const mode = $('chat-mode')?.value || 'auto';
+    const cwd = p?.cwd || $('chat-cwd')?.value || '/home/aihub/projects';
+    const data = await api('/api/chats', {
+      method: 'POST',
+      body: JSON.stringify({ provider, model, effort, mode, cwd, project_id: projId }),
+    });
+    await loadChats();
+    await window.__openChat(data.chat.id);
+    $('chat-input')?.focus();
+  };
 
   window.__openChat = async (cid) => {
     const data = await api(`/api/chats/${cid}`);
@@ -159,6 +243,8 @@
     chatState.activeChat = data.chat;
     populateModelSelectors(data.chat.provider, data.chat.model, data.chat.effort);
     populateChatProjects(data.chat.cwd);
+    if ($('chat-mode')) $('chat-mode').value = data.chat.mode || 'auto';
+    if ($('chat-project-sel')) $('chat-project-sel').value = data.chat.project_id || '';
     renderChatThreads();
     renderMessages();
     $('chat-sidebar')?.classList.remove('open');
@@ -178,10 +264,12 @@
     const provider = $('chat-provider')?.value || 'claude-primary';
     const model = $('chat-model')?.value || '';
     const effort = $('chat-effort')?.value || 'medium';
+    const mode = $('chat-mode')?.value || 'auto';
+    const project_id = $('chat-project-sel')?.value || '';
     const cwd = $('chat-cwd')?.value || '/home/aihub/projects';
     const data = await api('/api/chats', {
       method: 'POST',
-      body: JSON.stringify({ provider, model, effort, cwd }),
+      body: JSON.stringify({ provider, model, effort, mode, project_id, cwd }),
     });
     await loadChats();
     await window.__openChat(data.chat.id);
@@ -272,48 +360,101 @@
     box.scrollTop = box.scrollHeight;
   }
 
-  async function sendMessage() {
-    if (chatState.streaming) return;
+  function renderQueue() {
+    const bar = $('chat-queue-bar');
+    if (!bar) return;
+    bar.classList.toggle('hidden', !chatState.queue.length);
+    if (!chatState.queue.length) return;
+    bar.innerHTML = `
+      <div class="queue-head">
+        <span>📥 Beskeder i kø (${chatState.queue.length}) — sendes automatisk når nuværende svar er færdigt</span>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="window.__clearQueue()">Tøm kø</button>
+      </div>
+      ${chatState.queue.map((q, i) => `
+        <div class="queue-item">
+          <span class="queue-item-txt">${i + 1}. ${esc(q.prompt)}</span>
+          <button type="button" class="btn btn-primary btn-sm" onclick="window.__sendQueuedNow(${i})">⚡ Send nu</button>
+          <button type="button" class="chat-thread-del" onclick="window.__rmQueue(${i})">✕</button>
+        </div>
+      `).join('')}
+    `;
+  }
+
+  window.__rmQueue = (i) => { chatState.queue.splice(i, 1); renderQueue(); };
+  window.__clearQueue = () => { chatState.queue = []; renderQueue(); };
+  window.__sendQueuedNow = async (i) => {
+    const item = chatState.queue.splice(i, 1)[0];
+    renderQueue();
+    if (!item) return;
+    if (chatState.streaming) {
+      await stopMessage();
+      await new Promise((r) => setTimeout(r, 350));
+    }
+    await sendMessagePayload(item);
+  };
+
+  async function sendMessage(forceNow = false) {
     const input = $('chat-input');
     const prompt = (input.value || '').trim();
     if (!prompt) return;
 
-    if (!chatState.activeChatId) {
-      await createNewChat();
-    }
-
-    const provider = $('chat-provider').value;
-    const model = $('chat-model').value;
-    const effort = $('chat-effort').value;
-    const cwd = $('chat-cwd').value;
-    const skill_ids = [...chatState.selectedSkillIds];
-    const attachments = [...chatState.attachments];
+    const payload = {
+      prompt,
+      provider: $('chat-provider').value,
+      model: $('chat-model').value,
+      effort: $('chat-effort').value,
+      mode: $('chat-mode')?.value || 'auto',
+      cwd: $('chat-cwd').value,
+      skill_ids: [...chatState.selectedSkillIds],
+      attachments: [...chatState.attachments],
+    };
 
     input.value = '';
     chatState.attachments = [];
     renderAttachments();
     hideSlashMenu();
 
-    // Tilføj brugerbesked visuelt med det samme
+    if (chatState.streaming) {
+      if (forceNow) {
+        await stopMessage();
+        await new Promise((r) => setTimeout(r, 350));
+        await sendMessagePayload(payload);
+      } else {
+        chatState.queue.push(payload);
+        renderQueue();
+      }
+      return;
+    }
+
+    await sendMessagePayload(payload);
+  }
+
+  async function sendMessagePayload(payload) {
+    if (!chatState.activeChatId) {
+      await createNewChat();
+    }
+
+    const { prompt, provider, model, effort, mode, cwd, skill_ids, attachments } = payload;
+
     chatState.activeChat.messages.push({
       role: 'user',
       content: prompt,
       provider,
       model,
       effort,
+      mode,
       skills: chatState.skills.filter((s) => skill_ids.includes(s.id)),
       attachments,
     });
     renderMessages();
 
-    // Opret live streaming-boble
     const box = $('chat-messages');
     const liveRow = document.createElement('div');
     liveRow.className = 'msg-row assistant';
     const p = providerInfo(provider);
     liveRow.innerHTML = `
       <div class="msg-head">
-        <span class="badge badge-muted" style="border-left:3px solid ${esc(p?.color || '#60a5fa')}">${esc(p?.name || provider)} · ${esc(model)}</span>
+        <span class="badge badge-muted" style="border-left:3px solid ${esc(p?.color || '#60a5fa')}">${esc(p?.name || provider)} · ${esc(model)} · ${esc(mode)}</span>
         <span id="live-status" class="muted">Tænker...</span>
       </div>
       <div class="msg-bubble">
@@ -326,8 +467,9 @@
 
     chatState.streaming = true;
     chatState.abortController = new AbortController();
-    $('chat-send-btn').classList.add('hidden');
+    $('chat-send-now-btn')?.classList.remove('hidden');
     $('chat-stop-btn').classList.remove('hidden');
+    $('chat-send-btn').title = 'Læg besked i kø';
 
     let accText = '';
     let toolCount = 0;
@@ -337,7 +479,7 @@
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt, provider, model, effort, cwd, skill_ids, attachments }),
+        body: JSON.stringify({ prompt, provider, model, effort, mode, cwd, skill_ids, attachments }),
         signal: chatState.abortController.signal,
       });
 
@@ -388,8 +530,14 @@
     } finally {
       chatState.streaming = false;
       chatState.abortController = null;
-      $('chat-send-btn').classList.remove('hidden');
+      $('chat-send-now-btn')?.classList.add('hidden');
       $('chat-stop-btn').classList.add('hidden');
+      $('chat-send-btn').title = 'Send';
+      if (chatState.queue.length > 0) {
+        const nextItem = chatState.queue.shift();
+        renderQueue();
+        setTimeout(() => sendMessagePayload(nextItem), 150);
+      }
     }
   }
 
@@ -552,7 +700,7 @@
   // --- Init & Wiring ---
   async function bootChatModule() {
     if (!$('view-chat')) return;
-    await Promise.allSettled([loadCatalog(false), loadChats(), loadSkills()]);
+    await Promise.allSettled([loadCatalog(false), loadChatProjects(), loadChats(), loadSkills()]);
     populateChatProjects();
     if (chatState.chats.length && !chatState.activeChatId) {
       await window.__openChat(chatState.chats[0].id);
@@ -577,8 +725,48 @@
       $('chat-sidebar')?.classList.add('collapsed');
     }
   } catch {}
-  $('chat-send-btn')?.addEventListener('click', sendMessage);
+  $('chat-send-btn')?.addEventListener('click', () => sendMessage(false));
+  $('chat-send-now-btn')?.addEventListener('click', () => sendMessage(true));
   $('chat-stop-btn')?.addEventListener('click', stopMessage);
+
+  $('chat-mode')?.addEventListener('change', () => {
+    if (chatState.activeChatId) {
+      api(`/api/chats/${chatState.activeChatId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ mode: $('chat-mode').value }),
+      }).catch(() => {});
+    }
+  });
+
+  $('chat-project-sel')?.addEventListener('change', async () => {
+    if (!chatState.activeChatId) return;
+    const pid = $('chat-project-sel').value;
+    await api(`/api/chats/${chatState.activeChatId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ project_id: pid }),
+    }).catch(() => {});
+    if (chatState.activeChat) chatState.activeChat.project_id = pid;
+    await loadChats();
+  });
+
+  $('chat-new-proj-btn')?.addEventListener('click', () => $('proj-modal')?.classList.remove('hidden'));
+  $('proj-modal-close')?.addEventListener('click', () => $('proj-modal')?.classList.add('hidden'));
+  $('proj-modal-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    await api('/api/chat-projects', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: $('pm-name').value.trim(),
+        icon: $('pm-icon').value.trim() || '📁',
+        cwd: $('pm-cwd').value.trim() || '/home/aihub/projects',
+        instructions: $('pm-instr').value.trim(),
+      }),
+    });
+    $('pm-name').value = '';
+    $('pm-instr').value = '';
+    $('proj-modal')?.classList.add('hidden');
+    await loadChatProjects();
+  });
 
   $('chat-provider')?.addEventListener('change', () => {
     populateModelSelectors($('chat-provider').value, null, $('chat-effort').value);

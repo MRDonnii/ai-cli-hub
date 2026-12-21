@@ -13,6 +13,7 @@
   <link rel="stylesheet" href="/static/app.css" />
   <link rel="stylesheet" href="/static/chat.css" />
   <link rel="stylesheet" href="/static/usage.css" />
+  <link rel="stylesheet" href="/static/v3.css" />
 </head>
 <body>
   <!-- LOGIN OVERLAY -->
@@ -65,6 +66,12 @@
         </button>
         <button class="nav-item" data-view="skills">
           <span class="nav-ic">🧩</span><span>Skills</span>
+        </button>
+        <button class="nav-item" data-view="mcp">
+          <span class="nav-ic">🔌</span><span>MCP</span>
+        </button>
+        <button class="nav-item" data-view="schedules">
+          <span class="nav-ic">🕒</span><span>Planlagt</span>
         </button>
         <button class="nav-item" data-view="terminal">
           <span class="nav-ic">⌘</span><span>Terminal</span>
@@ -171,7 +178,8 @@
         <div class="chat-layout">
           <aside class="chat-sidebar" id="chat-sidebar">
             <div class="chat-sidebar-head">
-              <button class="btn btn-primary btn-sm btn-full" id="chat-new-btn">+ Ny opgave</button>
+              <button class="btn btn-primary btn-sm" style="flex:1;" id="chat-new-btn">+ Ny opgave</button>
+              <button class="btn btn-ghost btn-sm" id="chat-new-proj-btn" title="Opret nyt projekt">📁+</button>
             </div>
             <div class="chat-thread-list" id="chat-thread-list"></div>
           </aside>
@@ -183,17 +191,27 @@
             </div>
             <div class="chat-controls">
               <button class="icon-btn" id="chat-threads-toggle" title="Skjul/vis samtaleliste">◧</button>
+              <select id="chat-project-sel" class="input" title="Flyt samtale til projekt"></select>
               <select id="chat-provider" class="input" title="Udbyder / Konto"></select>
               <select id="chat-model" class="input" title="Model"></select>
               <select id="chat-effort" class="input" title="Reasoning Effort"></select>
+              <select id="chat-mode" class="input" title="Arbejdstilstand (Auto / Accept Edits / Plan / Manuel)">
+                <option value="auto">⚡ Auto</option>
+                <option value="accept-edits">✏️ Accept edits</option>
+                <option value="plan">📋 Plan</option>
+                <option value="manual">🛡️ Manuel</option>
+              </select>
               <select id="chat-cwd" class="input" title="Projektmappe"></select>
-              <button class="btn btn-ghost btn-sm" id="chat-open-term-btn" title="Åbn denne mappe i fuld terminal">⌘ Terminal</button>
+              <button class="btn btn-ghost btn-sm" id="chat-compare-btn" title="Sammenlign 2 AI-modeller side om side">⚔️</button>
+              <button class="btn btn-ghost btn-sm" id="chat-git-toggle" title="Vis Git diff & Commit-panel">◨ Git</button>
+              <button class="btn btn-ghost btn-sm" id="chat-open-term-btn" title="Åbn denne mappe i fuld terminal">⌘</button>
             </div>
 
             <div class="chat-messages" id="chat-messages"></div>
 
             <div class="chat-composer-wrap">
               <div id="slash-menu" class="slash-menu hidden"></div>
+              <div id="chat-queue-bar" class="chat-queue-bar hidden"></div>
               <div class="composer-shell">
                 <div class="chat-skill-bar" id="chat-skill-bar"></div>
                 <div class="chat-att-bar hidden" id="chat-att-bar"></div>
@@ -202,12 +220,40 @@
                   <button type="button" class="icon-btn" id="chat-upload-btn" title="Vedhæft billede eller fil">＋</button>
                   <button type="button" class="icon-btn" id="chat-voice-btn" title="Stemme-diktering (dansk)">🎤</button>
                   <textarea id="chat-input" class="chat-textarea" rows="1" placeholder="Skriv til Claude, GPT eller Antigravity... (/ for skills, Ctrl+V for billeder)"></textarea>
-                  <button type="button" class="btn btn-primary composer-send" id="chat-send-btn" title="Send">↑</button>
-                  <button type="button" class="btn btn-danger composer-send hidden" id="chat-stop-btn" title="Stop">■</button>
+                  <button type="button" class="btn btn-ghost btn-sm hidden" id="chat-send-now-btn" title="Afbryd nuværende svar og send straks">⚡ Nu</button>
+                  <button type="button" class="btn btn-primary composer-send" id="chat-send-btn" title="Send (eller læg i kø hvis optaget)">↑</button>
+                  <button type="button" class="btn btn-danger composer-send hidden" id="chat-stop-btn" title="Stop nuværende svar">■</button>
                 </div>
               </div>
             </div>
           </div>
+
+          <!-- HØJRE GIT & FIL-SKUFFE -->
+          <aside class="git-drawer hidden" id="git-drawer">
+            <div class="git-drawer-head">
+              <div>
+                <div style="font-weight:700;font-size:13.5px;">Git &amp; Ændringer</div>
+                <div class="muted" id="git-drawer-cwd" style="font-size:11px;"></div>
+              </div>
+              <div class="btn-row">
+                <span class="badge badge-muted" id="git-branch-badge">—</span>
+                <button class="icon-btn" id="git-refresh-btn" title="Opdatér">↻</button>
+                <button class="icon-btn" id="git-close-btn" title="Luk">✕</button>
+              </div>
+            </div>
+            <div class="git-drawer-body">
+              <div id="git-drawer-files" class="list-stack"></div>
+              <pre id="git-diff-box" class="git-diff-pre"></pre>
+              <div class="form-stack" style="margin-top:auto;">
+                <input id="git-commit-msg" class="input" type="text" placeholder="Commit-besked..." />
+                <div class="btn-row">
+                  <button class="btn btn-ghost btn-sm" id="git-commit-btn">Commit</button>
+                  <button class="btn btn-primary btn-sm" id="git-push-btn">Commit &amp; Push</button>
+                </div>
+                <div id="git-commit-status" class="muted"></div>
+              </div>
+            </div>
+          </aside>
         </div>
       </section>
 
@@ -302,6 +348,71 @@
         <div class="panel">
           <div class="panel-head"><h2>Dine Skills</h2></div>
           <div id="skills-list" class="card-grid"></div>
+        </div>
+      </section>
+
+      <!-- VIEW: MCP CONTROL PANEL -->
+      <section class="view" id="view-mcp">
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>MCP-kontrolpanel</h2>
+              <p class="muted">Samlet overblik og live forbindelsestest for alle MCP-servere på tværs af Claude, Codex og Antigravity.</p>
+            </div>
+            <button class="btn btn-ghost btn-sm" id="mcp-refresh-btn">Opdatér</button>
+          </div>
+          <div id="mcp-list" class="card-grid"></div>
+        </div>
+      </section>
+
+      <!-- VIEW: SCHEDULED TASKS & AUTO-UPDATE -->
+      <section class="view" id="view-schedules">
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Automatisk natlig CLI-opdatering</h2>
+              <p class="muted">Holder Claude, Codex og Antigravity automatisk opdateret på Server hver nat.</p>
+            </div>
+          </div>
+          <div class="btn-row">
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+              <input type="checkbox" id="sched-au-enabled" checked />
+              <span>Aktivér daglig auto-opdatering</span>
+            </label>
+            <input type="time" id="sched-au-time" class="input" style="width:auto;" value="04:00" />
+            <button class="btn btn-primary btn-sm" id="sched-au-save">Gem</button>
+            <span id="sched-au-status" class="muted"></span>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Planlagte agent-opgaver (Cron)</h2>
+          </div>
+          <form id="sched-form" class="form-stack">
+            <div class="two-col">
+              <label><span>Navn</span><input id="st-name" class="input" placeholder="F.eks. Morgen-tjek af HA &amp; server" required /></label>
+              <label><span>Tidspunkt (dagligt)</span><input id="st-time" type="time" class="input" value="07:30" required /></label>
+            </div>
+            <div class="two-col">
+              <label>
+                <span>Udbyder</span>
+                <select id="st-prov" class="input">
+                  <option value="claude-primary">Claude (Primary)</option>
+                  <option value="codex">Codex / GPT</option>
+                  <option value="agy">Antigravity (agy)</option>
+                </select>
+              </label>
+              <label><span>Projektmappe</span><input id="st-cwd" class="input" value="/home/aihub/projects" /></label>
+            </div>
+            <label><span>Prompt</span><textarea id="st-prompt" class="input" rows="3" placeholder="Hvad skal agenten tjekke/lave automatisk?" required></textarea></label>
+            <button type="submit" class="btn btn-primary" style="align-self:flex-start;">+ Tilføj planlagt opgave</button>
+          </form>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head"><h2>Aktive planlagte opgaver</h2></div>
+          <div id="sched-tasks-list" class="card-grid"></div>
         </div>
       </section>
 
@@ -491,6 +602,47 @@
     </div>
   </div>
 
+  <!-- MODAL: NEW PROJECT -->
+  <div id="proj-modal" class="modal hidden">
+    <div class="modal-card">
+      <div class="panel-head">
+        <h2>Nyt Projekt / Arbejdsområde</h2>
+        <button class="icon-btn" id="proj-modal-close">✕</button>
+      </div>
+      <form id="proj-modal-form" class="form-stack">
+        <div class="two-col">
+          <label><span>Navn</span><input id="pm-name" class="input" placeholder="F.eks. Smart Home" required /></label>
+          <label><span>Ikon (emoji)</span><input id="pm-icon" class="input" value="📁" /></label>
+        </div>
+        <label><span>Standard projektmappe</span><input id="pm-cwd" class="input" value="/home/aihub/projects" /></label>
+        <label><span>Faste projekt-instruktioner (valgfrit)</span><textarea id="pm-instr" class="input" rows="3" placeholder="F.eks. Brug altid dansk og test før commit..."></textarea></label>
+        <button type="submit" class="btn btn-primary">Gem projekt</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: DUAL-AI COMPARE -->
+  <div id="compare-modal" class="modal hidden">
+    <div class="modal-card modal-wide" style="max-width:960px;">
+      <div class="panel-head">
+        <h2>⚔️ Dual-AI Sammenligning</h2>
+        <button class="icon-btn" id="compare-close-btn">✕</button>
+      </div>
+      <div class="two-col" style="margin-bottom:8px;">
+        <select id="cmp-left-prov" class="input"></select>
+        <select id="cmp-right-prov" class="input"></select>
+      </div>
+      <div style="display:flex;gap:8px;">
+        <input id="cmp-prompt" class="input" placeholder="Skriv spørgsmål eller opgave som begge modeller skal besvare..." />
+        <button id="compare-run-btn" class="btn btn-primary">⚔️ Kør sammenligning</button>
+      </div>
+      <div class="compare-grid">
+        <div class="compare-col"><div class="card-title" id="cmp-left-head" style="margin-bottom:8px;">Venstre</div><pre id="cmp-left-out" style="white-space:pre-wrap;font-family:inherit;margin:0;"></pre></div>
+        <div class="compare-col"><div class="card-title" id="cmp-right-head" style="margin-bottom:8px;">Højre</div><pre id="cmp-right-out" style="white-space:pre-wrap;font-family:inherit;margin:0;"></pre></div>
+      </div>
+    </div>
+  </div>
+
   <!-- MODAL: IMAGE LIGHTBOX -->
   <div id="img-lightbox" class="modal hidden" onclick="this.classList.add('hidden')">
     <img id="img-lightbox-el" class="lightbox-img" alt="Forhåndsvisning" />
@@ -514,5 +666,6 @@
   <script src="/static/chat.js"></script>
   <script src="/static/usage.js"></script>
   <script src="/static/history.js"></script>
+  <script src="/static/v3.js"></script>
 </body>
 </html>

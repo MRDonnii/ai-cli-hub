@@ -17,7 +17,90 @@ HOME = Path(os.environ.get("HOME", "/home/aihub"))
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
 CHATS_DIR = DATA_DIR / "chats"
 UPLOADS_DIR = DATA_DIR / "uploads"
+PROJECTS_FILE = DATA_DIR / "chat_projects.json"
 LOCAL_BIN = HOME / ".local" / "bin"
+
+DEFAULT_CHAT_PROJECTS: list[dict[str, Any]] = [
+    {"id": "ha", "name": "Home Assistant", "icon": "🏠", "color": "#38bdf8", "cwd": str(HOME / "projects" / "Home Assistant"), "instructions": ""},
+    {"id": "server", "name": "Server & Docker", "icon": "🖥️", "color": "#a78bfa", "cwd": str(HOME / "projects" / "Server"), "instructions": ""},
+    {"id": "apps", "name": "Apps & Udvikling", "icon": "🚀", "color": "#34d399", "cwd": str(HOME / "work"), "instructions": ""},
+    {"id": "general", "name": "Generelt", "icon": "💬", "color": "#94a3b8", "cwd": str(HOME / "projects"), "instructions": ""},
+]
+
+
+def list_chat_projects() -> list[dict[str, Any]]:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    if PROJECTS_FILE.exists():
+        try:
+            data = json.loads(PROJECTS_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return data
+        except Exception:
+            pass
+    PROJECTS_FILE.write_text(json.dumps(DEFAULT_CHAT_PROJECTS, indent=2, ensure_ascii=False), encoding="utf-8")
+    return list(DEFAULT_CHAT_PROJECTS)
+
+
+def _save_chat_projects(items: list[dict[str, Any]]) -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = PROJECTS_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(items, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(PROJECTS_FILE)
+
+
+def upsert_chat_project(
+    name: str,
+    icon: str = "📁",
+    color: str = "#60a5fa",
+    cwd: str = "",
+    instructions: str = "",
+    project_id: str | None = None,
+) -> dict[str, Any]:
+    items = list_chat_projects()
+    if project_id:
+        for p in items:
+            if p["id"] == project_id:
+                p["name"] = name.strip() or p["name"]
+                p["icon"] = (icon or "📁").strip()[:4]
+                p["color"] = color or "#60a5fa"
+                p["cwd"] = cwd or p.get("cwd", str(HOME / "projects"))
+                p["instructions"] = instructions.strip()
+                _save_chat_projects(items)
+                return p
+    pid = re.sub(r"[^a-z0-9-]+", "-", name.strip().lower()).strip("-")[:24] or secrets.token_hex(3)
+    existing_ids = {p["id"] for p in items}
+    if pid in existing_ids:
+        pid = f"{pid}-{secrets.token_hex(2)}"
+    item = {
+        "id": pid,
+        "name": name.strip() or "Nyt projekt",
+        "icon": (icon or "📁").strip()[:4],
+        "color": color or "#60a5fa",
+        "cwd": cwd or str(HOME / "projects"),
+        "instructions": instructions.strip(),
+    }
+    items.append(item)
+    _save_chat_projects(items)
+    return item
+
+
+def delete_chat_project(project_id: str) -> bool:
+    items = list_chat_projects()
+    new_items = [p for p in items if p["id"] != project_id]
+    if len(new_items) == len(items):
+        return False
+    _save_chat_projects(new_items)
+    # Flyt evt. chats i dette projekt til "uden projekt"
+    if CHATS_DIR.exists():
+        for f in CHATS_DIR.glob("*.json"):
+            try:
+                c = json.loads(f.read_text(encoding="utf-8"))
+                if c.get("project_id") == project_id:
+                    c["project_id"] = ""
+                    _save_chat(c)
+            except Exception:
+                continue
+    return True
 
 _MODELS_CACHE: tuple[float, dict[str, Any]] | None = None
 _MODELS_TTL = 600
@@ -195,6 +278,8 @@ def list_chats() -> list[dict[str, Any]]:
                 "provider": c.get("provider", "claude-primary"),
                 "model": c.get("model", ""),
                 "effort": c.get("effort", "medium"),
+                "mode": c.get("mode", "auto"),
+                "project_id": c.get("project_id", ""),
                 "message_count": len(c.get("messages", [])),
                 "updated_at": c.get("updated_at", c.get("created_at", 0)),
                 "running": c["id"] in _RUNNING_PROCS,
@@ -211,6 +296,8 @@ def create_chat(
     provider: str = "claude-primary",
     model: str | None = None,
     effort: str = "medium",
+    mode: str = "auto",
+    project_id: str = "",
 ) -> dict[str, Any]:
     now = int(time.time())
     cid = secrets.token_hex(6)
@@ -222,6 +309,8 @@ def create_chat(
         "provider": provider,
         "model": model or "",
         "effort": effort or "medium",
+        "mode": mode or "auto",
+        "project_id": project_id or "",
         "created_at": now,
         "updated_at": now,
         "last_provider": None,
@@ -239,6 +328,8 @@ def update_chat_settings(
     provider: str | None = None,
     model: str | None = None,
     effort: str | None = None,
+    mode: str | None = None,
+    project_id: str | None = None,
 ) -> dict[str, Any]:
     chat = load_chat(chat_id)
     if not chat:
@@ -253,6 +344,10 @@ def update_chat_settings(
         chat["model"] = model
     if effort is not None:
         chat["effort"] = effort
+    if mode is not None and mode in ("auto", "accept-edits", "plan", "manual"):
+        chat["mode"] = mode
+    if project_id is not None:
+        chat["project_id"] = project_id
     chat["updated_at"] = int(time.time())
     _save_chat(chat)
     return chat
@@ -361,11 +456,12 @@ async def stream_chat_turn(
     provider: str | None = None,
     model: str | None = None,
     effort: str | None = None,
+    mode: str | None = None,
     cwd: str | None = None,
     skill_ids: list[str] | None = None,
     attachments: list[dict[str, Any]] | None = None,
 ) -> AsyncGenerator[str, None]:
-    """Kører én tur mod valgt CLI+model, streamer SSE-events og gemmer historik + resume-ID."""
+    """Kører én tur mod valgt CLI+model+mode, streamer SSE-events og gemmer historik + resume-ID."""
     chat = load_chat(chat_id)
     if not chat:
         yield f"data: {json.dumps({'type': 'error', 'message': 'Chat findes ikke'})}\n\n"
@@ -378,7 +474,16 @@ async def stream_chat_turn(
     active_provider = provider or chat.get("provider", "claude-primary")
     active_model = model if model is not None else chat.get("model", "")
     active_effort = effort or chat.get("effort", "medium")
+    active_mode = mode or chat.get("mode", "auto")
     active_cwd = cwd if (cwd and Path(cwd).is_dir()) else chat.get("cwd", str(HOME / "projects"))
+
+    # Indsæt evt. projekt-instruktioner hvis chatten hører til et projekt
+    proj_instr = ""
+    if chat.get("project_id"):
+        for p in list_chat_projects():
+            if p["id"] == chat["project_id"] and p.get("instructions"):
+                proj_instr = f"[PROJEKT-INSTRUKS ({p['name']})]\n{p['instructions']}"
+                break
 
     cleaned_text, applied_skills = resolve_skills_for_prompt(raw_prompt, skill_ids)
     atts = attachments or []
@@ -394,6 +499,8 @@ async def stream_chat_turn(
     switched_provider = bool(chat["messages"]) and (prev_provider != active_provider or not existing_session_id)
 
     final_prompt = _compose_final_prompt(chat, cleaned_text, applied_skills, atts, switched_provider)
+    if proj_instr:
+        final_prompt = proj_instr + "\n\n" + final_prompt
 
     # Gem brugerbesked straks
     now = int(time.time())
@@ -406,19 +513,21 @@ async def stream_chat_turn(
         "provider": active_provider,
         "model": active_model,
         "effort": active_effort,
+        "mode": active_mode,
         "created_at": now,
     }
     chat["messages"].append(user_msg)
     chat["provider"] = active_provider
     chat["model"] = active_model
     chat["effort"] = active_effort
+    chat["mode"] = active_mode
     chat["cwd"] = active_cwd
     chat["updated_at"] = now
     _save_chat(chat)
 
-    yield f"data: {json.dumps({'type': 'start', 'provider': active_provider, 'model': active_model, 'effort': active_effort, 'switched_provider': switched_provider, 'skills': user_msg['skills']})}\n\n"
+    yield f"data: {json.dumps({'type': 'start', 'provider': active_provider, 'model': active_model, 'effort': active_effort, 'mode': active_mode, 'switched_provider': switched_provider, 'skills': user_msg['skills']})}\n\n"
 
-    # Byg kommando + miljø for den valgte CLI
+    # Byg kommando + miljø for den valgte CLI og arbejdstilstand (auto / accept-edits / plan / manual)
     env = os.environ.copy()
     env["TERM"] = "xterm-256color"
     cmd: list[str] = []
@@ -438,8 +547,15 @@ async def stream_chat_turn(
             "stream-json",
             "--verbose",
             "--include-partial-messages",
-            "--dangerously-skip-permissions",
         ]
+        if active_mode == "auto":
+            cmd.append("--dangerously-skip-permissions")
+        elif active_mode == "accept-edits":
+            cmd.extend(["--permission-mode", "acceptEdits"])
+        elif active_mode == "plan":
+            cmd.extend(["--permission-mode", "plan"])
+        else:
+            cmd.extend(["--permission-mode", "default"])
         if existing_session_id and not switched_provider:
             cmd.extend(["--resume", existing_session_id])
         if active_model:
@@ -453,6 +569,11 @@ async def stream_chat_turn(
         else:
             env.pop("CODEX_HOME", None)
         codex_bin = _find_bin("codex")
+        mode_flags = (
+            ["--dangerously-bypass-approvals-and-sandbox"]
+            if active_mode == "auto"
+            else (["-s", "read-only"] if active_mode == "plan" else ["-s", "workspace-write"])
+        )
         if existing_session_id and not switched_provider:
             cmd = [
                 codex_bin,
@@ -461,7 +582,7 @@ async def stream_chat_turn(
                 existing_session_id,
                 "--json",
                 "--skip-git-repo-check",
-                "--dangerously-bypass-approvals-and-sandbox",
+                *mode_flags,
             ]
         else:
             cmd = [
@@ -469,7 +590,7 @@ async def stream_chat_turn(
                 "exec",
                 "--json",
                 "--skip-git-repo-check",
-                "--dangerously-bypass-approvals-and-sandbox",
+                *mode_flags,
                 "-C",
                 active_cwd,
             ]
@@ -483,6 +604,7 @@ async def stream_chat_turn(
         cmd.append(final_prompt)
 
     elif active_provider == "agy":
+        agy_mode = "plan" if active_mode == "plan" else ("accept-edits" if active_mode in ("accept-edits", "manual") else "auto")
         cmd = [
             _find_bin("agy"),
             "-p",
@@ -491,9 +613,10 @@ async def stream_chat_turn(
             "stream-json",
             "--no-server",
             "--mode",
-            "auto",
-            "--dangerously-skip-permissions",
+            agy_mode,
         ]
+        if active_mode == "auto":
+            cmd.append("--dangerously-skip-permissions")
         if existing_session_id and not switched_provider:
             cmd.extend(["--conversation", existing_session_id])
         if active_model:

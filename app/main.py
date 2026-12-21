@@ -37,13 +37,16 @@ from app.chat_manager import (
     cancel_chat,
     create_chat,
     delete_chat,
+    delete_chat_project,
     get_model_catalog,
     get_upload_path,
+    list_chat_projects,
     list_chats,
     load_chat,
     save_upload,
     stream_chat_turn,
     update_chat_settings,
+    upsert_chat_project,
 )
 from app.cli_manager import get_accounts_status, get_cli_status, start_cli_update
 from app.history_manager import (
@@ -55,6 +58,21 @@ from app.history_manager import (
 )
 from app.skills_manager import delete_skill, list_skills, sync_skills_to_clis, upsert_skill
 from app.usage_manager import get_usage_overview
+from app.scheduler_manager import (
+    delete_task as delete_scheduled_task,
+    get_schedules,
+    run_task_now,
+    set_auto_update,
+    start_scheduler,
+    upsert_task as upsert_scheduled_task,
+)
+from app.workspace_tools import (
+    get_git_diff,
+    get_git_status,
+    git_commit_and_push,
+    list_mcp_servers,
+    test_mcp_server,
+)
 from app.rc_manager import (
     boot_autostart_services,
     get_rc_logs,
@@ -81,10 +99,11 @@ BOOT_TIME = time.time()
 async def lifespan(_app: FastAPI):
     ensure_auth_initialized()
     boot_autostart_services()
+    start_scheduler()
     yield
 
 
-app = FastAPI(title="AI CLI Hub", version="2.5.0", lifespan=lifespan)
+app = FastAPI(title="AI CLI Hub", version="3.0.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
@@ -121,6 +140,8 @@ class CreateChatBody(BaseModel):
     provider: str = "claude-primary"
     model: str | None = None
     effort: str = "medium"
+    mode: str = "auto"
+    project_id: str = ""
 
 
 class UpdateChatBody(BaseModel):
@@ -129,6 +150,8 @@ class UpdateChatBody(BaseModel):
     provider: str | None = None
     model: str | None = None
     effort: str | None = None
+    mode: str | None = None
+    project_id: str | None = None
 
 
 class ChatMessageBody(BaseModel):
@@ -136,9 +159,52 @@ class ChatMessageBody(BaseModel):
     provider: str | None = None
     model: str | None = None
     effort: str | None = None
+    mode: str | None = None
     cwd: str | None = None
     skill_ids: list[str] = []
     attachments: list[dict[str, Any]] = []
+
+
+class ChatProjectBody(BaseModel):
+    id: str | None = None
+    name: str
+    icon: str = "📁"
+    color: str = "#60a5fa"
+    cwd: str = ""
+    instructions: str = ""
+
+
+class DualCompareBody(BaseModel):
+    prompt: str
+    cwd: str | None = None
+    left_provider: str
+    left_model: str = ""
+    right_provider: str
+    right_model: str = ""
+
+
+class GitCommitBody(BaseModel):
+    cwd: str
+    message: str
+    push: bool = False
+
+
+class AutoUpdateBody(BaseModel):
+    enabled: bool
+    hour: int = 4
+    minute: int = 0
+
+
+class ScheduledTaskBody(BaseModel):
+    id: str | None = None
+    name: str
+    prompt: str
+    provider: str = "claude-primary"
+    model: str = ""
+    cwd: str = "/home/aihub/projects"
+    hour: int = 7
+    minute: int = 30
+    enabled: bool = True
 
 
 class SkillBody(BaseModel):
@@ -386,6 +452,8 @@ async def api_chats_create(body: CreateChatBody, _user: str = Depends(get_curren
         provider=body.provider,
         model=body.model,
         effort=body.effort,
+        mode=body.mode,
+        project_id=body.project_id,
     )
     return {"chat": chat}
 
@@ -412,6 +480,8 @@ async def api_chats_patch(chat_id: str, body: UpdateChatBody, _user: str = Depen
             provider=body.provider,
             model=body.model,
             effort=body.effort,
+            mode=body.mode,
+            project_id=body.project_id,
         )
         return {"chat": chat}
     except ValueError as exc:
@@ -470,6 +540,7 @@ async def api_chats_message(chat_id: str, body: ChatMessageBody, _user: str = De
         provider=body.provider,
         model=body.model,
         effort=body.effort,
+        mode=body.mode,
         cwd=body.cwd,
         skill_ids=body.skill_ids,
         attachments=body.attachments,
@@ -559,6 +630,130 @@ async def api_download_desktop(platform_name: str, _user: str = Depends(get_curr
     if not matches:
         raise HTTPException(status_code=404, detail="Installationspakke er ikke bygget endnu")
     return FileResponse(matches[0], filename=matches[0].name, media_type="application/zip")
+
+
+# --- Chat Projects (Workspaces / Folders) ---
+
+@app.get("/api/chat-projects")
+async def api_chat_projects_list(_user: str = Depends(get_current_user)):
+    return {"projects": list_chat_projects()}
+
+
+@app.post("/api/chat-projects")
+async def api_chat_projects_upsert(body: ChatProjectBody, _user: str = Depends(get_current_user)):
+    proj = upsert_chat_project(
+        name=body.name,
+        icon=body.icon,
+        color=body.color,
+        cwd=body.cwd,
+        instructions=body.instructions,
+        project_id=body.id,
+    )
+    return {"project": proj}
+
+
+@app.delete("/api/chat-projects/{project_id}")
+async def api_chat_projects_delete(project_id: str, _user: str = Depends(get_current_user)):
+    return {"ok": delete_chat_project(project_id)}
+
+
+# --- Dual-AI Compare ---
+
+@app.post("/api/chat/compare")
+async def api_chat_compare(body: DualCompareBody, _user: str = Depends(get_current_user)):
+    async def _run_one(prov: str, mdl: str) -> dict[str, Any]:
+        c = create_chat(title="Dual Compare", cwd=body.cwd, provider=prov, model=mdl, mode="plan")
+        final_msg = None
+        try:
+            async for chunk in stream_chat_turn(c["id"], body.prompt, provider=prov, model=mdl, mode="plan", cwd=body.cwd):
+                if '"type": "done"' in chunk:
+                    ev = json.loads(chunk.strip()[5:].strip())
+                    final_msg = ev.get("message")
+        finally:
+            delete_chat(c["id"])
+        return final_msg or {"provider": prov, "model": mdl, "content": "(Intet svar)"}
+
+    left, right = await asyncio.gather(
+        _run_one(body.left_provider, body.left_model),
+        _run_one(body.right_provider, body.right_model),
+    )
+    return {"left": left, "right": right}
+
+
+# --- Git & Workspace Panel ---
+
+@app.get("/api/git/status")
+async def api_git_status(cwd: str, _user: str = Depends(get_current_user)):
+    return get_git_status(cwd)
+
+
+@app.get("/api/git/diff")
+async def api_git_diff(cwd: str, file: str | None = None, _user: str = Depends(get_current_user)):
+    return {"diff": get_git_diff(cwd, file)}
+
+
+@app.post("/api/git/commit")
+async def api_git_commit(body: GitCommitBody, _user: str = Depends(get_current_user)):
+    try:
+        return git_commit_and_push(body.cwd, body.message, push=body.push)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+# --- MCP Control Panel ---
+
+@app.get("/api/mcp")
+async def api_mcp_list(_user: str = Depends(get_current_user)):
+    return {"servers": list_mcp_servers()}
+
+
+@app.post("/api/mcp/{server_id:path}/test")
+async def api_mcp_test(server_id: str, _user: str = Depends(get_current_user)):
+    try:
+        return await test_mcp_server(server_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+# --- Scheduled Tasks & Auto-Update ---
+
+@app.get("/api/schedules")
+async def api_schedules_get(_user: str = Depends(get_current_user)):
+    return get_schedules()
+
+
+@app.post("/api/schedules/auto-update")
+async def api_schedules_auto_update(body: AutoUpdateBody, _user: str = Depends(get_current_user)):
+    return {"auto_update_clis": set_auto_update(body.enabled, body.hour, body.minute)}
+
+
+@app.post("/api/schedules/tasks")
+async def api_schedules_upsert(body: ScheduledTaskBody, _user: str = Depends(get_current_user)):
+    task = upsert_scheduled_task(
+        name=body.name,
+        prompt=body.prompt,
+        provider=body.provider,
+        model=body.model,
+        cwd=body.cwd,
+        hour=body.hour,
+        minute=body.minute,
+        enabled=body.enabled,
+        task_id=body.id,
+    )
+    return {"task": task}
+
+
+@app.delete("/api/schedules/tasks/{task_id}")
+async def api_schedules_delete(task_id: str, _user: str = Depends(get_current_user)):
+    return {"ok": delete_scheduled_task(task_id)}
+
+
+@app.post("/api/schedules/tasks/{task_id}/run")
+async def api_schedules_run(task_id: str, _user: str = Depends(get_current_user)):
+    try:
+        return await run_task_now(task_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
 
 
 # --- WebSocket PTY Terminal ---

@@ -60,6 +60,8 @@
     history: 'Alle Samtaler',
     usage: 'Forbrug & Abonnementer',
     skills: 'Skills',
+    mcp: 'MCP-kontrolpanel',
+    schedules: 'Planlagte opgaver',
     terminal: 'Terminal',
     remote: 'Remote Control',
     accounts: 'Konti & Login',
