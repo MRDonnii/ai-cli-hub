@@ -14,6 +14,8 @@
     queue: [],
     unreadChatIds: new Set(),
     lastMsgCountByChat: {},
+    activeRuns: {},
+    streamingChatId: null,
     streaming: false,
     abortController: null,
     recognition: null,
@@ -263,6 +265,21 @@
     chatState.activeChatId = cid;
     chatState.activeChat = data.chat;
     chatState.lastMsgCountByChat[cid] = (data.chat.messages || []).length;
+    if (data.active_run) {
+      if (!chatState.activeRuns[cid] || chatState.streamingChatId !== cid) {
+        chatState.activeRuns[cid] = {
+          provider: data.active_run.provider,
+          model: data.active_run.model,
+          mode: data.active_run.mode || 'auto',
+          startedAt: (data.active_run.started_at || (Date.now() / 1000)) * 1000,
+          status: data.active_run.status || 'Arbejder...',
+          tasks: data.active_run.tasks || [],
+          text: data.active_run.partial_text || '',
+        };
+      }
+    } else if (chatState.streamingChatId !== cid) {
+      delete chatState.activeRuns[cid];
+    }
     populateModelSelectors(data.chat.provider, data.chat.model, data.chat.effort);
     populateChatProjects(data.chat.cwd);
     if ($('chat-mode')) $('chat-mode').value = data.chat.mode || 'auto';
@@ -347,10 +364,42 @@
     `;
   }
 
+  function renderActiveRunBlock(run) {
+    const p = providerInfo(run.provider);
+    const elapsed = Math.max(0, (Date.now() - (run.startedAt || Date.now())) / 1000).toFixed(1);
+    const tasksHtml = (run.tasks || []).map((s) => `
+      <div class="live-task-item ${s.done ? 'done' : 'active'}">
+        <span>${s.done ? '✅' : '⏳'}</span>
+        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(s.label)}</span>
+      </div>
+    `).join('');
+    return `
+      <div class="msg-row assistant" id="live-run-row">
+        <div class="msg-head">
+          <span class="badge badge-muted" style="border-left:3px solid ${esc(p?.color || '#60a5fa')}">${esc(p?.name || run.provider)} · ${esc(run.model || 'default')} · ${esc(run.mode || 'auto')}</span>
+        </div>
+        <div class="msg-bubble">
+          <div class="live-activity-card" id="live-act-card">
+            <div class="live-act-head">
+              <span class="pulse-dot"></span>
+              <span id="live-status">${esc(run.status || 'Arbejder...')}</span>
+              <span class="live-act-timer" id="live-timer">${elapsed}s</span>
+            </div>
+            <div class="live-task-list" id="live-task-list">
+              ${tasksHtml || '<div class="live-task-item active"><span>⏳</span><span>Analyserer opgave og kontekst...</span></div>'}
+            </div>
+          </div>
+          <div class="md-body" id="live-md">${run.text ? renderMarkdown(run.text) : ''}</div>
+        </div>
+      </div>
+    `;
+  }
+
   function renderMessages() {
     const box = $('chat-messages');
     if (!box) return;
-    if (!chatState.activeChat || !chatState.activeChat.messages.length) {
+    const activeRun = chatState.activeChatId ? chatState.activeRuns[chatState.activeChatId] : null;
+    if ((!chatState.activeChat || !chatState.activeChat.messages.length) && !activeRun) {
       box.innerHTML = `
         <div class="chat-empty">
           <div class="brand-badge">AI CLI HUB · CLAUDE · GPT · ANTIGRAVITY</div>
@@ -378,7 +427,8 @@
       `;
       return;
     }
-    box.innerHTML = chatState.activeChat.messages.map(renderMessageBubble).join('');
+    const msgsHtml = (chatState.activeChat?.messages || []).map(renderMessageBubble).join('');
+    box.innerHTML = msgsHtml + (activeRun ? renderActiveRunBlock(activeRun) : '');
     box.scrollTop = box.scrollHeight;
   }
 
@@ -458,6 +508,19 @@
 
     const { prompt, provider, model, effort, mode, cwd, skill_ids, attachments } = payload;
 
+    const runChatId = chatState.activeChatId;
+    const runObj = {
+      provider,
+      model,
+      mode,
+      startedAt: Date.now(),
+      status: 'Starter agent...',
+      tasks: [{ label: 'Analyserer opgave og kontekst...', done: false }],
+      text: '',
+    };
+    chatState.activeRuns[runChatId] = runObj;
+    chatState.streamingChatId = runChatId;
+
     chatState.activeChat.messages.push({
       role: 'user',
       content: prompt,
@@ -470,50 +533,36 @@
     });
     renderMessages();
 
-    const box = $('chat-messages');
-    const liveRow = document.createElement('div');
-    liveRow.className = 'msg-row assistant';
-    const p = providerInfo(provider);
-    liveRow.innerHTML = `
-      <div class="msg-head">
-        <span class="badge badge-muted" style="border-left:3px solid ${esc(p?.color || '#60a5fa')}">${esc(p?.name || provider)} · ${esc(model)} · ${esc(mode)}</span>
-      </div>
-      <div class="msg-bubble">
-        <div class="live-activity-card" id="live-act-card">
-          <div class="live-act-head">
-            <span class="pulse-dot"></span>
-            <span id="live-status">Starter agent...</span>
-            <span class="live-act-timer" id="live-timer">0.0s</span>
-          </div>
-          <div class="live-task-list" id="live-task-list">
-            <div class="live-task-item active"><span>⏳</span><span>Analyserer opgave og kontekst...</span></div>
-          </div>
-        </div>
-        <div class="md-body" id="live-md"></div>
-      </div>
-    `;
-    box.appendChild(liveRow);
-    box.scrollTop = box.scrollHeight;
-
-    const tStart = Date.now();
     const timerHandle = setInterval(() => {
+      if (chatState.activeChatId !== runChatId) return;
       const el = $('live-timer');
-      if (el) el.textContent = `${((Date.now() - tStart) / 1000).toFixed(1)}s`;
+      if (el) el.textContent = `${((Date.now() - runObj.startedAt) / 1000).toFixed(1)}s`;
     }, 200);
 
-    const taskSteps = [];
-    function pushLiveTask(label) {
-      taskSteps.forEach((s) => { s.done = true; });
-      taskSteps.push({ label, done: false });
+    function syncLiveDom() {
+      if (chatState.activeChatId !== runChatId) return;
+      const st = $('live-status');
+      if (st) st.textContent = runObj.status;
       const listEl = $('live-task-list');
       if (listEl) {
-        listEl.innerHTML = taskSteps.map((s) => `
+        listEl.innerHTML = runObj.tasks.map((s) => `
           <div class="live-task-item ${s.done ? 'done' : 'active'}">
             <span>${s.done ? '✅' : '⏳'}</span>
             <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(s.label)}</span>
           </div>
         `).join('');
       }
+      const md = $('live-md');
+      if (md && runObj.text) md.innerHTML = renderMarkdown(runObj.text);
+      const box = $('chat-messages');
+      if (box) box.scrollTop = box.scrollHeight;
+    }
+
+    function pushLiveTask(label, statusTxt) {
+      runObj.tasks.forEach((s) => { s.done = true; });
+      runObj.tasks.push({ label, done: false });
+      if (statusTxt) runObj.status = statusTxt;
+      syncLiveDom();
     }
 
     chatState.streaming = true;
@@ -522,10 +571,8 @@
     $('chat-stop-btn').classList.remove('hidden');
     $('chat-send-btn').title = 'Læg besked i kø';
 
-    let accText = '';
-
     try {
-      const res = await fetch(`/api/chats/${chatState.activeChatId}/message`, {
+      const res = await fetch(`/api/chats/${runChatId}/message`, {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
@@ -548,38 +595,41 @@
           if (!line.startsWith('data:')) continue;
           const ev = JSON.parse(line.slice(5).trim());
           if (ev.type === 'start' && ev.switched_provider) {
-            $('live-status').textContent = 'Overtager kontekst fra forrige model...';
-            pushLiveTask('Overtager kontekst fra forrige model');
+            pushLiveTask('Overtager kontekst fra forrige model', 'Overtager kontekst...');
           } else if (ev.type === 'delta') {
-            if (!accText) pushLiveTask('Skriver svar til dig');
-            accText += ev.text;
-            $('live-status').textContent = 'Skriver svar...';
-            $('live-md').innerHTML = renderMarkdown(accText);
-            box.scrollTop = box.scrollHeight;
+            if (!runObj.text) pushLiveTask('Skriver svar til dig', 'Skriver svar...');
+            runObj.text += ev.text;
+            runObj.status = 'Skriver svar...';
+            syncLiveDom();
           } else if (ev.type === 'tool') {
             const tlabel = `${ev.tool.name}${ev.tool.input ? ': ' + ev.tool.input.slice(0, 70) : ''}`;
-            pushLiveTask(tlabel);
-            $('live-status').textContent = `Kører ${ev.tool.name}...`;
-            box.scrollTop = box.scrollHeight;
+            pushLiveTask(tlabel, `Kører ${ev.tool.name}...`);
           } else if (ev.type === 'thinking') {
-            $('live-status').textContent = 'Tænker...';
+            runObj.status = 'Tænker...';
+            syncLiveDom();
           } else if (ev.type === 'error') {
-            accText += `\n\n⚠️ ${ev.message}`;
-            $('live-md').innerHTML = renderMarkdown(accText);
+            runObj.text += `\n\n⚠️ ${ev.message}`;
+            syncLiveDom();
           } else if (ev.type === 'done') {
-            if (window.__notifyTaskDone) window.__notifyTaskDone(ev.title || chatState.activeChat?.title, chatState.activeChatId);
-            await window.__openChat(chatState.activeChatId);
+            delete chatState.activeRuns[runChatId];
+            if (window.__notifyTaskDone) window.__notifyTaskDone(ev.title || chatState.activeChat?.title, runChatId);
+            if (chatState.activeChatId === runChatId) {
+              await window.__openChat(runChatId);
+            }
             await loadChats();
           }
         }
       }
     } catch (err) {
       if (err.name !== 'AbortError') {
-        $('live-md').innerHTML = renderMarkdown(`⚠️ Forbindelsesfejl: ${err.message}`);
+        runObj.text += `\n\n⚠️ Forbindelsesfejl: ${err.message}`;
+        syncLiveDom();
       }
     } finally {
       clearInterval(timerHandle);
+      delete chatState.activeRuns[runChatId];
       chatState.streaming = false;
+      chatState.streamingChatId = null;
       chatState.abortController = null;
       $('chat-send-now-btn')?.classList.add('hidden');
       $('chat-stop-btn').classList.add('hidden');

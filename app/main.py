@@ -39,6 +39,7 @@ from app.chat_manager import (
     delete_chat,
     delete_chat_project,
     export_chat_markdown,
+    get_active_run,
     get_model_catalog,
     get_upload_path,
     list_chat_projects,
@@ -64,6 +65,7 @@ from app.history_manager import (
     import_history_item,
     import_recent_bulk,
     query_history,
+    start_history_sync_loop,
     sync_chat_from_disk,
 )
 from app.skills_manager import delete_skill, list_skills, sync_skills_to_clis, upsert_skill
@@ -112,10 +114,45 @@ async def lifespan(_app: FastAPI):
     ensure_auth_initialized()
     boot_autostart_services()
     start_scheduler()
+    start_history_sync_loop()
+    # Pre-warm tunge caches i baggrundstråd så første sidevisning er lynhurtig (<20ms)
+    asyncio.create_task(asyncio.to_thread(get_model_catalog, False))
+    asyncio.create_task(get_usage_overview(force_refresh=False))
     yield
 
 
-app = FastAPI(title="AI CLI Hub", version="4.0.0", lifespan=lifespan)
+app = FastAPI(title="AI CLI Hub", version="4.1.0", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def _no_stale_static_cache(request: Request, call_next):
+    response = await call_next(request)
+    p = request.url.path
+    if p == "/" or (p.startswith("/static/") and not p.startswith("/static/vendor/")):
+        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+    return response
+
+
+@app.get("/static/bundle.css")
+async def static_bundle_css():
+    parts = []
+    for name in ("vendor/xterm.css", "app.css", "chat.css", "usage.css", "v3.css", "v31.css", "v4.css"):
+        f = STATIC_DIR / name
+        if f.is_file():
+            parts.append(f"/* === {name} === */\n" + f.read_text(encoding="utf-8"))
+    return Response(content="\n".join(parts), media_type="text/css; charset=utf-8")
+
+
+@app.get("/static/bundle.js")
+async def static_bundle_js():
+    parts = []
+    for name in ("app.js", "chat.js", "usage.js", "history.js", "v3.js", "v31.js", "v4.js"):
+        f = STATIC_DIR / name
+        if f.is_file():
+            parts.append(f"\n;/* === {name} === */\n" + f.read_text(encoding="utf-8"))
+    return Response(content="\n".join(parts), media_type="application/javascript; charset=utf-8")
+
+
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
@@ -283,9 +320,36 @@ async def health():
 async def auth_me(request: Request):
     try:
         user = get_current_user(request)
-        return {"authenticated": True, "username": user}
+        ts_login = request.headers.get("Tailscale-User-Login") if (request.client and request.client.host in ("127.0.0.1", "::1", "localhost")) else None
+        return {"authenticated": True, "username": user, "via_tailscale": bool(ts_login), "tailscale_login": ts_login}
     except HTTPException:
-        return {"authenticated": False, "username": None}
+        return {"authenticated": False, "username": None, "via_tailscale": False}
+
+
+@app.get("/api/tailscale/status")
+async def api_tailscale_status(_user: str = Depends(get_current_user)):
+    import shutil, subprocess
+    ts_bin = shutil.which("tailscale") or "/usr/local/bin/tailscale"
+    if not Path(ts_bin).exists():
+        return {"enabled": False, "status": "not_installed"}
+    try:
+        proc = subprocess.run([ts_bin, "status", "--json"], capture_output=True, text=True, timeout=6)
+        if proc.returncode != 0:
+            return {"enabled": True, "status": "starting", "detail": (proc.stderr or proc.stdout).strip()[:200]}
+        st = json.loads(proc.stdout)
+        self_node = st.get("Self") or {}
+        dns_name = (self_node.get("DNSName") or "").rstrip(".")
+        return {
+            "enabled": True,
+            "backend_state": st.get("BackendState"),
+            "auth_url": st.get("AuthURL") or "",
+            "hostname": self_node.get("HostName"),
+            "dns_name": dns_name,
+            "https_url": f"https://{dns_name}" if dns_name else "",
+            "tailscale_ips": self_node.get("TailscaleIPs") or [],
+        }
+    except Exception as exc:
+        return {"enabled": True, "status": "error", "detail": str(exc)}
 
 
 @app.post("/api/auth/login")
@@ -475,13 +539,12 @@ async def api_rc_logs(service_id: str, _user: str = Depends(get_current_user)):
 
 @app.get("/api/chat/models")
 async def api_chat_models(refresh: bool = False, _user: str = Depends(get_current_user)):
-    return get_model_catalog(force_refresh=refresh)
+    return await asyncio.to_thread(get_model_catalog, refresh)
 
 
 @app.get("/api/chats")
 async def api_chats_list(_user: str = Depends(get_current_user)):
-    auto_sync_latest_to_chats(limit=20)
-    return {"chats": list_chats()}
+    return {"chats": await asyncio.to_thread(list_chats)}
 
 
 @app.post("/api/chats")
@@ -501,13 +564,13 @@ async def api_chats_create(body: CreateChatBody, _user: str = Depends(get_curren
 @app.get("/api/chats/{chat_id}")
 async def api_chats_get(chat_id: str, _user: str = Depends(get_current_user)):
     try:
-        chat = load_chat(chat_id)
+        chat = await asyncio.to_thread(load_chat, chat_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     if not chat:
         raise HTTPException(status_code=404, detail="Chat findes ikke")
-    chat = sync_chat_from_disk(chat)
-    return {"chat": chat}
+    chat = await asyncio.to_thread(sync_chat_from_disk, chat)
+    return {"chat": chat, "active_run": get_active_run(chat_id)}
 
 
 @app.patch("/api/chats/{chat_id}")
@@ -639,7 +702,7 @@ async def api_history(
     refresh: bool = False,
     _user: str = Depends(get_current_user),
 ):
-    return query_history(source=source, q=q, limit=limit, refresh=refresh)
+    return await asyncio.to_thread(query_history, source, q, limit, refresh)
 
 
 @app.post("/api/history/import")

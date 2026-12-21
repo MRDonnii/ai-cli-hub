@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -15,9 +16,8 @@ from app.chat_manager import CHATS_DIR, _save_chat, load_chat
 
 HOME = Path(os.environ.get("HOME", "/home/aihub"))
 _INDEX_CACHE: tuple[float, list[dict[str, Any]]] | None = None
-_INDEX_TTL = 15
-_AUTO_SYNC_LAST: float = 0.0
-_AUTO_SYNC_TTL = 12
+_INDEX_TTL = 45
+_SYNC_TASK: asyncio.Task[Any] | None = None
 
 
 def _decode_claude_dir_name(name: str) -> str:
@@ -295,6 +295,17 @@ def query_history(source: str = "all", q: str = "", limit: int = 80, refresh: bo
     return {"counts": counts, "total_filtered": len(filtered), "items": filtered[: max(1, min(300, limit))]}
 
 
+def _read_tail_lines(src: Path, max_bytes: int = 512_000) -> list[str]:
+    """Læser kun halen af store JSONL-filer (maks 512 KB) så 50-100 MB transcripts tager <2 ms."""
+    size = src.stat().st_size
+    with src.open("rb") as fh:
+        if size > max_bytes:
+            fh.seek(size - max_bytes)
+            fh.readline()  # spring evt. afklippet første linje over
+        raw = fh.read()
+    return raw.decode("utf-8", errors="replace").splitlines()
+
+
 def _load_messages_from_source(item: dict[str, Any], max_messages: int = 30) -> list[dict[str, Any]]:
     src = Path(item.get("source_path") or "")
     provider = item["provider"]
@@ -303,8 +314,9 @@ def _load_messages_from_source(item: dict[str, Any], max_messages: int = 30) -> 
         return msgs
 
     try:
+        lines = _read_tail_lines(src)
         if provider in ("claude-primary", "claude-secondary"):
-            for line in src.read_text(encoding="utf-8", errors="replace").splitlines():
+            for line in lines:
                 if not line.strip():
                     continue
                 try:
@@ -326,7 +338,7 @@ def _load_messages_from_source(item: dict[str, Any], max_messages: int = 30) -> 
                         })
 
         elif provider in ("codex", "codex-2"):
-            for line in src.read_text(encoding="utf-8", errors="replace").splitlines():
+            for line in lines:
                 if not line.strip():
                     continue
                 try:
@@ -350,7 +362,7 @@ def _load_messages_from_source(item: dict[str, Any], max_messages: int = 30) -> 
                             })
 
         elif provider == "agy":
-            for line in src.read_text(encoding="utf-8", errors="replace").splitlines():
+            for line in lines:
                 if not line.strip():
                     continue
                 try:
@@ -463,13 +475,7 @@ def sync_chat_from_disk(chat: dict[str, Any]) -> dict[str, Any]:
 
 
 def auto_sync_latest_to_chats(limit: int = 20) -> None:
-    """Holder Chat-Agent automatisk opdateret med de seneste CLI-samtaler (maks hvert 12. sek)."""
-    global _AUTO_SYNC_LAST
-    now = time.time()
-    if now - _AUTO_SYNC_LAST < _AUTO_SYNC_TTL:
-        return
-    _AUTO_SYNC_LAST = now
-
+    """Kører i baggrundstråd: holder Chat-Agent opdateret uden nogensinde at blokere HTTP-requests."""
     try:
         items = get_history_index(force_refresh=True)[:limit]
     except Exception:
@@ -489,7 +495,6 @@ def auto_sync_latest_to_chats(limit: int = 20) -> None:
         uid = it["uid"]
         ex = existing_by_uid.get(uid)
         if ex:
-            # Opdatér hvis kildefilen er nyere
             ex["source_path"] = it.get("source_path") or ex.get("source_path")
             if it["title"] and ex.get("title") != it["title"]:
                 ex["title"] = it["title"]
@@ -499,6 +504,22 @@ def auto_sync_latest_to_chats(limit: int = 20) -> None:
                 import_history_item(uid)
             except Exception:
                 continue
+
+
+async def _history_sync_loop() -> None:
+    await asyncio.sleep(1)
+    while True:
+        try:
+            await asyncio.to_thread(auto_sync_latest_to_chats, 20)
+        except Exception:
+            pass
+        await asyncio.sleep(20)
+
+
+def start_history_sync_loop() -> None:
+    global _SYNC_TASK
+    if _SYNC_TASK is None or _SYNC_TASK.done():
+        _SYNC_TASK = asyncio.create_task(_history_sync_loop())
 
 
 def import_history_item(uid: str) -> dict[str, Any]:

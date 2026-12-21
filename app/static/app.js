@@ -37,13 +37,20 @@
     }[c]));
   }
 
+  function hideSplash() {
+    const sp = $('boot-splash');
+    if (sp) sp.remove();
+  }
+
   function showLogin() {
+    hideSplash();
     $('app-shell').classList.add('hidden');
     $('login-screen').classList.remove('hidden');
     $('login-pass').focus();
   }
 
   function showApp(username) {
+    hideSplash();
     state.user = username;
     $('current-user').textContent = username;
     if ($('pw-user')) $('pw-user').value = username;
@@ -92,8 +99,43 @@
       loadClis(false);
     } else if (name === 'projects') {
       renderProjects();
+    } else if (name === 'settings') {
+      loadTailscaleStatus();
     }
   }
+
+  async function loadTailscaleStatus() {
+    const box = $('ts-status-box');
+    if (!box) return;
+    try {
+      const ts = await api('/api/tailscale/status');
+      if (!ts.enabled) {
+        box.innerHTML = '<span class="badge badge-muted">Ikke aktiveret i containeren</span>';
+        return;
+      }
+      if (ts.auth_url) {
+        box.innerHTML = `
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            <div><span class="badge badge-warn">Afventer godkendelse i Tailscale</span></div>
+            <a class="btn btn-primary btn-sm" style="align-self:flex-start;" href="${esc(ts.auth_url)}" target="_blank" rel="noopener">🔗 Godkend AI CLI Hub i Tailscale</a>
+          </div>
+        `;
+      } else if (ts.backend_state === 'Running') {
+        box.innerHTML = `
+          <div style="display:flex;flex-direction:column;gap:6px;">
+            <div><span class="badge badge-ok">● Forbundet via Tailscale</span> <strong>${esc(ts.hostname || '')}</strong></div>
+            ${ts.https_url ? `<div>HTTPS + SSO: <a href="${esc(ts.https_url)}" target="_blank" rel="noopener" style="color:#60a5fa;">${esc(ts.https_url)}</a></div>` : ''}
+            <div class="muted">IP: ${esc((ts.tailscale_ips || []).join(', '))} · Automatisk Tailscale-SSO aktiv</div>
+          </div>
+        `;
+      } else {
+        box.innerHTML = `<span class="badge badge-muted">${esc(ts.backend_state || ts.status || 'Starter...')}</span> ${esc(ts.detail || '')}`;
+      }
+    } catch (err) {
+      box.textContent = `Fejl: ${err.message}`;
+    }
+  }
+  $('ts-refresh-btn')?.addEventListener('click', loadTailscaleStatus);
 
   // --- Data Loaders ---
   async function refreshAll() {

@@ -105,6 +105,11 @@ def delete_chat_project(project_id: str) -> bool:
 _MODELS_CACHE: tuple[float, dict[str, Any]] | None = None
 _MODELS_TTL = 600
 _RUNNING_PROCS: dict[str, asyncio.subprocess.Process] = {}
+_ACTIVE_RUNS: dict[str, dict[str, Any]] = {}
+
+
+def get_active_run(chat_id: str) -> dict[str, Any] | None:
+    return _ACTIVE_RUNS.get(chat_id)
 
 
 def _find_bin(name: str) -> str:
@@ -671,7 +676,6 @@ async def stream_chat_turn(
             final_prompt,
             "--output-format",
             "stream-json",
-            "--no-server",
             "--mode",
             agy_mode,
         ]
@@ -695,6 +699,24 @@ async def stream_chat_turn(
     used_model = active_model
     usage_info: dict[str, Any] = {}
     stderr_lines: list[str] = []
+
+    run_state: dict[str, Any] = {
+        "provider": active_provider,
+        "model": active_model,
+        "mode": active_mode,
+        "started_at": t0,
+        "status": "Starter agent...",
+        "tasks": [{"label": "Analyserer opgave og kontekst...", "done": False}],
+        "partial_text": "",
+    }
+    _ACTIVE_RUNS[chat_id] = run_state
+
+    def _push_run_task(label: str, status: str) -> None:
+        for s in run_state["tasks"]:
+            s["done"] = True
+        run_state["tasks"].append({"label": label, "done": False})
+        run_state["tasks"] = run_state["tasks"][-20:]
+        run_state["status"] = status
 
     try:
         proc = await asyncio.create_subprocess_exec(
@@ -742,7 +764,10 @@ async def stream_chat_turn(
                     delta = inner.get("delta") or {}
                     if delta.get("type") == "text_delta" and delta.get("text"):
                         chunk = delta["text"]
+                        if not full_text:
+                            _push_run_task("Skriver svar til dig", "Skriver svar...")
                         full_text += chunk
+                        run_state["partial_text"] = full_text[-12000:]
                         yield f"data: {json.dumps({'type': 'delta', 'text': chunk})}\n\n"
                     elif delta.get("type") == "thinking_delta" and delta.get("thinking"):
                         thinking_parts.append(delta["thinking"])
@@ -755,6 +780,7 @@ async def stream_chat_turn(
                         if btype == "tool_use":
                             titem = {"name": blk.get("name", "tool"), "input": str(blk.get("input", ""))[:300]}
                             tools_log.append(titem)
+                            _push_run_task(f"{titem['name']}: {titem['input'][:70]}", f"Kører {titem['name']}...")
                             yield f"data: {json.dumps({'type': 'tool', 'tool': titem})}\n\n"
                         elif btype == "text" and blk.get("text") and not full_text:
                             full_text = blk["text"]
@@ -807,14 +833,19 @@ async def stream_chat_turn(
                     stype = su.get("step_type", "")
                     if stype == "agent_response" and su.get("text_delta"):
                         chunk = su["text_delta"]
+                        if not full_text:
+                            _push_run_task("Skriver svar til dig", "Skriver svar...")
                         full_text += chunk
+                        run_state["partial_text"] = full_text[-12000:]
                         yield f"data: {json.dumps({'type': 'delta', 'text': chunk})}\n\n"
                     elif stype in ("thought", "thinking") and su.get("text_delta"):
                         thinking_parts.append(su["text_delta"])
+                        run_state["status"] = "Tænker..."
                         yield f"data: {json.dumps({'type': 'thinking', 'text': su['text_delta']})}\n\n"
                     elif stype not in ("user_input", "agent_response", "thought", "thinking", "") and su.get("state") == "ACTIVE":
                         titem = {"name": stype, "input": str(su.get("title") or su.get("tool_name") or "")[:300]}
                         tools_log.append(titem)
+                        _push_run_task(f"{titem['name']}: {titem['input'][:70]}", f"Kører {titem['name']}...")
                         yield f"data: {json.dumps({'type': 'tool', 'tool': titem})}\n\n"
                 elif ename == "result":
                     res = ev.get("result") or {}
@@ -862,6 +893,7 @@ async def stream_chat_turn(
         yield f"data: {json.dumps({'type': 'error', 'message': str(exc)})}\n\n"
     finally:
         _RUNNING_PROCS.pop(chat_id, None)
+        _ACTIVE_RUNS.pop(chat_id, None)
 
 
 async def stream_team_turn(

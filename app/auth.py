@@ -20,6 +20,10 @@ SESSION_TTL = 60 * 60 * 24 * 30  # 30 dage
 TRUSTED_PROXY_HEADER = os.environ.get("AI_HUB_TRUSTED_PROXY_HEADER", "").strip()
 TRUSTED_PROXY_SECRET = os.environ.get("AI_HUB_TRUSTED_PROXY_SECRET", "").strip()
 TRUSTED_PROXY_SECRET_HEADER = os.environ.get("AI_HUB_TRUSTED_PROXY_SECRET_HEADER", "X-AI-Hub-Proxy-Secret").strip()
+TAILSCALE_SSO_ENABLED = os.environ.get("AI_HUB_TAILSCALE_SSO", "true").strip().lower() in ("1", "true", "yes")
+TAILSCALE_ALLOW_USERS = {
+    u.strip().lower() for u in os.environ.get("AI_HUB_TAILSCALE_ALLOW", "").split(",") if u.strip()
+}
 
 
 def _pbkdf2_hash(password: str, salt_hex: str) -> str:
@@ -144,7 +148,25 @@ def validate_token(token: str | None) -> str | None:
     return sess.get("user")
 
 
+def _check_tailscale_sso(headers: Any, client_host: str | None) -> str | None:
+    if not TAILSCALE_SSO_ENABLED:
+        return None
+    # Tailscale Serve proxy'er lokalt fra 127.0.0.1 / ::1 — afvis altid spoofede headers udefra
+    if client_host not in ("127.0.0.1", "::1", "localhost"):
+        return None
+    ts_login = (headers.get("Tailscale-User-Login") or headers.get("tailscale-user-login") or "").strip()
+    if not ts_login:
+        return None
+    if TAILSCALE_ALLOW_USERS and ts_login.lower() not in TAILSCALE_ALLOW_USERS:
+        return None
+    ts_name = (headers.get("Tailscale-User-Name") or "").strip()
+    return ts_name or ts_login.split("@")[0]
+
+
 def get_current_user(request: Request) -> str:
+    ts_user = _check_tailscale_sso(request.headers, request.client.host if request.client else None)
+    if ts_user:
+        return ts_user
     proxy_user = _check_trusted_proxy(request.headers)
     if proxy_user:
         return proxy_user
@@ -156,6 +178,9 @@ def get_current_user(request: Request) -> str:
 
 
 def get_ws_user(websocket: WebSocket) -> str | None:
+    ts_user = _check_tailscale_sso(websocket.headers, websocket.client.host if websocket.client else None)
+    if ts_user:
+        return ts_user
     proxy_user = _check_trusted_proxy(websocket.headers)
     if proxy_user:
         return proxy_user
