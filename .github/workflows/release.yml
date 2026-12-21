@@ -30,22 +30,44 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
 
-  desktop:
+  desktop-mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build & Ad-Hoc Sign macOS Desktop Packages
+        working-directory: desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          npm version "$VER" --no-git-tag-version --allow-same-version
+          npm install --no-audit --no-fund
+          npx electron-builder --mac zip --arm64 --x64 --config.mac.identity="-"
+      - name: Upload macOS Builds to Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            desktop/dist/*mac*.zip
+
+  desktop-win:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Build macOS & Windows Desktop Packages
+      - name: Build Windows Desktop Package
         working-directory: desktop
         run: |
           VER="${GITHUB_REF_NAME#v}"
           npm version "$VER" --no-git-tag-version --allow-same-version
           npm install --no-audit --no-fund
-          npm run build:all
-      - name: Upload Desktop Builds to Release
+          npx electron-builder --win zip --x64
+      - name: Upload Windows Builds to Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            desktop/dist/*.zip
+            desktop/dist/*win*.zip
