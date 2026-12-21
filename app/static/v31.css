@@ -300,6 +300,21 @@
   padding-left: 4px;
   margin-bottom: 4px;
 }
+.proj-more-btn {
+  width: 100%;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px dashed rgba(148, 163, 184, 0.22);
+  color: #94a3b8;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 5px 8px;
+  border-radius: 7px;
+  margin-top: 3px;
+  cursor: pointer;
+  text-align: center;
+  transition: background 0.14s, color 0.14s;
+}
+.proj-more-btn:hover { background: rgba(59, 130, 246, 0.14); color: #93c5fd; }
 
 /* Hurtig Kvote-popover direkte i chatten */
 .quota-popover {

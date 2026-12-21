@@ -5,6 +5,8 @@
     catalog: { providers: [] },
     chatProjects: [],
     collapsedProjects: new Set(),
+    expandedMoreProjects: new Set(),
+    expandTimers: {},
     filterQuery: '',
     filterProvider: 'all',
     chats: [],
@@ -313,6 +315,15 @@
       if (g.id === '' && items.length === 0) return '';
       if ((chatState.filterQuery || chatState.filterProvider !== 'all') && items.length === 0) return '';
       const isCol = chatState.collapsedProjects.has(g.id) && !chatState.filterQuery;
+      const isExpandedMore = chatState.expandedMoreProjects.has(g.id) || Boolean(chatState.filterQuery);
+      const DEFAULT_LIMIT = 5;
+      const visibleItems = isExpandedMore ? items : items.slice(0, DEFAULT_LIMIT);
+      const hiddenCount = Math.max(0, items.length - visibleItems.length);
+      const moreBtn = (!chatState.filterQuery && items.length > DEFAULT_LIMIT)
+        ? (isExpandedMore
+          ? `<button type="button" class="proj-more-btn" onclick="window.__collapseProjMore('${esc(g.id)}')">▴ Vis færre</button>`
+          : `<button type="button" class="proj-more-btn" onclick="window.__expandProjMore('${esc(g.id)}')">▾ Vis flere (${hiddenCount} mere)</button>`)
+        : '';
       return `
         <div class="proj-group ${isCol ? 'collapsed' : ''}" data-proj="${esc(g.id)}" style="--proj-color:${esc(g.color)};">
           <div class="proj-group-head"
@@ -328,7 +339,8 @@
             ${g.id ? `<button class="proj-group-add" onclick="event.stopPropagation(); window.__newChatInProj('${esc(g.id)}')" title="Ny opgave i ${esc(g.name)}">+</button>` : ''}
           </div>
           <div class="proj-group-items">
-            ${items.map(renderThreadItem).join('') || '<div class="muted" style="font-size:11px;padding:4px 8px;opacity:0.6;">Træk samtaler herind</div>'}
+            ${visibleItems.map(renderThreadItem).join('') || '<div class="muted" style="font-size:11px;padding:4px 8px;opacity:0.6;">Træk samtaler herind</div>'}
+            ${moreBtn}
           </div>
         </div>
       `;
@@ -338,6 +350,26 @@
   window.__toggleProjGroup = (pid) => {
     if (chatState.collapsedProjects.has(pid)) chatState.collapsedProjects.delete(pid);
     else chatState.collapsedProjects.add(pid);
+    renderChatThreads();
+  };
+
+  window.__expandProjMore = (pid) => {
+    chatState.expandedMoreProjects.add(pid);
+    if (chatState.expandTimers[pid]) clearTimeout(chatState.expandTimers[pid]);
+    chatState.expandTimers[pid] = setTimeout(() => {
+      chatState.expandedMoreProjects.delete(pid);
+      delete chatState.expandTimers[pid];
+      renderChatThreads();
+    }, 60000);
+    renderChatThreads();
+  };
+
+  window.__collapseProjMore = (pid) => {
+    chatState.expandedMoreProjects.delete(pid);
+    if (chatState.expandTimers[pid]) {
+      clearTimeout(chatState.expandTimers[pid]);
+      delete chatState.expandTimers[pid];
+    }
     renderChatThreads();
   };
 
