@@ -520,7 +520,7 @@ def auto_sync_latest_to_chats(limit: int = 20) -> None:
                 continue
             if ex.get("imported_uid") == uid:
                 ex["source_path"] = it.get("source_path") or ex.get("source_path")
-                if it["title"] and ex.get("title") != it["title"]:
+                if it["title"] and not ex.get("custom_title") and ex.get("title") != it["title"]:
                     ex["title"] = it["title"]
                 sync_chat_from_disk(ex)
         else:

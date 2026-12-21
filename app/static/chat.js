@@ -253,6 +253,7 @@
       <div class="chat-thread-item ${c.id === chatState.activeChatId ? 'active' : ''}"
            draggable="true"
            ondragstart="window.__dragChat(event, '${esc(c.id)}')"
+           oncontextmenu="window.__chatCtxMenu(event, '${esc(c.id)}')"
            onclick="window.__openChat('${esc(c.id)}')">
         <div style="min-width:0;flex:1;">
           <div class="chat-thread-title" style="display:flex;align-items:center;gap:6px;">
@@ -284,6 +285,7 @@
         <div class="proj-group ${isCol ? 'collapsed' : ''}" data-proj="${esc(g.id)}">
           <div class="proj-group-head"
                onclick="window.__toggleProjGroup('${esc(g.id)}')"
+               ${g.id ? `oncontextmenu="window.__projCtxMenu(event, '${esc(g.id)}')"` : ''}
                ondragover="event.preventDefault(); this.classList.add('drag-over')"
                ondragleave="this.classList.remove('drag-over')"
                ondrop="window.__dropChatOnProj(event, '${esc(g.id)}', this)">
@@ -1112,19 +1114,139 @@
     await loadChats();
   });
 
-  $('chat-new-proj-btn')?.addEventListener('click', () => $('proj-modal')?.classList.remove('hidden'));
+  // --- Højreklik-kontekstmenu for samtaler & projekter ---
+  function hideCtxMenu() {
+    const m = $('chat-ctx-menu');
+    if (m) { m.classList.add('hidden'); m.innerHTML = ''; }
+  }
+
+  function showCtxMenu(x, y, html) {
+    const m = $('chat-ctx-menu');
+    if (!m) return;
+    m.innerHTML = html;
+    m.classList.remove('hidden');
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const rect = m.getBoundingClientRect();
+    const left = Math.max(8, Math.min(x, vw - rect.width - 8));
+    const top = Math.max(8, Math.min(y, vh - rect.height - 8));
+    m.style.left = `${left}px`;
+    m.style.top = `${top}px`;
+  }
+
+  document.addEventListener('click', hideCtxMenu);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideCtxMenu(); });
+  window.addEventListener('blur', hideCtxMenu);
+
+  window.__renameChat = async (cid) => {
+    hideCtxMenu();
+    const c = chatState.chats.find((x) => x.id === cid) || (chatState.activeChatId === cid ? chatState.activeChat : null);
+    const next = prompt('Nyt navn til samtalen:', c?.title || '');
+    if (next === null || !next.trim()) return;
+    await api(`/api/chats/${cid}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ title: next.trim() }),
+    });
+    if (chatState.activeChatId === cid && chatState.activeChat) {
+      chatState.activeChat.title = next.trim();
+    }
+    await loadChats();
+  };
+
+  window.__moveChatToProj = async (cid, projId) => {
+    hideCtxMenu();
+    await api(`/api/chats/${cid}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ project_id: projId }),
+    });
+    if (chatState.activeChatId === cid && chatState.activeChat) {
+      chatState.activeChat.project_id = projId;
+      if ($('chat-project-sel')) $('chat-project-sel').value = projId;
+    }
+    await loadChats();
+  };
+
+  window.__editProj = (pid) => {
+    hideCtxMenu();
+    const p = chatState.chatProjects.find((x) => x.id === pid);
+    if (!p) return;
+    if ($('proj-modal-title')) $('proj-modal-title').textContent = 'Redigér Projekt';
+    if ($('pm-id')) $('pm-id').value = p.id;
+    if ($('pm-name')) $('pm-name').value = p.name || '';
+    if ($('pm-icon')) $('pm-icon').value = p.icon || '📁';
+    if ($('pm-cwd')) $('pm-cwd').value = p.cwd || '/home/aihub/projects';
+    if ($('pm-instr')) $('pm-instr').value = p.instructions || '';
+    $('proj-modal')?.classList.remove('hidden');
+    $('pm-name')?.focus();
+  };
+
+  window.__deleteProj = async (pid) => {
+    hideCtxMenu();
+    const p = chatState.chatProjects.find((x) => x.id === pid);
+    if (!confirm(`Slet projektet "${p?.name || pid}"? Samtalerne i projektet flyttes til "Uden projekt" og slettes ikke.`)) return;
+    await api(`/api/chat-projects/${pid}`, { method: 'DELETE' });
+    await Promise.all([loadChatProjects(), loadChats()]);
+  };
+
+  window.__chatCtxMenu = (ev, cid) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    const c = chatState.chats.find((x) => x.id === cid);
+    const curProj = c?.project_id || '';
+    const projBtns = [
+      ...chatState.chatProjects.map((p) => `
+        <button type="button" class="ctx-item" onclick="window.__moveChatToProj('${esc(cid)}', '${esc(p.id)}')">
+          <span>${esc(p.icon || '📁')}</span>
+          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(p.name)}${curProj === p.id ? ' ✓' : ''}</span>
+        </button>
+      `),
+      `<button type="button" class="ctx-item" onclick="window.__moveChatToProj('${esc(cid)}', '')"><span>💬</span><span>Uden projekt${curProj === '' ? ' ✓' : ''}</span></button>`,
+    ].join('');
+    showCtxMenu(ev.clientX, ev.clientY, `
+      <button type="button" class="ctx-item" onclick="window.__renameChat('${esc(cid)}')"><span>✏️</span><span>Omdøb samtale</span></button>
+      <button type="button" class="ctx-item" onclick="window.open('/api/chats/${esc(cid)}/export', '_blank')"><span>💾</span><span>Eksportér (Markdown)</span></button>
+      <div class="ctx-sep"></div>
+      <div class="ctx-label">Flyt til projekt</div>
+      ${projBtns}
+      <div class="ctx-sep"></div>
+      <button type="button" class="ctx-item danger" onclick="window.__deleteChat('${esc(cid)}')"><span>🗑️</span><span>Slet samtale</span></button>
+    `);
+  };
+
+  window.__projCtxMenu = (ev, pid) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    showCtxMenu(ev.clientX, ev.clientY, `
+      <button type="button" class="ctx-item" onclick="window.__newChatInProj('${esc(pid)}')"><span>➕</span><span>Ny opgave i projekt</span></button>
+      <button type="button" class="ctx-item" onclick="window.__editProj('${esc(pid)}')"><span>✏️</span><span>Omdøb / redigér projekt</span></button>
+      <div class="ctx-sep"></div>
+      <button type="button" class="ctx-item danger" onclick="window.__deleteProj('${esc(pid)}')"><span>🗑️</span><span>Slet projekt</span></button>
+    `);
+  };
+
+  $('chat-new-proj-btn')?.addEventListener('click', () => {
+    if ($('proj-modal-title')) $('proj-modal-title').textContent = 'Nyt Projekt / Arbejdsområde';
+    if ($('pm-id')) $('pm-id').value = '';
+    if ($('pm-name')) $('pm-name').value = '';
+    if ($('pm-icon')) $('pm-icon').value = '📁';
+    if ($('pm-instr')) $('pm-instr').value = '';
+    $('proj-modal')?.classList.remove('hidden');
+    $('pm-name')?.focus();
+  });
   $('proj-modal-close')?.addEventListener('click', () => $('proj-modal')?.classList.add('hidden'));
   $('proj-modal-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     await api('/api/chat-projects', {
       method: 'POST',
       body: JSON.stringify({
+        id: $('pm-id')?.value || null,
         name: $('pm-name').value.trim(),
         icon: $('pm-icon').value.trim() || '📁',
         cwd: $('pm-cwd').value.trim() || '/home/aihub/projects',
         instructions: $('pm-instr').value.trim(),
       }),
     });
+    if ($('pm-id')) $('pm-id').value = '';
     $('pm-name').value = '';
     $('pm-instr').value = '';
     $('proj-modal')?.classList.add('hidden');

@@ -9,7 +9,7 @@
   <meta name="theme-color" content="#0b0f17" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <link rel="stylesheet" href="/static/bundle.css?v=433" />
+  <link rel="stylesheet" href="/static/bundle.css?v=434" />
 </head>
 <body>
   <div id="boot-splash" style="position:fixed;inset:0;display:grid;place-items:center;background:#0b0f17;color:#94a3b8;font:14px system-ui,sans-serif;z-index:999;">
@@ -671,10 +671,11 @@
   <div id="proj-modal" class="modal hidden">
     <div class="modal-card">
       <div class="panel-head">
-        <h2>Nyt Projekt / Arbejdsområde</h2>
+        <h2 id="proj-modal-title">Nyt Projekt / Arbejdsområde</h2>
         <button class="icon-btn" id="proj-modal-close">✕</button>
       </div>
       <form id="proj-modal-form" class="form-stack">
+        <input id="pm-id" type="hidden" value="" />
         <div class="two-col">
           <label><span>Navn</span><input id="pm-name" class="input" placeholder="F.eks. Smart Home" required /></label>
           <label><span>Ikon (emoji)</span><input id="pm-icon" class="input" value="📁" /></label>
@@ -685,6 +686,9 @@
       </form>
     </div>
   </div>
+
+  <!-- HØJREKLIK-KONTEKSTMENU TIL SAMTALER & PROJEKTER -->
+  <div id="chat-ctx-menu" class="ctx-menu hidden"></div>
 
   <!-- GLOBAL KOMMANDOPALETTE (Ctrl+K) -->
   <div id="cmdk-modal" class="cmdk-modal hidden">
@@ -802,6 +806,6 @@
   <script src="/static/vendor/xterm.js" defer></script>
   <script src="/static/vendor/addon-fit.js" defer></script>
   <script src="/static/vendor/addon-web-links.js" defer></script>
-  <script src="/static/bundle.js?v=433" defer></script>
+  <script src="/static/bundle.js?v=434" defer></script>
 </body>
 </html>

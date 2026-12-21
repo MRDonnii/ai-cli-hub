@@ -609,6 +609,7 @@ def update_chat_settings(
         raise ValueError("Chat findes ikke")
     if title is not None and title.strip():
         chat["title"] = title.strip()
+        chat["custom_title"] = True
     if cwd is not None and Path(cwd).is_dir():
         chat["cwd"] = cwd
     if provider is not None:
