@@ -7,6 +7,7 @@
     collapsedProjects: new Set(),
     expandedMoreProjects: new Set(),
     expandTimers: {},
+    draggingProjId: null,
     filterQuery: '',
     filterProvider: 'all',
     chats: [],
@@ -327,11 +328,13 @@
       return `
         <div class="proj-group ${isCol ? 'collapsed' : ''}" data-proj="${esc(g.id)}" style="--proj-color:${esc(g.color)};">
           <div class="proj-group-head"
+               ${g.id ? `draggable="true" ondragstart="window.__dragProj(event, '${esc(g.id)}')" ondragend="window.__dragProjEnd()"` : ''}
                onclick="window.__toggleProjGroup('${esc(g.id)}')"
                ${g.id ? `oncontextmenu="window.__projCtxMenu(event, '${esc(g.id)}')"` : ''}
-               ondragover="event.preventDefault(); this.classList.add('drag-over')"
-               ondragleave="this.classList.remove('drag-over')"
-               ondrop="window.__dropChatOnProj(event, '${esc(g.id)}', this)">
+               ondragover="window.__projDragOver(event, '${esc(g.id)}', this)"
+               ondragleave="this.classList.remove('drag-over', 'proj-drop-before')"
+               ondrop="window.__dropOnProjHead(event, '${esc(g.id)}', this)">
+            ${g.id ? '<span class="proj-drag-grip" title="Træk for at ændre rækkefølge">⋮⋮</span>' : ''}
             <span>${isCol ? '▸' : '▾'}</span>
             <span>${esc(g.icon)}</span>
             <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(g.name)}</span>
@@ -374,18 +377,66 @@
   };
 
   window.__dragChat = (ev, cid) => {
-    ev.dataTransfer.setData('text/plain', cid);
+    chatState.draggingProjId = null;
+    ev.dataTransfer.setData('text/plain', `chat:${cid}`);
   };
 
-  window.__dropChatOnProj = async (ev, projId, headEl) => {
+  window.__dragProj = (ev, pid) => {
+    chatState.draggingProjId = pid;
+    ev.dataTransfer.effectAllowed = 'move';
+    ev.dataTransfer.setData('text/plain', `proj:${pid}`);
+  };
+
+  window.__dragProjEnd = () => {
+    chatState.draggingProjId = null;
+    document.querySelectorAll('.proj-drop-before, .drag-over').forEach((el) => el.classList.remove('proj-drop-before', 'drag-over'));
+  };
+
+  window.__projDragOver = (ev, targetPid, headEl) => {
     ev.preventDefault();
-    headEl?.classList.remove('drag-over');
-    const cid = ev.dataTransfer.getData('text/plain');
+    if (chatState.draggingProjId) {
+      if (targetPid && chatState.draggingProjId !== targetPid) {
+        headEl?.classList.add('proj-drop-before');
+      }
+    } else {
+      headEl?.classList.add('drag-over');
+    }
+  };
+
+  window.__dropOnProjHead = async (ev, targetProjId, headEl) => {
+    ev.preventDefault();
+    headEl?.classList.remove('drag-over', 'proj-drop-before');
+    const raw = ev.dataTransfer.getData('text/plain') || '';
+
+    // 1. Flyt projekters rækkefølge
+    if (raw.startsWith('proj:') || chatState.draggingProjId) {
+      const srcPid = raw.startsWith('proj:') ? raw.slice(5) : chatState.draggingProjId;
+      chatState.draggingProjId = null;
+      if (!srcPid || !targetProjId || srcPid === targetProjId) return;
+      const list = [...chatState.chatProjects];
+      const fromIdx = list.findIndex((p) => p.id === srcPid);
+      const toIdx = list.findIndex((p) => p.id === targetProjId);
+      if (fromIdx < 0 || toIdx < 0) return;
+      const [moved] = list.splice(fromIdx, 1);
+      list.splice(toIdx, 0, moved);
+      chatState.chatProjects = list;
+      renderChatThreads();
+      const order = list.map((p) => p.id);
+      await api('/api/chat-projects/reorder', {
+        method: 'PUT',
+        body: JSON.stringify({ order }),
+      }).catch(() => {});
+      await loadChatProjects();
+      return;
+    }
+
+    // 2. Flyt samtale ind i projekt
+    const cid = raw.startsWith('chat:') ? raw.slice(5) : raw;
     if (!cid) return;
-    await api(`/api/chats/${cid}`, { method: 'PATCH', body: JSON.stringify({ project_id: projId }) });
+    await api(`/api/chats/${cid}`, { method: 'PATCH', body: JSON.stringify({ project_id: targetProjId }) });
     if (chatState.activeChatId === cid && chatState.activeChat) {
-      chatState.activeChat.project_id = projId;
-      if ($('chat-project-sel')) $('chat-project-sel').value = projId;
+      chatState.activeChat.project_id = targetProjId;
+      if ($('chat-project-sel')) $('chat-project-sel').value = targetProjId;
     }
     await loadChats();
   };

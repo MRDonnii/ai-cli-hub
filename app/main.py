@@ -45,6 +45,7 @@ from app.chat_manager import (
     list_chat_projects,
     list_chats,
     load_chat,
+    reorder_chat_projects,
     save_upload,
     stream_chat_turn,
     stream_team_turn,
@@ -230,6 +231,10 @@ class ChatProjectBody(BaseModel):
     color: str = "#60a5fa"
     cwd: str = ""
     instructions: str = ""
+
+
+class ChatProjectReorderBody(BaseModel):
+    order: list[str]
 
 
 class DualCompareBody(BaseModel):
@@ -820,6 +825,11 @@ async def api_chat_projects_upsert(body: ChatProjectBody, _user: str = Depends(g
         project_id=body.id,
     )
     return {"project": proj}
+
+
+@app.put("/api/chat-projects/reorder")
+async def api_chat_projects_reorder(body: ChatProjectReorderBody, _user: str = Depends(get_current_user)):
+    return {"projects": reorder_chat_projects(body.order)}
 
 
 @app.delete("/api/chat-projects/{project_id}")

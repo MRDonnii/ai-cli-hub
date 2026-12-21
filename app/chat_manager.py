@@ -84,6 +84,22 @@ def upsert_chat_project(
     return item
 
 
+def reorder_chat_projects(order: list[str]) -> list[dict[str, Any]]:
+    items = list_chat_projects()
+    by_id = {p["id"]: p for p in items}
+    reordered: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for pid in order:
+        if pid in by_id and pid not in seen:
+            reordered.append(by_id[pid])
+            seen.add(pid)
+    for p in items:
+        if p["id"] not in seen:
+            reordered.append(p)
+    _save_chat_projects(reordered)
+    return reordered
+
+
 def delete_chat_project(project_id: str) -> bool:
     items = list_chat_projects()
     new_items = [p for p in items if p["id"] != project_id]

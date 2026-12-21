@@ -315,6 +315,18 @@
   transition: background 0.14s, color 0.14s;
 }
 .proj-more-btn:hover { background: rgba(59, 130, 246, 0.14); color: #93c5fd; }
+.proj-drag-grip {
+  font-size: 11px;
+  color: #475569;
+  cursor: grab;
+  letter-spacing: -1px;
+  user-select: none;
+}
+.proj-group-head:hover .proj-drag-grip { color: #94a3b8; }
+.proj-group-head.proj-drop-before {
+  box-shadow: 0 -2px 0 0 #60a5fa;
+  background: rgba(59, 130, 246, 0.14);
+}
 
 /* Hurtig Kvote-popover direkte i chatten */
 .quota-popover {
