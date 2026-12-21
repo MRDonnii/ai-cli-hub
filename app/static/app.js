@@ -372,6 +372,14 @@
     $('nav-upd-badge')?.classList.toggle('hidden', !(anyCli || anyHub));
   }
 
+  function fmtElapsedSec(sec) {
+    const s = Math.max(0, Math.floor(Number(sec || 0)));
+    if (s < 60) return `${s}s`;
+    const m = Math.floor(s / 60);
+    if (m < 60) return `${m}m ${s % 60}s`;
+    return `${Math.floor(m / 60)}t ${m % 60}m`;
+  }
+
   function renderHubUpdateBox(info) {
     const box = $('hub-update-box');
     if (!box || !info) return;
@@ -419,7 +427,7 @@
               <button class="btn btn-ghost btn-sm" onclick="window.__hubCancelWait()">✕ Annullér</button>
             </div>
           </div>
-          ${agents.map((a) => `<div class="muted" style="font-size:12px;">● <strong>${esc(a.title)}</strong> (${esc(a.provider)} · ${esc(a.status)} · ${a.elapsed_s}s)</div>`).join('')}
+          ${agents.map((a) => `<div class="muted" style="font-size:12px;">● <strong>${esc(a.title)}</strong> (${esc(a.provider)} · ${esc(a.status)} · ${fmtElapsedSec(a.elapsed_s)})</div>`).join('')}
         </div>
       `;
     }
@@ -522,7 +530,7 @@
           <span class="pulse-dot"></span>
           <div style="min-width:0;flex:1;">
             <div style="font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(a.title || a.chat_id)}</div>
-            <div class="muted" style="font-size:11.5px;">${esc(a.provider || '')}${a.model ? ' · ' + esc(a.model) : ''} · ${esc(a.status || 'Arbejder...')} · ${a.elapsed_s || 0}s</div>
+            <div class="muted" style="font-size:11.5px;">${esc(a.provider || '')}${a.model ? ' · ' + esc(a.model) : ''} · ${esc(a.status || 'Arbejder...')} · ${fmtElapsedSec(a.elapsed_s)}</div>
           </div>
         </div>
       `).join('');

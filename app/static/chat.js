@@ -550,11 +550,24 @@
     $('chat-input')?.focus();
   }
 
+  function fmtDurationMs(ms) {
+    const totalSec = Math.max(0, Number(ms || 0) / 1000);
+    if (totalSec < 60) return `${totalSec.toFixed(1)}s`;
+    const totalMin = Math.floor(totalSec / 60);
+    if (totalMin < 60) {
+      const remSec = Math.floor(totalSec % 60);
+      return `${totalMin}m ${remSec}s`;
+    }
+    const hrs = Math.floor(totalMin / 60);
+    const remMin = totalMin % 60;
+    return `${hrs}t ${remMin}m`;
+  }
+
   function renderPhaseRow(ph) {
     const items = ph.items || [];
     const stIcon = ph.done ? '<span style="color:#4ade80;font-weight:700;">✓</span>' : '<span>⏳</span>';
     const dur = (typeof ph.duration_ms === 'number' && ph.duration_ms > 0)
-      ? `<span>${(ph.duration_ms / 1000).toFixed(1)}s</span>`
+      ? `<span>${fmtDurationMs(ph.duration_ms)}</span>`
       : '';
     const cnt = items.length ? `<span>${items.length} ${items.length === 1 ? 'handling' : 'handlinger'}</span>` : '';
     const chev = items.length ? '<span class="ag-phase-chev">▸</span>' : '';
@@ -586,7 +599,7 @@
     const icon = s.icon || (s.done ? '✅' : '⏳');
     const stIcon = s.done ? '<span style="color:#4ade80;">✓</span>' : '<span>⏳</span>';
     const dur = (typeof s.duration_ms === 'number' && s.duration_ms > 0)
-      ? `<span class="wf-step-dur">${(s.duration_ms / 1000).toFixed(1)}s</span>`
+      ? `<span class="wf-step-dur">${fmtDurationMs(s.duration_ms)}</span>`
       : '';
     const detail = s.detail && s.detail !== s.label
       ? `<div class="wf-step-detail" title="${esc(s.detail)}">${esc(s.detail)}</div>`
@@ -613,7 +626,7 @@
     if (!isUser) {
       const effTag = (m.effort && !/-(low|medium|high|xhigh|max)$/i.test(m.model || '')) ? ` · ${esc(m.effort)}` : '';
       metaParts.push(`<span class="badge badge-muted" style="border-left:3px solid ${esc(p?.color || '#60a5fa')}">${esc(p?.name || m.provider)} · ${esc(m.model || 'default')}${effTag}</span>`);
-      if (m.duration_ms) metaParts.push(`<span>${(m.duration_ms / 1000).toFixed(1)}s</span>`);
+      if (m.duration_ms) metaParts.push(`<span>${fmtDurationMs(m.duration_ms)}</span>`);
       if (m.usage?.output_tokens) metaParts.push(`<span>${m.usage.output_tokens} out tok</span>`);
     } else {
       if (m.skills?.length) {
@@ -633,7 +646,7 @@
         ? m.steps.map((s) => ({ ...s, done: true }))
         : (m.tools || []).map((t) => ({ icon: '🔧', label: t.name, detail: t.input || '', done: true }));
       if ((phases && phases.length) || steps.length || m.thinking) {
-        const durTxt = m.duration_ms ? ` · ${(m.duration_ms / 1000).toFixed(1)}s` : '';
+        const durTxt = m.duration_ms ? ` · ${fmtDurationMs(m.duration_ms)}` : '';
         const thinkHtml = m.thinking
           ? `<details class="ag-wf-think"><summary>💭 Tankegang</summary><div class="ag-wf-think-body">${esc(m.thinking)}</div></details>`
           : '';
@@ -678,7 +691,7 @@
 
   function renderActiveRunBlock(run) {
     const p = providerInfo(run.provider);
-    const elapsed = Math.max(0, (Date.now() - (run.startedAt || Date.now())) / 1000).toFixed(1);
+    const elapsed = fmtDurationMs(Date.now() - (run.startedAt || Date.now()));
     const phases = run.phases || [];
     const tasks = run.tasks || [];
     const listHtml = phases.length
@@ -699,7 +712,7 @@
               <span class="pulse-dot"></span>
               <span id="live-status">${esc(run.status || 'Arbejder...')}</span>
               <span class="badge badge-muted" id="live-step-count" style="font-size:10.5px;">${countTxt}</span>
-              <span class="live-act-timer" id="live-timer">${elapsed}s</span>
+              <span class="live-act-timer" id="live-timer">${elapsed}</span>
             </div>
             ${listHtml}
             ${thinkHtml}
@@ -1585,7 +1598,7 @@
     const run = cid ? chatState.activeRuns[cid] : null;
     if (!run) return;
     const el = $('live-timer');
-    if (el) el.textContent = `${Math.max(0, (Date.now() - (run.startedAt || Date.now())) / 1000).toFixed(1)}s`;
+    if (el) el.textContent = fmtDurationMs(Date.now() - (run.startedAt || Date.now()));
   }, 250);
 
   // Automatisk live-synk af aktiv chat, igangværende server-proces (active_run) + samtaleliste (hvert 1,5 sek)
