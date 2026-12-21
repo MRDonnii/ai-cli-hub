@@ -369,6 +369,7 @@
           startedAt: (data.active_run.started_at || (Date.now() / 1000)) * 1000,
           status: data.active_run.status || 'Arbejder...',
           thinking: data.active_run.thinking || '',
+          phases: data.active_run.phases || [],
           tasks: data.active_run.tasks || [],
           text: data.active_run.partial_text || '',
         };
@@ -432,6 +433,38 @@
     $('chat-input')?.focus();
   }
 
+  function renderPhaseRow(ph) {
+    const items = ph.items || [];
+    const stIcon = ph.done ? '<span style="color:#4ade80;font-weight:700;">✓</span>' : '<span>⏳</span>';
+    const dur = (typeof ph.duration_ms === 'number' && ph.duration_ms > 0)
+      ? `<span>${(ph.duration_ms / 1000).toFixed(1)}s</span>`
+      : '';
+    const cnt = items.length ? `<span>${items.length} ${items.length === 1 ? 'handling' : 'handlinger'}</span>` : '';
+    const chev = items.length ? '<span class="ag-phase-chev">▸</span>' : '';
+    const itemsHtml = items.length ? `
+      <div class="ag-phase-items">
+        ${items.map((it) => `
+          <div class="ag-phase-sub">
+            <span>${esc(it.icon || '•')}</span>
+            <span style="flex-shrink:0;">${esc(it.label || '')}</span>
+            ${it.detail && it.detail !== it.label ? `<code title="${esc(it.detail)}">${esc(it.detail)}</code>` : ''}
+          </div>
+        `).join('')}
+      </div>
+    ` : '';
+    return `
+      <details class="ag-phase ${ph.done ? 'done' : 'active'}">
+        <summary>
+          ${stIcon}
+          <span>${esc(ph.icon || '🔧')}</span>
+          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(ph.title || 'Arbejder')}</span>
+          <span class="ag-phase-meta">${cnt}${dur}${chev}</span>
+        </summary>
+        ${itemsHtml}
+      </details>
+    `;
+  }
+
   function renderWorkflowStepRow(s) {
     const icon = s.icon || (s.done ? '✅' : '⏳');
     const stIcon = s.done ? '<span style="color:#4ade80;">✓</span>' : '<span>⏳</span>';
@@ -476,18 +509,25 @@
 
     let toolsHtml = '';
     if (!isUser) {
+      const phases = Array.isArray(m.phases) && m.phases.length
+        ? m.phases.map((ph) => ({ ...ph, done: true }))
+        : null;
       const steps = Array.isArray(m.steps) && m.steps.length
         ? m.steps.map((s) => ({ ...s, done: true }))
         : (m.tools || []).map((t) => ({ icon: '🔧', label: t.name, detail: t.input || '', done: true }));
-      if (steps.length || m.thinking) {
+      if ((phases && phases.length) || steps.length || m.thinking) {
         const durTxt = m.duration_ms ? ` · ${(m.duration_ms / 1000).toFixed(1)}s` : '';
         const thinkHtml = m.thinking
           ? `<details class="ag-wf-think"><summary>💭 Tankegang</summary><div class="ag-wf-think-body">${esc(m.thinking)}</div></details>`
           : '';
+        const bodyHtml = phases
+          ? `<div class="ag-phase-list">${phases.map(renderPhaseRow).join('')}</div>`
+          : `<div class="live-task-list">${steps.map(renderWorkflowStepRow).join('')}</div>`;
+        const summaryCnt = phases ? `${phases.length} faser` : `${steps.length} trin`;
         toolsHtml = `
           <details class="ag-wf-done">
-            <summary>🧭 Arbejdsgang · ${steps.length} trin${durTxt}</summary>
-            <div class="live-task-list">${steps.map(renderWorkflowStepRow).join('')}</div>
+            <summary>🧭 Arbejdsgang · ${summaryCnt}${durTxt}</summary>
+            ${bodyHtml}
             ${thinkHtml}
           </details>
         `;
@@ -522,12 +562,14 @@
   function renderActiveRunBlock(run) {
     const p = providerInfo(run.provider);
     const elapsed = Math.max(0, (Date.now() - (run.startedAt || Date.now())) / 1000).toFixed(1);
+    const phases = run.phases || [];
     const tasks = run.tasks || [];
-    const tasksHtml = tasks.length
-      ? tasks.map(renderWorkflowStepRow).join('')
-      : renderWorkflowStepRow({ icon: '🧠', label: 'Analyserer opgave og kontekst...', done: false });
+    const listHtml = phases.length
+      ? `<div class="ag-phase-list" id="live-task-list">${phases.map(renderPhaseRow).join('')}</div>`
+      : `<div class="live-task-list" id="live-task-list">${(tasks.length ? tasks : [{ icon: '🔎', label: 'Analyserer opgave & kontekst...', done: false }]).map(renderWorkflowStepRow).join('')}</div>`;
+    const countTxt = phases.length ? `${phases.length} ${phases.length === 1 ? 'fase' : 'faser'}` : `${tasks.length || 1} trin`;
     const thinkHtml = run.thinking
-      ? `<details class="ag-wf-think" open><summary>💭 Tankegang</summary><div class="ag-wf-think-body" id="live-think-body">${esc(run.thinking)}</div></details>`
+      ? `<details class="ag-wf-think"><summary>💭 Tankegang</summary><div class="ag-wf-think-body" id="live-think-body">${esc(run.thinking)}</div></details>`
       : `<details class="ag-wf-think hidden" id="live-think-wrap"><summary>💭 Tankegang</summary><div class="ag-wf-think-body" id="live-think-body"></div></details>`;
     return `
       <div class="msg-row assistant" id="live-run-row">
@@ -539,12 +581,10 @@
             <div class="live-act-head">
               <span class="pulse-dot"></span>
               <span id="live-status">${esc(run.status || 'Arbejder...')}</span>
-              <span class="badge badge-muted" id="live-step-count" style="font-size:10.5px;">${tasks.length || 1} trin</span>
+              <span class="badge badge-muted" id="live-step-count" style="font-size:10.5px;">${countTxt}</span>
               <span class="live-act-timer" id="live-timer">${elapsed}s</span>
             </div>
-            <div class="live-task-list" id="live-task-list">
-              ${tasksHtml}
-            </div>
+            ${listHtml}
             ${thinkHtml}
           </div>
           <div class="md-body" id="live-md">${run.text ? renderMarkdown(run.text) : ''}</div>
@@ -702,8 +742,9 @@
       model,
       mode,
       startedAt: Date.now(),
-      status: 'Starter agent...',
+      status: 'Analyserer opgave...',
       thinking: '',
+      phases: [{ key: 'analyze', icon: '🔎', title: 'Analyserer opgave & kontekst', done: false, items: [] }],
       tasks: [{ icon: '🧠', name: 'Start', label: 'Analyserer opgave og kontekst...', detail: '', done: false }],
       text: '',
     };
@@ -729,15 +770,28 @@
       const st = $('live-status');
       if (st) st.textContent = runObj.status;
       const sc = $('live-step-count');
-      if (sc) sc.textContent = `${runObj.tasks.length || 1} trin`;
+      const phs = runObj.phases || [];
+      if (sc) sc.textContent = phs.length ? `${phs.length} ${phs.length === 1 ? 'fase' : 'faser'}` : `${runObj.tasks.length || 1} trin`;
       const listEl = $('live-task-list');
       if (listEl) {
-        listEl.innerHTML = runObj.tasks.map(renderWorkflowStepRow).join('');
+        if (phs.length) {
+          // Bevar åbne faser så brugeren kan klikke og læse detaljer live uden at de lukker!
+          const openKeys = new Set([...listEl.querySelectorAll('details.ag-phase[open]')].map((el, idx) => el.dataset.pkey || String(idx)));
+          listEl.className = 'ag-phase-list';
+          listEl.innerHTML = phs.map(renderPhaseRow).join('');
+          listEl.querySelectorAll('details.ag-phase').forEach((el, idx) => {
+            const k = `${phs[idx]?.key || ''}:${idx}`;
+            el.dataset.pkey = k;
+            if (openKeys.has(k)) el.open = true;
+          });
+        } else {
+          listEl.innerHTML = runObj.tasks.map(renderWorkflowStepRow).join('');
+        }
       }
       const tw = $('live-think-wrap');
       const tb = $('live-think-body');
       if (runObj.thinking && tb) {
-        if (tw) { tw.classList.remove('hidden'); tw.open = true; }
+        if (tw) tw.classList.remove('hidden');
         tb.textContent = runObj.thinking;
       }
       const md = $('live-md');
@@ -783,6 +837,14 @@
           const ev = JSON.parse(line.slice(5).trim());
           if (ev.type === 'start' && ev.switched_provider) {
             pushLiveTask('Overtager kontekst fra forrige model', 'Overtager kontekst...', '🔄');
+          } else if (ev.type === 'phases' && Array.isArray(ev.phases)) {
+            runObj.phases = ev.phases;
+            if (ev.step) {
+              runObj.tasks.forEach((s) => { s.done = true; });
+              runObj.tasks.push(ev.step);
+            }
+            if (ev.status) runObj.status = ev.status;
+            syncLiveDom();
           } else if (ev.type === 'step' && ev.step) {
             runObj.tasks.forEach((s) => { s.done = true; });
             runObj.tasks.push(ev.step);
@@ -1306,11 +1368,12 @@
             startedAt: (srvRun.started_at || (Date.now() / 1000)) * 1000,
             status: srvRun.status || 'Arbejder...',
             thinking: srvRun.thinking || '',
+            phases: srvRun.phases || [],
             tasks: srvRun.tasks || [],
             text: srvRun.partial_text || '',
           };
-          const prevTaskSig = JSON.stringify(prevRun?.tasks || []);
-          const nextTaskSig = JSON.stringify(nextRun.tasks || []);
+          const prevTaskSig = JSON.stringify(prevRun?.phases || prevRun?.tasks || []);
+          const nextTaskSig = JSON.stringify(nextRun.phases || nextRun.tasks || []);
           if (!prevRun || prevRun.status !== nextRun.status || prevRun.text !== nextRun.text || prevRun.thinking !== nextRun.thinking || prevTaskSig !== nextTaskSig) {
             chatState.activeRuns[cid] = nextRun;
             runChanged = true;

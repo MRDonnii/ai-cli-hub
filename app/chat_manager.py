@@ -169,6 +169,33 @@ def _classify_tool_step(name: str, detail: str = "") -> tuple[str, str, str]:
     return ("🔧", name or "Værktøj", f"Kører {name or 'værktøj'}...")
 
 
+def _classify_phase(name: str, detail: str = "") -> tuple[str, str, str]:
+    """Grupperer værktøjskald i overskuelige Antigravity-faser (Analyserer, Udfører rettelser, Tester, Færdiggør & pusher, Skriver svar)."""
+    low = (name or "").lower()
+    dlow = (detail or "").lower()
+    if low in ("svar", "answer", "agent_response"):
+        return ("answer", "✍️", "Skriver svar")
+    if any(k in low for k in ("step", "todo", "plan", "task")):
+        return ("plan", "📋", "Planlægger opgaver")
+    if any(k in low for k in ("edit", "write", "file_change", "replace", "patch")):
+        return ("edit", "✏️", "Udfører rettelser")
+    if any(k in low for k in ("bash", "run_command", "command_execution", "shell", "terminal")):
+        if re.search(r"\b(git\s+(commit|push|tag|add)|gh\s+release|docker\s+(build|run|restart|compose|rm)|deploy|rollout)\b", dlow):
+            return ("deploy", "🚀", "Færdiggør & pusher")
+        if re.search(r"\b(pytest|npm\s+test|py_compile|node\s+--check|curl\b|vitest|jest|playwright|lint|check|verify)\b", dlow):
+            return ("test", "🧪", "Tester & verificerer")
+        if re.search(r"\b(ls\b|cat\b|head\b|tail\b|grep\b|rg\b|find\b|git\s+(status|diff|log)|ps\b|docker\s+inspect)\b", dlow):
+            return ("analyze", "🔎", "Analyserer kode & kontekst")
+        return ("exec", "⚙️", "Kører kommandoer")
+    if any(k in low for k in ("read_file", "file_read", "view_file", "grep", "glob", "search", "find", "webfetch")) or low == "read":
+        return ("analyze", "🔎", "Analyserer kode & kontekst")
+    if low.startswith("mcp") or "ha_" in low or "unifi_" in low or "mcp_tool" in low:
+        return ("mcp", "🔌", "Tjekker & styrer systemer")
+    if any(k in low for k in ("subagent", "agent", "swarm")):
+        return ("subagent", "🤖", "Koordinerer subagenter")
+    return ("analyze", "🔎", "Analyserer opgave")
+
+
 def _find_bin(name: str) -> str:
     cand = LOCAL_BIN / name
     if cand.is_file() and os.access(cand, os.X_OK):
@@ -938,8 +965,17 @@ async def stream_chat_turn(
         "effort": active_effort,
         "mode": active_mode,
         "started_at": t0,
-        "status": "Starter agent...",
+        "status": "Analyserer opgave...",
         "thinking": "",
+        "phases": [{
+            "key": "analyze",
+            "icon": "🔎",
+            "title": "Analyserer opgave & kontekst",
+            "done": False,
+            "started_at": t0,
+            "duration_ms": None,
+            "items": [],
+        }],
         "tasks": [{
             "icon": "🧠",
             "name": "Start",
@@ -961,29 +997,61 @@ async def stream_chat_turn(
         for q in list(_RUN_SUBSCRIBERS.get(chat_id, [])):
             q.put_nowait(payload_str)
 
-    def _finish_open_steps() -> None:
+    def _finish_open_steps(close_phases: bool = False) -> None:
         now_t = time.time()
         for s in run_state["tasks"]:
             if not s.get("done"):
                 s["done"] = True
                 if s.get("started_at") and s.get("duration_ms") is None:
                     s["duration_ms"] = max(0, int((now_t - float(s["started_at"])) * 1000))
+        if close_phases:
+            for ph in run_state["phases"]:
+                if not ph.get("done"):
+                    ph["done"] = True
+                    if ph.get("started_at") and ph.get("duration_ms") is None:
+                        ph["duration_ms"] = max(0, int((now_t - float(ph["started_at"])) * 1000))
 
     def _push_run_task(label: str, status: str, icon: str = "🔧", name: str = "", detail: str = "") -> dict[str, Any]:
-        _finish_open_steps()
+        now_t = time.time()
+        _finish_open_steps(close_phases=False)
         step = {
             "icon": icon,
             "name": name or label,
             "label": label,
             "detail": detail[:220],
             "done": False,
-            "started_at": time.time(),
+            "started_at": now_t,
             "duration_ms": None,
         }
         run_state["tasks"].append(step)
-        run_state["tasks"] = run_state["tasks"][-30:]
-        run_state["status"] = status
-        _broadcast({"type": "step", "step": step, "status": status})
+        run_state["tasks"] = run_state["tasks"][-40:]
+
+        # Gruppér i Antigravity-faser
+        pkey, picon, ptitle = _classify_phase(name or label, detail)
+        phases = run_state["phases"]
+        cur_ph = phases[-1] if phases else None
+        if cur_ph and cur_ph.get("key") == pkey and not cur_ph.get("done"):
+            cur_ph["items"].append({"icon": icon, "label": label, "detail": detail[:220]})
+            cur_ph["items"] = cur_ph["items"][-25:]
+        else:
+            if cur_ph and not cur_ph.get("done"):
+                cur_ph["done"] = True
+                if cur_ph.get("started_at"):
+                    cur_ph["duration_ms"] = max(0, int((now_t - float(cur_ph["started_at"])) * 1000))
+            new_ph = {
+                "key": pkey,
+                "icon": picon,
+                "title": ptitle,
+                "done": False,
+                "started_at": now_t,
+                "duration_ms": None,
+                "items": [] if pkey == "answer" else [{"icon": icon, "label": label, "detail": detail[:220]}],
+            }
+            phases.append(new_ph)
+            run_state["phases"] = phases[-15:]
+
+        run_state["status"] = f"{ptitle}..."
+        _broadcast({"type": "phases", "phases": run_state["phases"], "step": step, "status": run_state["status"]})
         return step
 
     def _persist_session_id(sid: str | None) -> None:
@@ -1178,7 +1246,7 @@ async def stream_chat_turn(
                 full_text = f"⚠️ Fejl fra {active_provider}:\n```\n{err_txt}\n```"
                 _broadcast({"type": "delta", "text": full_text})
 
-            _finish_open_steps()
+            _finish_open_steps(close_phases=True)
             duration_ms = int((time.time() - t0) * 1000)
             asst_msg = {
                 "id": secrets.token_hex(4),
@@ -1189,6 +1257,7 @@ async def stream_chat_turn(
                 "effort": active_effort,
                 "tools": tools_log,
                 "steps": run_state["tasks"],
+                "phases": run_state["phases"],
                 "thinking": "".join(thinking_parts).strip()[:4000],
                 "duration_ms": duration_ms,
                 "usage": usage_info,
