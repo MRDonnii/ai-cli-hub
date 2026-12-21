@@ -9,7 +9,7 @@
   <meta name="theme-color" content="#0b0f17" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <link rel="stylesheet" href="/static/bundle.css?v=420" />
+  <link rel="stylesheet" href="/static/bundle.css?v=430" />
 </head>
 <body>
   <div id="boot-splash" style="position:fixed;inset:0;display:grid;place-items:center;background:#0b0f17;color:#94a3b8;font:14px system-ui,sans-serif;z-index:999;">
@@ -762,6 +762,25 @@
     <img id="img-lightbox-el" class="lightbox-img" alt="Forhåndsvisning" />
   </div>
 
+  <!-- MODAL: SIKKERHEDS-GUARD VED GENSTART / OPDATERING -->
+  <div id="upd-guard-modal" class="modal hidden">
+    <div class="modal-card">
+      <div class="panel-head">
+        <h2>⚠️ Aktive agenter er i gang</h2>
+        <button class="icon-btn" id="upd-guard-close-btn">✕</button>
+      </div>
+      <p class="muted" style="margin-top:0;">
+        Der kører lige nu en eller flere AI-agenter. Hvis AI CLI Hub genstarter med det samme, bliver deres arbejde afbrudt midt i opgaven.
+      </p>
+      <div id="upd-guard-list" class="upd-guard-list"></div>
+      <div class="btn-row" style="justify-content:flex-end;margin-top:12px;flex-wrap:wrap;">
+        <button class="btn btn-ghost btn-sm" id="upd-guard-cancel-btn">Annullér</button>
+        <button class="btn btn-danger btn-sm" id="upd-guard-force-btn">⚡ Genstart med det samme</button>
+        <button class="btn btn-primary btn-sm" id="upd-guard-wait-btn">⏳ Vent til de er færdige (Anbefalet)</button>
+      </div>
+    </div>
+  </div>
+
   <!-- MODAL: LOG VIEWER -->
   <div id="log-modal" class="modal hidden">
     <div class="modal-card modal-wide">
@@ -782,6 +801,6 @@
   <script src="/static/vendor/xterm.js" defer></script>
   <script src="/static/vendor/addon-fit.js" defer></script>
   <script src="/static/vendor/addon-web-links.js" defer></script>
-  <script src="/static/bundle.js?v=420" defer></script>
+  <script src="/static/bundle.js?v=430" defer></script>
 </body>
 </html>

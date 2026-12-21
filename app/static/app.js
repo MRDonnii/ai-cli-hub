@@ -373,7 +373,9 @@
     const box = $('hub-update-box');
     if (!box || !info) return;
     const job = info.job || {};
-    const busy = job.status === 'running' || job.status === 'restarting';
+    const agents = info.active_agents || [];
+    const waiting = job.status === 'waiting_for_agents';
+    const busy = job.status === 'running' || job.status === 'restarting' || waiting;
     const badgeCls = info.update_available ? 'badge-warn' : 'badge-ok';
     const badgeTxt = info.update_available
       ? `Ny version klar: v${info.latest_version}`
@@ -382,7 +384,7 @@
     const rebBtn = $('hub-upd-rebuild-btn');
     if (runBtn) {
       runBtn.disabled = busy || !info.can_self_update;
-      runBtn.textContent = busy ? 'Opdaterer...' : (info.update_available ? `⬆ Opdatér til v${info.latest_version}` : '⬆ Opdatér Hub');
+      runBtn.textContent = waiting ? '⏳ Venter på agenter...' : (busy ? 'Opdaterer...' : (info.update_available ? `⬆ Opdatér til v${info.latest_version}` : '⬆ Opdatér Hub'));
     }
     if (rebBtn) {
       rebBtn.disabled = busy || !info.can_self_update;
@@ -401,6 +403,23 @@
           <span class="badge ${badgeCls}">${esc(badgeTxt)}</span>
         </div>
     `;
+    if (agents.length && !waiting) {
+      html += `<div class="muted" style="font-size:12px;color:#fbbf24;">⚠️ ${agents.length} aktiv(e) agent(er) arbejder lige nu — sikkerheds-guard beskytter mod utilsigtet genstart.</div>`;
+    }
+    if (waiting) {
+      html += `
+        <div class="upd-guard-row" style="flex-direction:column;align-items:stretch;gap:8px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <strong>⏳ Image er klar — venter på at ${agents.length || 1} aktiv(e) agent(er) bliver færdige</strong>
+            <div class="btn-row">
+              <button class="btn btn-danger btn-sm" onclick="window.__hubForceRestart()">⚡ Genstart nu alligevel</button>
+              <button class="btn btn-ghost btn-sm" onclick="window.__hubCancelWait()">✕ Annullér</button>
+            </div>
+          </div>
+          ${agents.map((a) => `<div class="muted" style="font-size:12px;">● <strong>${esc(a.title)}</strong> (${esc(a.provider)} · ${esc(a.status)} · ${a.elapsed_s}s)</div>`).join('')}
+        </div>
+      `;
+    }
     if (info.release_notes) {
       html += `<pre class="log-pre" style="max-height:110px;opacity:0.9;">${esc(info.release_notes)}</pre>`;
     }
@@ -460,9 +479,10 @@
       const st = await api('/api/hub/update/status');
       if (hubUpdInfo) {
         hubUpdInfo.job = st.job;
+        hubUpdInfo.active_agents = st.active_agents || [];
         renderHubUpdateBox(hubUpdInfo);
       }
-      if (st.job?.status === 'running') {
+      if (st.job?.status === 'running' || st.job?.status === 'waiting_for_agents') {
         setTimeout(() => pollHubUpdateStatus(prevVersion), 1500);
       } else if (st.job?.status === 'restarting') {
         startHubReconnectPoll(prevVersion);
@@ -478,7 +498,7 @@
       hubUpdInfo = await api(`/api/hub/update?refresh=${force ? 'true' : 'false'}&channel=${encodeURIComponent(ch)}`);
       renderHubUpdateBox(hubUpdInfo);
       updateSidebarUpdBadge();
-      if (hubUpdInfo.job?.status === 'running') {
+      if (hubUpdInfo.job?.status === 'running' || hubUpdInfo.job?.status === 'waiting_for_agents') {
         setTimeout(() => pollHubUpdateStatus(hubUpdInfo.current_version), 1500);
       } else if (hubUpdInfo.job?.status === 'restarting') {
         startHubReconnectPoll(hubUpdInfo.current_version);
@@ -488,20 +508,40 @@
     }
   }
 
-  async function triggerHubUpdate(source) {
+  let pendingGuardSource = null;
+
+  function openUpdateGuardModal(agents, source) {
+    pendingGuardSource = source;
+    const list = $('upd-guard-list');
+    if (list) {
+      list.innerHTML = agents.map((a) => `
+        <div class="upd-guard-row">
+          <span class="pulse-dot"></span>
+          <div style="min-width:0;flex:1;">
+            <div style="font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(a.title || a.chat_id)}</div>
+            <div class="muted" style="font-size:11.5px;">${esc(a.provider || '')}${a.model ? ' · ' + esc(a.model) : ''} · ${esc(a.status || 'Arbejder...')} · ${a.elapsed_s || 0}s</div>
+          </div>
+        </div>
+      `).join('');
+    }
+    $('upd-guard-modal')?.classList.remove('hidden');
+  }
+
+  async function executeHubUpdate(source, restartPolicy) {
     const ch = $('hub-upd-channel')?.value || 'beta';
     const prevVer = hubUpdInfo?.current_version || '';
-    const msg = source === 'local'
-      ? 'Genbyg og genstart AI CLI Hub fra lokal kildekode? (Tager ca. 5-10 sek., alle chats og terminaler bevares)'
-      : 'Opdatér og genstart AI CLI Hub nu? (Tager backup først og genstarter på ca. 5-15 sek.)';
-    if (!confirm(msg)) return;
     try {
       const res = await api('/api/hub/update', {
         method: 'POST',
-        body: JSON.stringify({ source, channel: ch }),
+        body: JSON.stringify({ source, channel: ch, restart_policy: restartPolicy }),
       });
+      if (res.blocked && res.active_agents?.length) {
+        openUpdateGuardModal(res.active_agents, source);
+        return;
+      }
       if (hubUpdInfo) {
         hubUpdInfo.job = res.job;
+        hubUpdInfo.active_agents = res.active_agents || [];
         renderHubUpdateBox(hubUpdInfo);
       }
       setTimeout(() => pollHubUpdateStatus(prevVer), 1000);
@@ -509,6 +549,46 @@
       alert(`Opdatering fejlede: ${err.message}`);
     }
   }
+
+  async function triggerHubUpdate(source) {
+    const ch = $('hub-upd-channel')?.value || 'beta';
+    try {
+      const fresh = await api(`/api/hub/update?refresh=false&channel=${encodeURIComponent(ch)}`);
+      hubUpdInfo = fresh;
+      renderHubUpdateBox(fresh);
+      if (fresh.active_agents && fresh.active_agents.length > 0) {
+        openUpdateGuardModal(fresh.active_agents, source);
+        return;
+      }
+    } catch {}
+    const msg = source === 'local'
+      ? 'Genbyg og genstart AI CLI Hub fra lokal kildekode? (Tager ca. 5-10 sek., alle chats og terminaler bevares)'
+      : 'Opdatér og genstart AI CLI Hub nu? (Tager backup først og genstarter på ca. 5-15 sek.)';
+    if (!confirm(msg)) return;
+    await executeHubUpdate(source, 'ask');
+  }
+
+  window.__hubForceRestart = async () => {
+    if (!confirm('Genstart AI CLI Hub med det samme? Aktive agenter vil blive afbrudt.')) return;
+    await api('/api/hub/update/force-restart', { method: 'POST' });
+    pollHubUpdateStatus(hubUpdInfo?.current_version || '');
+  };
+
+  window.__hubCancelWait = async () => {
+    await api('/api/hub/update/cancel', { method: 'POST' });
+    setTimeout(() => loadHubUpdate(false), 400);
+  };
+
+  $('upd-guard-close-btn')?.addEventListener('click', () => $('upd-guard-modal')?.classList.add('hidden'));
+  $('upd-guard-cancel-btn')?.addEventListener('click', () => $('upd-guard-modal')?.classList.add('hidden'));
+  $('upd-guard-wait-btn')?.addEventListener('click', async () => {
+    $('upd-guard-modal')?.classList.add('hidden');
+    if (pendingGuardSource) await executeHubUpdate(pendingGuardSource, 'wait');
+  });
+  $('upd-guard-force-btn')?.addEventListener('click', async () => {
+    $('upd-guard-modal')?.classList.add('hidden');
+    if (pendingGuardSource) await executeHubUpdate(pendingGuardSource, 'force');
+  });
 
   async function loadClis(force) {
     const data = await api(`/api/clis?refresh=${force ? 'true' : 'false'}`);

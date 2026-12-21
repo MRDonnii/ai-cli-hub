@@ -13,7 +13,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-APP_VERSION = "4.2.0"
+APP_VERSION = "4.3.0"
 
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
 STATUS_FILE = DATA_DIR / "self_update.json"
@@ -29,6 +29,16 @@ IMAGE_NAME = os.environ.get("AI_HUB_IMAGE_NAME", "ai-cli-hub:latest")
 _RELEASE_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _RELEASE_TTL = 300
 _UPDATE_TASK: asyncio.Task[Any] | None = None
+_FORCE_RESTART_NOW = False
+_CANCEL_WAITING = False
+
+
+def _get_active_agents() -> list[dict[str, Any]]:
+    try:
+        from app.chat_manager import get_active_runs_summary
+        return get_active_runs_summary()
+    except Exception:
+        return []
 
 
 def _parse_version(raw: str) -> tuple[int, int, int, int, int]:
@@ -183,6 +193,7 @@ def check_hub_update(force_refresh: bool = False, channel: str = "beta") -> dict
         "channel": ch,
         "mode": mode,
         "can_self_update": mode in ("host_ssh_build",),
+        "active_agents": _get_active_agents(),
         "job": job,
     }
 
@@ -193,7 +204,7 @@ def get_update_job_status() -> dict[str, Any]:
         job["status"] = "done"
         job["phase"] = f"Opdateret og kører nu v{APP_VERSION}"
         _write_status(job)
-    return {"current_version": APP_VERSION, "job": job}
+    return {"current_version": APP_VERSION, "active_agents": _get_active_agents(), "job": job}
 
 
 def _apply_github_tarball_to_src(tarball_url: str, log_lines: list[str]) -> None:
@@ -241,7 +252,10 @@ def _apply_github_tarball_to_src(tarball_url: str, log_lines: list[str]) -> None
         log_lines.append(f"✓ Opdaterede {updated_count} kildefiler fra GitHub-release")
 
 
-async def _run_self_update_worker(source: str, channel: str) -> None:
+async def _run_self_update_worker(source: str, channel: str, restart_policy: str = "wait") -> None:
+    global _FORCE_RESTART_NOW, _CANCEL_WAITING
+    _FORCE_RESTART_NOW = False
+    _CANCEL_WAITING = False
     log_lines: list[str] = []
 
     def _save(status: str, phase: str) -> None:
@@ -253,7 +267,7 @@ async def _run_self_update_worker(source: str, channel: str) -> None:
         })
 
     started_at = int(time.time())
-    log_lines.append(f"[{time.strftime('%H:%M:%S')}] Starter AI CLI Hub opdatering (kilde: {source}, kanal: {channel})...")
+    log_lines.append(f"[{time.strftime('%H:%M:%S')}] Starter AI CLI Hub opdatering (kilde: {source}, kanal: {channel}, genstart: {restart_policy})...")
     _save("running", "Forbereder opdatering...")
 
     try:
@@ -295,6 +309,24 @@ async def _run_self_update_worker(source: str, channel: str) -> None:
         if rc != 0:
             raise RuntimeError(f"Docker build fejlede (kode {rc})")
 
+        if restart_policy != "force":
+            active = _get_active_agents()
+            if active:
+                log_lines.append(f"[{time.strftime('%H:%M:%S')}] ✓ Docker-image er bygget! Venter på {len(active)} aktiv(e) agent(er) før genstart...")
+                while active and not _FORCE_RESTART_NOW:
+                    if _CANCEL_WAITING:
+                        log_lines.append(f"[{time.strftime('%H:%M:%S')}] ✕ Ventende genstart annulleret — det nye image er klar til senere genstart.")
+                        _save("idle", "Genstart annulleret (image er bygget og klar)")
+                        return
+                    names = ", ".join(a.get("title", "Opgave")[:32] for a in active[:3])
+                    _save("waiting_for_agents", f"Image er klar · venter på {len(active)} aktiv(e) agent(er): {names}")
+                    await asyncio.sleep(2)
+                    active = _get_active_agents()
+                if _FORCE_RESTART_NOW:
+                    log_lines.append(f"[{time.strftime('%H:%M:%S')}] ⚡ Bruger valgte tvungen genstart med det samme.")
+                else:
+                    log_lines.append(f"[{time.strftime('%H:%M:%S')}] ✓ Alle agenter er færdige — genstarter sikkert nu!")
+
         log_lines.append(f"[{time.strftime('%H:%M:%S')}] ✓ Docker-image bygget! Genstarter {CONTAINER_NAME}...")
         _save("restarting", "Genstarter AI CLI Hub (tager ~5 sekunder)...")
 
@@ -314,13 +346,29 @@ async def _run_self_update_worker(source: str, channel: str) -> None:
         _save("error", f"Opdatering fejlede: {exc}")
 
 
-async def start_hub_self_update(source: str = "auto", channel: str = "beta") -> dict[str, Any]:
+async def start_hub_self_update(source: str = "auto", channel: str = "beta", restart_policy: str = "ask") -> dict[str, Any]:
     global _UPDATE_TASK
     cur = _read_status()
     if _UPDATE_TASK and not _UPDATE_TASK.done():
-        return cur
+        return {"blocked": False, "active_agents": _get_active_agents(), "job": cur}
+    policy = restart_policy if restart_policy in ("ask", "wait", "force") else "ask"
+    active = _get_active_agents()
+    if policy == "ask" and active:
+        return {"blocked": True, "active_agents": active, "job": cur}
     src = source if source in ("auto", "github", "local") else "auto"
     ch = "stable" if channel == "stable" else "beta"
-    _UPDATE_TASK = asyncio.create_task(_run_self_update_worker(src, ch))
+    _UPDATE_TASK = asyncio.create_task(_run_self_update_worker(src, ch, "force" if policy == "force" else "wait"))
     await asyncio.sleep(0.05)
-    return _read_status()
+    return {"blocked": False, "active_agents": active, "job": _read_status()}
+
+
+def force_restart_waiting_update() -> dict[str, Any]:
+    global _FORCE_RESTART_NOW
+    _FORCE_RESTART_NOW = True
+    return get_update_job_status()
+
+
+def cancel_waiting_update() -> dict[str, Any]:
+    global _CANCEL_WAITING
+    _CANCEL_WAITING = True
+    return get_update_job_status()

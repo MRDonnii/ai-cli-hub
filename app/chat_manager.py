@@ -106,10 +106,67 @@ _MODELS_CACHE: tuple[float, dict[str, Any]] | None = None
 _MODELS_TTL = 600
 _RUNNING_PROCS: dict[str, asyncio.subprocess.Process] = {}
 _ACTIVE_RUNS: dict[str, dict[str, Any]] = {}
+_RUN_TASKS: dict[str, asyncio.Task[Any]] = {}
+_RUN_SUBSCRIBERS: dict[str, list[asyncio.Queue[str | None]]] = {}
 
 
 def get_active_run(chat_id: str) -> dict[str, Any] | None:
     return _ACTIVE_RUNS.get(chat_id)
+
+
+def get_active_runs_summary() -> list[dict[str, Any]]:
+    now = time.time()
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for cid, r in list(_ACTIVE_RUNS.items()):
+        seen.add(cid)
+        title = cid
+        try:
+            c = load_chat(cid)
+            if c and c.get("title"):
+                title = str(c["title"])
+        except Exception:
+            pass
+        out.append({
+            "chat_id": cid,
+            "title": title,
+            "provider": r.get("provider", ""),
+            "model": r.get("model", ""),
+            "status": r.get("status", "Arbejder..."),
+            "step_count": len(r.get("tasks") or []),
+            "elapsed_s": max(0, int(now - float(r.get("started_at") or now))),
+        })
+    for cid in list(_RUNNING_PROCS.keys()):
+        if cid not in seen:
+            out.append({
+                "chat_id": cid,
+                "title": cid,
+                "provider": "",
+                "model": "",
+                "status": "Arbejder...",
+                "step_count": 0,
+                "elapsed_s": 0,
+            })
+    return out
+
+
+def _classify_tool_step(name: str, detail: str = "") -> tuple[str, str, str]:
+    low = (name or "").lower()
+    if any(k in low for k in ("bash", "run_command", "command_execution", "shell", "terminal")):
+        return ("💻", "Kører kommando", "Kører kommando...")
+    if any(k in low for k in ("read_file", "file_read", "view_file")) or low == "read":
+        return ("📄", "Læser fil", "Læser filer...")
+    if any(k in low for k in ("edit", "write", "file_change", "replace", "patch")):
+        return ("✏️", "Redigerer fil", "Redigerer kode...")
+    if any(k in low for k in ("grep", "glob", "search", "find", "webfetch")):
+        return ("🔍", "Søger", "Søger i kode og data...")
+    if low.startswith("mcp") or "ha_" in low or "unifi_" in low or "mcp_tool" in low:
+        return ("🔌", name, f"Kalder {name}...")
+    if any(k in low for k in ("subagent", "agent", "swarm")):
+        return ("🤖", "Subagent", "Kører subagent...")
+    if any(k in low for k in ("step", "todo", "plan", "task")):
+        return ("📋", "Opdaterer plan", "Opdaterer arbejdsgang...")
+    return ("🔧", name or "Værktøj", f"Kører {name or 'værktøj'}...")
 
 
 def _find_bin(name: str) -> str:
@@ -304,14 +361,17 @@ def _resolve_agy_cli_target(model_id: str | None, effort: str | None) -> tuple[s
     raw_model = (model_id or "").strip() or (agy_prov.get("default_model") if agy_prov else "gemini-4-neon")
     raw_effort = (effort or "medium").strip().lower()
 
+    # 1. Direkte match på grupperet basis-model (fx "gemini-4-carbon" eller "gemini-pro-orchestrator-neon")
     if raw_model in agy_models:
         entry = agy_models[raw_model]
         variants = entry.get("variants") or {}
         if variants:
             chosen = _pick_closest_agy_effort(variants, raw_effort)
             return entry["id"], chosen, variants[chosen], None
+        # Standalone model uden effort-varianter (fx Orchestrator) — understøtter ikke --effort
         return entry["id"], "", entry["id"], None
 
+    # 2. Legacy fuldt variant-ID gemt på eksisterende chat (fx "gemini-4-carbon-high")
     m = re.match(r"^(.+)-(low|medium|high|xhigh|max)$", raw_model, re.I)
     if m:
         base_id, suffix_eff = m.group(1), m.group(2).lower()
@@ -323,6 +383,7 @@ def _resolve_agy_cli_target(model_id: str | None, effort: str | None) -> tuple[s
                 return entry["id"], chosen, variants[chosen], None
         return base_id, suffix_eff, raw_model, None
 
+    # 3. Ukendt model-ID
     if "orchestrator" in raw_model.lower():
         return raw_model, "", raw_model, None
     return raw_model, raw_effort, raw_model, (raw_effort or None)
@@ -568,14 +629,19 @@ def export_chat_markdown(chat_id: str) -> tuple[str, str]:
 
 
 def cancel_chat(chat_id: str) -> bool:
+    stopped = False
     proc = _RUNNING_PROCS.get(chat_id)
     if proc and proc.returncode is None:
         try:
             proc.terminate()
-            return True
+            stopped = True
         except Exception:
             pass
-    return False
+    task = _RUN_TASKS.get(chat_id)
+    if task and not task.done():
+        task.cancel()
+        stopped = True
+    return stopped
 
 
 IMAGE_EXT_RE = re.compile(r"\.(png|jpe?g|webp|gif|bmp|svg)$", re.I)
@@ -864,31 +930,61 @@ async def stream_chat_turn(
         return
 
     t0 = time.time()
-    full_text = ""
-    tools_log: list[dict[str, Any]] = []
-    thinking_parts: list[str] = []
-    new_session_id = existing_session_id
     used_model = agy_cli_model or active_model
-    usage_info: dict[str, Any] = {}
-    stderr_lines: list[str] = []
 
     run_state: dict[str, Any] = {
         "provider": active_provider,
         "model": active_model,
+        "effort": active_effort,
         "mode": active_mode,
         "started_at": t0,
         "status": "Starter agent...",
-        "tasks": [{"label": "Analyserer opgave og kontekst...", "done": False}],
+        "thinking": "",
+        "tasks": [{
+            "icon": "🧠",
+            "name": "Start",
+            "label": "Analyserer opgave og kontekst...",
+            "detail": "",
+            "done": False,
+            "started_at": t0,
+            "duration_ms": None,
+        }],
         "partial_text": "",
     }
     _ACTIVE_RUNS[chat_id] = run_state
 
-    def _push_run_task(label: str, status: str) -> None:
+    sub_q: asyncio.Queue[str | None] = asyncio.Queue()
+    _RUN_SUBSCRIBERS.setdefault(chat_id, []).append(sub_q)
+
+    def _broadcast(ev_dict: dict[str, Any]) -> None:
+        payload_str = f"data: {json.dumps(ev_dict)}\n\n"
+        for q in list(_RUN_SUBSCRIBERS.get(chat_id, [])):
+            q.put_nowait(payload_str)
+
+    def _finish_open_steps() -> None:
+        now_t = time.time()
         for s in run_state["tasks"]:
-            s["done"] = True
-        run_state["tasks"].append({"label": label, "done": False})
-        run_state["tasks"] = run_state["tasks"][-20:]
+            if not s.get("done"):
+                s["done"] = True
+                if s.get("started_at") and s.get("duration_ms") is None:
+                    s["duration_ms"] = max(0, int((now_t - float(s["started_at"])) * 1000))
+
+    def _push_run_task(label: str, status: str, icon: str = "🔧", name: str = "", detail: str = "") -> dict[str, Any]:
+        _finish_open_steps()
+        step = {
+            "icon": icon,
+            "name": name or label,
+            "label": label,
+            "detail": detail[:220],
+            "done": False,
+            "started_at": time.time(),
+            "duration_ms": None,
+        }
+        run_state["tasks"].append(step)
+        run_state["tasks"] = run_state["tasks"][-30:]
         run_state["status"] = status
+        _broadcast({"type": "step", "step": step, "status": status})
+        return step
 
     def _persist_session_id(sid: str | None) -> None:
         if not sid:
@@ -898,185 +994,245 @@ async def stream_chat_turn(
             ps[active_provider] = sid
             _save_chat(chat)
 
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            cwd=active_cwd,
-            env=env,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            limit=4 * 1024 * 1024,
-        )
-        _RUNNING_PROCS[chat_id] = proc
+    async def _execute_turn_bg() -> None:
+        nonlocal used_model
+        full_text = ""
+        tools_log: list[dict[str, Any]] = []
+        thinking_parts: list[str] = []
+        new_session_id = existing_session_id
+        usage_info: dict[str, Any] = {}
+        stderr_lines: list[str] = []
+        proc: asyncio.subprocess.Process | None = None
 
-        async def _read_stderr() -> None:
-            assert proc.stderr is not None
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                cwd=active_cwd,
+                env=env,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                limit=4 * 1024 * 1024,
+            )
+            _RUNNING_PROCS[chat_id] = proc
+
+            async def _read_stderr() -> None:
+                assert proc is not None and proc.stderr is not None
+                while True:
+                    line = await proc.stderr.readline()
+                    if not line:
+                        break
+                    stderr_lines.append(line.decode("utf-8", errors="replace"))
+
+            stderr_task = asyncio.create_task(_read_stderr())
+            assert proc.stdout is not None
+
             while True:
-                line = await proc.stderr.readline()
-                if not line:
+                raw_line = await proc.stdout.readline()
+                if not raw_line:
                     break
-                stderr_lines.append(line.decode("utf-8", errors="replace"))
+                line = raw_line.decode("utf-8", errors="replace").strip()
+                if not line:
+                    continue
+                try:
+                    ev = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
 
-        stderr_task = asyncio.create_task(_read_stderr())
-        assert proc.stdout is not None
+                # --- CLAUDE STREAM-JSON PARSER ---
+                if active_provider in ("claude-primary", "claude-secondary"):
+                    etype = ev.get("type")
+                    if etype == "system" and ev.get("subtype") == "init":
+                        new_session_id = ev.get("session_id") or new_session_id
+                        _persist_session_id(new_session_id)
+                        used_model = ev.get("model") or used_model
+                        _broadcast({"type": "meta", "model": used_model, "session_id": new_session_id})
+                    elif etype == "stream_event":
+                        inner = ev.get("event") or {}
+                        delta = inner.get("delta") or {}
+                        if delta.get("type") == "text_delta" and delta.get("text"):
+                            chunk = delta["text"]
+                            if not full_text:
+                                _push_run_task("Skriver svar til dig", "Skriver svar...", icon="✍️", name="Svar")
+                            full_text += chunk
+                            run_state["partial_text"] = full_text[-12000:]
+                            _broadcast({"type": "delta", "text": chunk})
+                        elif delta.get("type") == "thinking_delta" and delta.get("thinking"):
+                            tchunk = delta["thinking"]
+                            thinking_parts.append(tchunk)
+                            run_state["thinking"] = "".join(thinking_parts)[-4000:]
+                            run_state["status"] = "Tænker..."
+                            _broadcast({"type": "thinking", "text": tchunk})
+                    elif etype == "assistant":
+                        msg = ev.get("message") or {}
+                        used_model = msg.get("model") or used_model
+                        for blk in msg.get("content") or []:
+                            btype = blk.get("type")
+                            if btype == "tool_use":
+                                tname = str(blk.get("name", "tool"))
+                                tinp = str(blk.get("input", ""))[:300]
+                                titem = {"name": tname, "input": tinp}
+                                tools_log.append(titem)
+                                icon, cat_label, st_txt = _classify_tool_step(tname, tinp)
+                                _push_run_task(cat_label, st_txt, icon=icon, name=tname, detail=tinp[:140])
+                                _broadcast({"type": "tool", "tool": titem})
+                            elif btype == "text" and blk.get("text") and not full_text:
+                                full_text = blk["text"]
+                                run_state["partial_text"] = full_text[-12000:]
+                                _broadcast({"type": "delta", "text": full_text})
+                    elif etype == "result":
+                        new_session_id = ev.get("session_id") or new_session_id
+                        if ev.get("result") and not full_text:
+                            full_text = ev["result"]
+                            run_state["partial_text"] = full_text[-12000:]
+                            _broadcast({"type": "delta", "text": full_text})
+                        usage_info = ev.get("usage") or {}
+                        if ev.get("total_cost_usd") is not None:
+                            usage_info["cost_usd"] = round(float(ev["total_cost_usd"]), 4)
 
-        while True:
-            raw_line = await proc.stdout.readline()
-            if not raw_line:
-                break
-            line = raw_line.decode("utf-8", errors="replace").strip()
-            if not line:
-                continue
-            try:
-                ev = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-
-            # --- CLAUDE STREAM-JSON PARSER ---
-            if active_provider in ("claude-primary", "claude-secondary"):
-                etype = ev.get("type")
-                if etype == "system" and ev.get("subtype") == "init":
-                    new_session_id = ev.get("session_id") or new_session_id
-                    _persist_session_id(new_session_id)
-                    used_model = ev.get("model") or used_model
-                    yield f"data: {json.dumps({'type': 'meta', 'model': used_model, 'session_id': new_session_id})}\n\n"
-                elif etype == "stream_event":
-                    inner = ev.get("event") or {}
-                    delta = inner.get("delta") or {}
-                    if delta.get("type") == "text_delta" and delta.get("text"):
-                        chunk = delta["text"]
-                        if not full_text:
-                            _push_run_task("Skriver svar til dig", "Skriver svar...")
-                        full_text += chunk
-                        run_state["partial_text"] = full_text[-12000:]
-                        yield f"data: {json.dumps({'type': 'delta', 'text': chunk})}\n\n"
-                    elif delta.get("type") == "thinking_delta" and delta.get("thinking"):
-                        thinking_parts.append(delta["thinking"])
-                        yield f"data: {json.dumps({'type': 'thinking', 'text': delta['thinking']})}\n\n"
-                elif etype == "assistant":
-                    msg = ev.get("message") or {}
-                    used_model = msg.get("model") or used_model
-                    for blk in msg.get("content") or []:
-                        btype = blk.get("type")
-                        if btype == "tool_use":
-                            titem = {"name": blk.get("name", "tool"), "input": str(blk.get("input", ""))[:300]}
+                # --- CODEX EXEC --JSON PARSER ---
+                elif active_provider in ("codex", "codex-2"):
+                    etype = ev.get("type")
+                    if etype == "thread.started":
+                        new_session_id = ev.get("thread_id") or new_session_id
+                        _persist_session_id(new_session_id)
+                        _broadcast({"type": "meta", "model": used_model, "session_id": new_session_id})
+                    elif etype in ("item.completed", "item.started"):
+                        item = ev.get("item") or {}
+                        itype = str(item.get("type") or "")
+                        if itype == "agent_message" and item.get("text"):
+                            if not full_text:
+                                _push_run_task("Skriver svar til dig", "Skriver svar...", icon="✍️", name="Svar")
+                            chunk = item["text"]
+                            if full_text and not full_text.endswith("\n"):
+                                chunk = "\n\n" + chunk
+                            full_text += chunk
+                            run_state["partial_text"] = full_text[-12000:]
+                            _broadcast({"type": "delta", "text": chunk})
+                        elif itype == "reasoning" and item.get("text"):
+                            rtxt = str(item["text"])
+                            thinking_parts.append(rtxt + "\n")
+                            run_state["thinking"] = "".join(thinking_parts)[-4000:]
+                            run_state["status"] = "Tænker..."
+                            _broadcast({"type": "thinking", "text": rtxt + "\n"})
+                        elif etype == "item.started" and itype in ("command_execution", "mcp_tool_call", "file_change", "web_search"):
+                            detail = str(item.get("command") or item.get("tool") or item.get("path") or item.get("query") or "")[:300]
+                            titem = {"name": itype, "input": detail}
                             tools_log.append(titem)
-                            _push_run_task(f"{titem['name']}: {titem['input'][:70]}", f"Kører {titem['name']}...")
-                            yield f"data: {json.dumps({'type': 'tool', 'tool': titem})}\n\n"
-                        elif btype == "text" and blk.get("text") and not full_text:
-                            full_text = blk["text"]
-                            yield f"data: {json.dumps({'type': 'delta', 'text': full_text})}\n\n"
-                elif etype == "result":
-                    new_session_id = ev.get("session_id") or new_session_id
-                    if ev.get("result") and not full_text:
-                        full_text = ev["result"]
-                        yield f"data: {json.dumps({'type': 'delta', 'text': full_text})}\n\n"
-                    usage_info = ev.get("usage") or {}
-                    if ev.get("total_cost_usd") is not None:
-                        usage_info["cost_usd"] = round(float(ev["total_cost_usd"]), 4)
+                            icon, cat_label, st_txt = _classify_tool_step(itype, detail)
+                            _push_run_task(cat_label, st_txt, icon=icon, name=itype, detail=detail[:140])
+                            _broadcast({"type": "tool", "tool": titem})
+                        elif etype == "item.completed" and itype in ("command_execution", "mcp_tool_call", "file_change", "web_search"):
+                            _finish_open_steps()
+                    elif etype == "turn.completed":
+                        usage_info = ev.get("usage") or {}
 
-            # --- CODEX EXEC --JSON PARSER ---
-            elif active_provider in ("codex", "codex-2"):
-                etype = ev.get("type")
-                if etype == "thread.started":
-                    new_session_id = ev.get("thread_id") or new_session_id
-                    _persist_session_id(new_session_id)
-                    yield f"data: {json.dumps({'type': 'meta', 'model': used_model, 'session_id': new_session_id})}\n\n"
-                elif etype in ("item.completed", "item.started"):
-                    item = ev.get("item") or {}
-                    itype = item.get("type")
-                    if itype == "agent_message" and item.get("text"):
-                        chunk = item["text"]
-                        if full_text and not full_text.endswith("\n"):
-                            chunk = "\n\n" + chunk
-                        full_text += chunk
-                        yield f"data: {json.dumps({'type': 'delta', 'text': chunk})}\n\n"
-                    elif itype == "reasoning" and item.get("text"):
-                        thinking_parts.append(item["text"])
-                        yield f"data: {json.dumps({'type': 'thinking', 'text': item['text'] + '\n'})}\n\n"
-                    elif etype == "item.started" and itype in ("command_execution", "mcp_tool_call", "file_change"):
-                        titem = {
-                            "name": itype,
-                            "input": str(item.get("command") or item.get("tool") or item.get("path") or "")[:300],
-                        }
-                        tools_log.append(titem)
-                        yield f"data: {json.dumps({'type': 'tool', 'tool': titem})}\n\n"
-                elif etype == "turn.completed":
-                    usage_info = ev.get("usage") or {}
+                # --- ANTIGRAVITY (AGY) STREAM-JSON PARSER ---
+                elif active_provider == "agy":
+                    ename = ev.get("event")
+                    if ename == "init":
+                        new_session_id = ev.get("conversation_id") or new_session_id
+                        _persist_session_id(new_session_id)
+                        _broadcast({"type": "meta", "model": used_model, "session_id": new_session_id})
+                    elif ename == "step_update":
+                        su = ev.get("step_update") or {}
+                        stype = str(su.get("step_type", ""))
+                        sstate = str(su.get("state", "")).upper()
+                        if stype == "agent_response" and su.get("text_delta"):
+                            chunk = su["text_delta"]
+                            if not full_text:
+                                _push_run_task("Skriver svar til dig", "Skriver svar...", icon="✍️", name="Svar")
+                            full_text += chunk
+                            run_state["partial_text"] = full_text[-12000:]
+                            _broadcast({"type": "delta", "text": chunk})
+                        elif stype in ("thought", "thinking") and su.get("text_delta"):
+                            tchunk = su["text_delta"]
+                            thinking_parts.append(tchunk)
+                            run_state["thinking"] = "".join(thinking_parts)[-4000:]
+                            run_state["status"] = "Tænker..."
+                            _broadcast({"type": "thinking", "text": tchunk})
+                        elif stype not in ("user_input", "agent_response", "thought", "thinking", ""):
+                            detail = str(su.get("title") or su.get("tool_name") or su.get("summary") or "")[:300]
+                            if sstate == "ACTIVE":
+                                titem = {"name": stype, "input": detail}
+                                tools_log.append(titem)
+                                icon, cat_label, st_txt = _classify_tool_step(stype, detail)
+                                _push_run_task(detail or cat_label, st_txt, icon=icon, name=stype, detail=detail[:140])
+                                _broadcast({"type": "tool", "tool": titem})
+                            elif sstate in ("DONE", "COMPLETED", "ERROR", "FAILED"):
+                                _finish_open_steps()
+                    elif ename == "result":
+                        res = ev.get("result") or {}
+                        new_session_id = res.get("conversation_id") or new_session_id
+                        if res.get("response") and not full_text:
+                            full_text = res["response"]
+                            run_state["partial_text"] = full_text[-12000:]
+                            _broadcast({"type": "delta", "text": full_text})
+                        usage_info = res.get("usage") or {}
 
-            # --- ANTIGRAVITY (AGY) STREAM-JSON PARSER ---
-            elif active_provider == "agy":
-                ename = ev.get("event")
-                if ename == "init":
-                    new_session_id = ev.get("conversation_id") or new_session_id
-                    _persist_session_id(new_session_id)
-                    yield f"data: {json.dumps({'type': 'meta', 'model': used_model, 'session_id': new_session_id})}\n\n"
-                elif ename == "step_update":
-                    su = ev.get("step_update") or {}
-                    stype = su.get("step_type", "")
-                    if stype == "agent_response" and su.get("text_delta"):
-                        chunk = su["text_delta"]
-                        if not full_text:
-                            _push_run_task("Skriver svar til dig", "Skriver svar...")
-                        full_text += chunk
-                        run_state["partial_text"] = full_text[-12000:]
-                        yield f"data: {json.dumps({'type': 'delta', 'text': chunk})}\n\n"
-                    elif stype in ("thought", "thinking") and su.get("text_delta"):
-                        thinking_parts.append(su["text_delta"])
-                        run_state["status"] = "Tænker..."
-                        yield f"data: {json.dumps({'type': 'thinking', 'text': su['text_delta']})}\n\n"
-                    elif stype not in ("user_input", "agent_response", "thought", "thinking", "") and su.get("state") == "ACTIVE":
-                        titem = {"name": stype, "input": str(su.get("title") or su.get("tool_name") or "")[:300]}
-                        tools_log.append(titem)
-                        _push_run_task(f"{titem['name']}: {titem['input'][:70]}", f"Kører {titem['name']}...")
-                        yield f"data: {json.dumps({'type': 'tool', 'tool': titem})}\n\n"
-                elif ename == "result":
-                    res = ev.get("result") or {}
-                    new_session_id = res.get("conversation_id") or new_session_id
-                    if res.get("response") and not full_text:
-                        full_text = res["response"]
-                        yield f"data: {json.dumps({'type': 'delta', 'text': full_text})}\n\n"
-                    usage_info = res.get("usage") or {}
+            await proc.wait()
+            await stderr_task
+            rc = proc.returncode or 0
 
-        await proc.wait()
-        await stderr_task
-        rc = proc.returncode or 0
+            if not full_text and rc != 0:
+                err_txt = "".join(stderr_lines)[-1500:].strip() or f"CLI afsluttede med kode {rc}"
+                full_text = f"⚠️ Fejl fra {active_provider}:\n```\n{err_txt}\n```"
+                _broadcast({"type": "delta", "text": full_text})
 
-        if not full_text and rc != 0:
-            err_txt = "".join(stderr_lines)[-1500:].strip() or f"CLI afsluttede med kode {rc}"
-            full_text = f"⚠️ Fejl fra {active_provider}:\n```\n{err_txt}\n```"
-            yield f"data: {json.dumps({'type': 'delta', 'text': full_text})}\n\n"
+            _finish_open_steps()
+            duration_ms = int((time.time() - t0) * 1000)
+            asst_msg = {
+                "id": secrets.token_hex(4),
+                "role": "assistant",
+                "content": full_text.strip(),
+                "provider": active_provider,
+                "model": used_model,
+                "effort": active_effort,
+                "tools": tools_log,
+                "steps": run_state["tasks"],
+                "thinking": "".join(thinking_parts).strip()[:4000],
+                "duration_ms": duration_ms,
+                "usage": usage_info,
+                "created_at": int(time.time()),
+            }
+            chat["messages"].append(asst_msg)
+            chat["last_provider"] = active_provider
+            if new_session_id:
+                chat.setdefault("provider_sessions", {})[active_provider] = new_session_id
+            chat["updated_at"] = int(time.time())
+            _save_chat(chat)
 
-        duration_ms = int((time.time() - t0) * 1000)
-        asst_msg = {
-            "id": secrets.token_hex(4),
-            "role": "assistant",
-            "content": full_text.strip(),
-            "provider": active_provider,
-            "model": used_model,
-            "effort": active_effort,
-            "tools": tools_log,
-            "thinking": "".join(thinking_parts).strip()[:4000],
-            "duration_ms": duration_ms,
-            "usage": usage_info,
-            "created_at": int(time.time()),
-        }
-        chat["messages"].append(asst_msg)
-        chat["last_provider"] = active_provider
-        if new_session_id:
-            chat.setdefault("provider_sessions", {})[active_provider] = new_session_id
-        chat["updated_at"] = int(time.time())
-        _save_chat(chat)
+            _broadcast({"type": "done", "message": asst_msg, "title": chat["title"]})
+        except asyncio.CancelledError:
+            if proc and proc.returncode is None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+            raise
+        except Exception as exc:
+            _broadcast({"type": "error", "message": str(exc)})
+        finally:
+            _RUNNING_PROCS.pop(chat_id, None)
+            _ACTIVE_RUNS.pop(chat_id, None)
+            _RUN_TASKS.pop(chat_id, None)
+            for q in list(_RUN_SUBSCRIBERS.pop(chat_id, [])):
+                q.put_nowait(None)
 
-        yield f"data: {json.dumps({'type': 'done', 'message': asst_msg, 'title': chat['title']})}\n\n"
+    _RUN_TASKS[chat_id] = asyncio.create_task(_execute_turn_bg())
+
+    try:
+        while True:
+            chunk = await sub_q.get()
+            if chunk is None:
+                break
+            yield chunk
     except asyncio.CancelledError:
-        cancel_chat(chat_id)
-        raise
-    except Exception as exc:
-        yield f"data: {json.dumps({'type': 'error', 'message': str(exc)})}\n\n"
+        # Browseren lukkede eller trykkede F5 — lad baggrundsopgaven fortsætte uforstyrret!
+        return
     finally:
-        _RUNNING_PROCS.pop(chat_id, None)
-        _ACTIVE_RUNS.pop(chat_id, None)
+        subs = _RUN_SUBSCRIBERS.get(chat_id)
+        if subs and sub_q in subs:
+            subs.remove(sub_q)
 
 
 async def stream_team_turn(

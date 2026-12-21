@@ -357,6 +357,7 @@
     chatState.unreadChatIds.delete(cid);
     const data = await api(`/api/chats/${cid}`);
     chatState.activeChatId = cid;
+    try { localStorage.setItem('aihub_active_chat_id', cid); } catch {}
     chatState.activeChat = data.chat;
     chatState.lastMsgCountByChat[cid] = (data.chat.messages || []).length;
     if (data.active_run) {
@@ -367,6 +368,7 @@
           mode: data.active_run.mode || 'auto',
           startedAt: (data.active_run.started_at || (Date.now() / 1000)) * 1000,
           status: data.active_run.status || 'Arbejder...',
+          thinking: data.active_run.thinking || '',
           tasks: data.active_run.tasks || [],
           text: data.active_run.partial_text || '',
         };
@@ -430,6 +432,30 @@
     $('chat-input')?.focus();
   }
 
+  function renderWorkflowStepRow(s) {
+    const icon = s.icon || (s.done ? '✅' : '⏳');
+    const stIcon = s.done ? '<span style="color:#4ade80;">✓</span>' : '<span>⏳</span>';
+    const dur = (typeof s.duration_ms === 'number' && s.duration_ms > 0)
+      ? `<span class="wf-step-dur">${(s.duration_ms / 1000).toFixed(1)}s</span>`
+      : '';
+    const detail = s.detail && s.detail !== s.label
+      ? `<div class="wf-step-detail" title="${esc(s.detail)}">${esc(s.detail)}</div>`
+      : '';
+    return `
+      <div class="live-task-item ${s.done ? 'done' : 'active'}">
+        ${stIcon}
+        <div class="wf-step-body">
+          <div class="wf-step-title">
+            <span>${esc(icon)}</span>
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(s.label || s.name || 'Trin')}</span>
+            ${dur}
+          </div>
+          ${detail}
+        </div>
+      </div>
+    `;
+  }
+
   function renderMessageBubble(m) {
     const isUser = m.role === 'user';
     const p = providerInfo(m.provider);
@@ -449,10 +475,23 @@
     }
 
     let toolsHtml = '';
-    if (!isUser && ((m.tools && m.tools.length) || m.thinking)) {
-      const items = (m.tools || []).map((t) => `<div>🔧 <strong>${esc(t.name)}</strong> ${esc(t.input || '')}</div>`).join('');
-      const think = m.thinking ? `<div style="white-space:pre-wrap;margin-top:4px;opacity:0.85;">💭 ${esc(m.thinking)}</div>` : '';
-      toolsHtml = `<details class="msg-tools"><summary>Trin &amp; værktøjer (${(m.tools || []).length})</summary><div class="msg-tools-list">${items}${think}</div></details>`;
+    if (!isUser) {
+      const steps = Array.isArray(m.steps) && m.steps.length
+        ? m.steps.map((s) => ({ ...s, done: true }))
+        : (m.tools || []).map((t) => ({ icon: '🔧', label: t.name, detail: t.input || '', done: true }));
+      if (steps.length || m.thinking) {
+        const durTxt = m.duration_ms ? ` · ${(m.duration_ms / 1000).toFixed(1)}s` : '';
+        const thinkHtml = m.thinking
+          ? `<details class="ag-wf-think"><summary>💭 Tankegang</summary><div class="ag-wf-think-body">${esc(m.thinking)}</div></details>`
+          : '';
+        toolsHtml = `
+          <details class="ag-wf-done">
+            <summary>🧭 Arbejdsgang · ${steps.length} trin${durTxt}</summary>
+            <div class="live-task-list">${steps.map(renderWorkflowStepRow).join('')}</div>
+            ${thinkHtml}
+          </details>
+        `;
+      }
     }
 
     let attHtml = '';
@@ -483,12 +522,13 @@
   function renderActiveRunBlock(run) {
     const p = providerInfo(run.provider);
     const elapsed = Math.max(0, (Date.now() - (run.startedAt || Date.now())) / 1000).toFixed(1);
-    const tasksHtml = (run.tasks || []).map((s) => `
-      <div class="live-task-item ${s.done ? 'done' : 'active'}">
-        <span>${s.done ? '✅' : '⏳'}</span>
-        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(s.label)}</span>
-      </div>
-    `).join('');
+    const tasks = run.tasks || [];
+    const tasksHtml = tasks.length
+      ? tasks.map(renderWorkflowStepRow).join('')
+      : renderWorkflowStepRow({ icon: '🧠', label: 'Analyserer opgave og kontekst...', done: false });
+    const thinkHtml = run.thinking
+      ? `<details class="ag-wf-think" open><summary>💭 Tankegang</summary><div class="ag-wf-think-body" id="live-think-body">${esc(run.thinking)}</div></details>`
+      : `<details class="ag-wf-think hidden" id="live-think-wrap"><summary>💭 Tankegang</summary><div class="ag-wf-think-body" id="live-think-body"></div></details>`;
     return `
       <div class="msg-row assistant" id="live-run-row">
         <div class="msg-head">
@@ -499,11 +539,13 @@
             <div class="live-act-head">
               <span class="pulse-dot"></span>
               <span id="live-status">${esc(run.status || 'Arbejder...')}</span>
+              <span class="badge badge-muted" id="live-step-count" style="font-size:10.5px;">${tasks.length || 1} trin</span>
               <span class="live-act-timer" id="live-timer">${elapsed}s</span>
             </div>
             <div class="live-task-list" id="live-task-list">
-              ${tasksHtml || '<div class="live-task-item active"><span>⏳</span><span>Analyserer opgave og kontekst...</span></div>'}
+              ${tasksHtml}
             </div>
+            ${thinkHtml}
           </div>
           <div class="md-body" id="live-md">${run.text ? renderMarkdown(run.text) : ''}</div>
         </div>
@@ -661,7 +703,8 @@
       mode,
       startedAt: Date.now(),
       status: 'Starter agent...',
-      tasks: [{ label: 'Analyserer opgave og kontekst...', done: false }],
+      thinking: '',
+      tasks: [{ icon: '🧠', name: 'Start', label: 'Analyserer opgave og kontekst...', detail: '', done: false }],
       text: '',
     };
     chatState.activeRuns[runChatId] = runObj;
@@ -681,24 +724,21 @@
       renderMessages();
     }
 
-    const timerHandle = setInterval(() => {
-      if (chatState.activeChatId !== runChatId) return;
-      const el = $('live-timer');
-      if (el) el.textContent = `${((Date.now() - runObj.startedAt) / 1000).toFixed(1)}s`;
-    }, 200);
-
     function syncLiveDom() {
       if (chatState.activeChatId !== runChatId) return;
       const st = $('live-status');
       if (st) st.textContent = runObj.status;
+      const sc = $('live-step-count');
+      if (sc) sc.textContent = `${runObj.tasks.length || 1} trin`;
       const listEl = $('live-task-list');
       if (listEl) {
-        listEl.innerHTML = runObj.tasks.map((s) => `
-          <div class="live-task-item ${s.done ? 'done' : 'active'}">
-            <span>${s.done ? '✅' : '⏳'}</span>
-            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(s.label)}</span>
-          </div>
-        `).join('');
+        listEl.innerHTML = runObj.tasks.map(renderWorkflowStepRow).join('');
+      }
+      const tw = $('live-think-wrap');
+      const tb = $('live-think-body');
+      if (runObj.thinking && tb) {
+        if (tw) { tw.classList.remove('hidden'); tw.open = true; }
+        tb.textContent = runObj.thinking;
       }
       const md = $('live-md');
       if (md && runObj.text) md.innerHTML = renderMarkdown(runObj.text);
@@ -706,9 +746,9 @@
       if (box) box.scrollTop = box.scrollHeight;
     }
 
-    function pushLiveTask(label, statusTxt) {
+    function pushLiveTask(label, statusTxt, icon = '🔧', detail = '') {
       runObj.tasks.forEach((s) => { s.done = true; });
-      runObj.tasks.push({ label, done: false });
+      runObj.tasks.push({ icon, label, detail, done: false });
       if (statusTxt) runObj.status = statusTxt;
       syncLiveDom();
     }
@@ -742,16 +782,24 @@
           if (!line.startsWith('data:')) continue;
           const ev = JSON.parse(line.slice(5).trim());
           if (ev.type === 'start' && ev.switched_provider) {
-            pushLiveTask('Overtager kontekst fra forrige model', 'Overtager kontekst...');
+            pushLiveTask('Overtager kontekst fra forrige model', 'Overtager kontekst...', '🔄');
+          } else if (ev.type === 'step' && ev.step) {
+            runObj.tasks.forEach((s) => { s.done = true; });
+            runObj.tasks.push(ev.step);
+            if (ev.status) runObj.status = ev.status;
+            syncLiveDom();
           } else if (ev.type === 'delta') {
-            if (!runObj.text) pushLiveTask('Skriver svar til dig', 'Skriver svar...');
+            if (!runObj.text) pushLiveTask('Skriver svar til dig', 'Skriver svar...', '✍️');
             runObj.text += ev.text;
             runObj.status = 'Skriver svar...';
             syncLiveDom();
           } else if (ev.type === 'tool') {
-            const tlabel = `${ev.tool.name}${ev.tool.input ? ': ' + ev.tool.input.slice(0, 70) : ''}`;
-            pushLiveTask(tlabel, `Kører ${ev.tool.name}...`);
+            // Håndteres allerede af structured 'step'-event hvis sendt
+            if (!runObj.tasks.some((s) => !s.done && s.name === ev.tool?.name)) {
+              pushLiveTask(ev.tool.name, `Kører ${ev.tool.name}...`, '🔧', (ev.tool.input || '').slice(0, 140));
+            }
           } else if (ev.type === 'thinking') {
+            runObj.thinking = ((runObj.thinking || '') + (ev.text || '')).slice(-4000);
             runObj.status = 'Tænker...';
             syncLiveDom();
           } else if (ev.type === 'error') {
@@ -773,7 +821,6 @@
         syncLiveDom();
       }
     } finally {
-      clearInterval(timerHandle);
       delete chatState.activeRuns[runChatId];
       chatState.streamingChats.delete(runChatId);
       if (chatState.abortByChat[runChatId] === ac) {
@@ -954,7 +1001,10 @@
     await Promise.allSettled([loadCatalog(false), loadChatProjects(), loadChats(), loadSkills()]);
     populateChatProjects();
     if (chatState.chats.length && !chatState.activeChatId) {
-      await window.__openChat(chatState.chats[0].id);
+      let savedId = null;
+      try { savedId = localStorage.getItem('aihub_active_chat_id'); } catch {}
+      const target = (savedId && chatState.chats.some((c) => c.id === savedId)) ? savedId : chatState.chats[0].id;
+      await window.__openChat(target);
     } else {
       renderMessages();
     }
@@ -1206,7 +1256,16 @@
   });
   if ($('app-shell')) obs.observe($('app-shell'), { attributes: true, attributeFilter: ['class'] });
 
-  // Automatisk live-synk af aktiv chat, igangværende server-proces (active_run) + samtaleliste (hvert 2,5 sek)
+  // Global live timer for aktiv kørsel (virker også efter F5 / fuld refresh!)
+  setInterval(() => {
+    const cid = chatState.activeChatId;
+    const run = cid ? chatState.activeRuns[cid] : null;
+    if (!run) return;
+    const el = $('live-timer');
+    if (el) el.textContent = `${Math.max(0, (Date.now() - (run.startedAt || Date.now())) / 1000).toFixed(1)}s`;
+  }, 250);
+
+  // Automatisk live-synk af aktiv chat, igangværende server-proces (active_run) + samtaleliste (hvert 1,5 sek)
   setInterval(async () => {
     if (document.hidden) return;
     const chatView = $('view-chat');
@@ -1230,7 +1289,7 @@
         if (badge) badge.textContent = newChats.length;
         renderChatThreads();
       }
-      // Opdatér aktiv chat + serverens live active_run (hvis vi ikke selv ejer SSE-streamen for denne chat)
+      // Opdatér aktiv chat + serverens live active_run (hvis vi ikke selv ejer SSE-streamen for denne chat, fx efter F5!)
       if (chatState.activeChatId && !chatState.streamingChats.has(chatState.activeChatId)) {
         const cid = chatState.activeChatId;
         const cdata = await api(`/api/chats/${cid}`);
@@ -1246,10 +1305,13 @@
             mode: srvRun.mode || 'auto',
             startedAt: (srvRun.started_at || (Date.now() / 1000)) * 1000,
             status: srvRun.status || 'Arbejder...',
+            thinking: srvRun.thinking || '',
             tasks: srvRun.tasks || [],
             text: srvRun.partial_text || '',
           };
-          if (!prevRun || prevRun.status !== nextRun.status || prevRun.text !== nextRun.text || (prevRun.tasks?.length || 0) !== nextRun.tasks.length) {
+          const prevTaskSig = JSON.stringify(prevRun?.tasks || []);
+          const nextTaskSig = JSON.stringify(nextRun.tasks || []);
+          if (!prevRun || prevRun.status !== nextRun.status || prevRun.text !== nextRun.text || prevRun.thinking !== nextRun.thinking || prevTaskSig !== nextTaskSig) {
             chatState.activeRuns[cid] = nextRun;
             runChanged = true;
           }
@@ -1282,5 +1344,5 @@
         }
       }
     } catch {}
-  }, 2500);
+  }, 1500);
 })();

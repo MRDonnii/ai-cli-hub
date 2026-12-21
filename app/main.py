@@ -97,7 +97,9 @@ from app.rc_manager import (
 )
 from app.self_update import (
     APP_VERSION,
+    cancel_waiting_update,
     check_hub_update,
+    force_restart_waiting_update,
     get_update_job_status,
     start_hub_self_update,
 )
@@ -311,6 +313,7 @@ class HistoryBulkBody(BaseModel):
 class HubUpdateBody(BaseModel):
     source: str = "auto"
     channel: str = "beta"
+    restart_policy: str = "ask"
 
 
 # --- Root & Health ---
@@ -478,8 +481,21 @@ async def api_hub_update_check(
 
 @app.post("/api/hub/update")
 async def api_hub_update_start(body: HubUpdateBody, _user: str = Depends(get_current_user)):
-    job = await start_hub_self_update(source=body.source, channel=body.channel)
-    return {"job": job}
+    return await start_hub_self_update(
+        source=body.source,
+        channel=body.channel,
+        restart_policy=body.restart_policy,
+    )
+
+
+@app.post("/api/hub/update/force-restart")
+async def api_hub_update_force_restart(_user: str = Depends(get_current_user)):
+    return force_restart_waiting_update()
+
+
+@app.post("/api/hub/update/cancel")
+async def api_hub_update_cancel(_user: str = Depends(get_current_user)):
+    return cancel_waiting_update()
 
 
 @app.get("/api/hub/update/status")
