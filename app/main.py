@@ -61,6 +61,7 @@ from app.companion_manager import (
 )
 from app.cli_manager import get_accounts_status, get_cli_status, start_cli_update
 from app.history_manager import (
+    auto_categorize_and_sync_all,
     auto_sync_latest_to_chats,
     import_history_item,
     import_recent_bulk,
@@ -594,6 +595,11 @@ async def api_chat_models(refresh: bool = False, _user: str = Depends(get_curren
 @app.get("/api/chats")
 async def api_chats_list(_user: str = Depends(get_current_user)):
     return {"chats": await asyncio.to_thread(list_chats)}
+
+
+@app.post("/api/chats/auto-categorize")
+async def api_chats_auto_categorize(recategorize_all: bool = False, _user: str = Depends(get_current_user)):
+    return await asyncio.to_thread(auto_categorize_and_sync_all, 35, recategorize_all)
 
 
 @app.post("/api/chats")

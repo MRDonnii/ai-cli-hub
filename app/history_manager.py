@@ -21,7 +21,7 @@ _SYNC_TASK: asyncio.Task[Any] | None = None
 
 
 def _decode_claude_dir_name(name: str) -> str:
-    # F.eks. "-home-admin-projects-Server" -> "/home/aihub/projects/Server"
+    # F.eks. "-home-donnii-projects-Th-Beast" -> "/home/aihub/projects/Th-Beast"
     if not name.startswith("-"):
         return str(HOME / "projects")
     guess = "/" + name[1:].replace("-", "/")
@@ -461,6 +461,7 @@ def sync_chat_from_disk(chat: dict[str, Any]) -> dict[str, Any]:
 
     if chat.get("id") in _RUNNING_PROCS:
         return chat
+    # Overskriv ikke native multi-provider AI CLI Hub-chats med en enkelt CLI-log
     if not chat.get("imported_uid") or len(chat.get("provider_sessions") or {}) > 1:
         return chat
     resolved = _resolve_source_file(chat)
@@ -490,14 +491,66 @@ def sync_chat_from_disk(chat: dict[str, Any]) -> dict[str, Any]:
     return chat
 
 
-def auto_sync_latest_to_chats(limit: int = 20) -> None:
-    """Kører i baggrundstråd: holder Chat-Agent opdateret uden nogensinde at blokere HTTP-requests."""
-    from app.chat_manager import _ACTIVE_RUNS, _RUNNING_PROCS
+def infer_project_id(cwd: str, title: str = "", projects: list[dict[str, Any]] | None = None) -> str:
+    """Matcher en samtale automatisk til det mest relevante projekt ud fra mappe og titel."""
+    from app.chat_manager import list_chat_projects
+
+    projs = projects if projects is not None else list_chat_projects()
+    proj_ids = {p["id"] for p in projs}
+    cwd_low = (cwd or "").strip().lower()
+    title_low = (title or "").strip().lower()
+    hay = f"{cwd_low} {title_low}"
+
+    # 1. Direkte match på specifik projektmappe (spring brede rod-mapper som /home/.../projects over først)
+    for p in projs:
+        pcwd = str(p.get("cwd") or "").strip().lower().rstrip("/")
+        if not pcwd or pcwd.endswith("/projects") or pcwd == str(HOME).lower():
+            continue
+        if cwd_low == pcwd or cwd_low.startswith(pcwd + "/"):
+            return p["id"]
+
+    # 2. Smart nøgleords-matching (Home Assistant, Server & Docker, Apps & Udvikling)
+    if "ha" in proj_ids and any(k in hay for k in (
+        "home assistant", "home-assistant", "/ha", "hacs", "lovelace", "zigbee", "z2m",
+        "dantherm", "qlima", "varmepumpe", "spisestue", "skærm", "sensor", "automation",
+        "brændeovn", "braendeovn", "ev-smart", "ev ledger", "sparetilstand", "radar",
+        "hue", "lysstyring", "ha-smart", "ha-ev", "elpris",
+    )):
+        return "ha"
+
+    if "server" in proj_ids and any(k in hay for k in (
+        "unraid", "docker", "caddy", "adguard", "unifi", "tailscale",
+        "ups", "nut", "proxmox", "unbound", "dns", "nas", "netværk", "server",
+    )):
+        return "server"
+
+    if "apps" in proj_ids and any(k in hay for k in (
+        "ai cli hub", "ai-cli-hub", "ma spotify", "music assistant", "fleetdeck",
+        "goxlr", "/codex", "/work", "desktop", "electron", "widget",
+        "firmware", "github", "moving cli", "macos", "windows",
+    )):
+        return "apps"
+
+    return "general" if "general" in proj_ids else ""
+
+
+def auto_sync_latest_to_chats(limit: int = 25) -> None:
+    """Kører i baggrundstråd: holder Chat-Agent opdateret på tværs af ALLE udbydere uden at blokere HTTP-requests."""
+    from app.chat_manager import _ACTIVE_RUNS, _RUNNING_PROCS, list_chat_projects
 
     try:
-        items = get_history_index(force_refresh=True)[:limit]
+        all_items = get_history_index(force_refresh=True)
     except Exception:
         return
+
+    # Hent balanceret op til `limit` nyeste samtaler PR. udbyder så Claude (begge konti), Codex/GPT og Antigravity alle kommer med!
+    per_prov_count: dict[str, int] = {}
+    items: list[dict[str, Any]] = []
+    for it in all_items:
+        p = it.get("provider") or ""
+        if per_prov_count.get(p, 0) < limit:
+            per_prov_count[p] = per_prov_count.get(p, 0) + 1
+            items.append(it)
 
     existing_by_uid: dict[str, dict[str, Any]] = {}
     if CHATS_DIR.exists():
@@ -509,6 +562,7 @@ def auto_sync_latest_to_chats(limit: int = 20) -> None:
             except Exception:
                 continue
 
+    projects = list_chat_projects()
     active_providers = {str(r.get("provider") or "") for r in _ACTIVE_RUNS.values()}
     now = int(time.time())
 
@@ -522,6 +576,8 @@ def auto_sync_latest_to_chats(limit: int = 20) -> None:
                 ex["source_path"] = it.get("source_path") or ex.get("source_path")
                 if it["title"] and not ex.get("custom_title") and ex.get("title") != it["title"]:
                     ex["title"] = it["title"]
+                if not ex.get("project_id"):
+                    ex["project_id"] = infer_project_id(ex.get("cwd", ""), ex.get("title", ""), projects)
                 sync_chat_from_disk(ex)
         else:
             if it.get("provider") in active_providers and (now - int(it.get("updated_at") or 0)) < 30:
@@ -530,6 +586,31 @@ def auto_sync_latest_to_chats(limit: int = 20) -> None:
                 import_history_item(uid)
             except Exception:
                 continue
+
+
+def auto_categorize_and_sync_all(per_provider: int = 35, recategorize_all: bool = False) -> dict[str, int]:
+    """Importerer manglende samtaler fra alle CLI'er (Claude, Codex/GPT, Antigravity) og sorterer dem i projekter."""
+    from app.chat_manager import list_chat_projects
+
+    auto_sync_latest_to_chats(limit=per_provider)
+    projects = list_chat_projects()
+    categorized = 0
+    total = 0
+    if CHATS_DIR.exists():
+        for f in CHATS_DIR.glob("*.json"):
+            try:
+                c = json.loads(f.read_text(encoding="utf-8"))
+                total += 1
+                cur = c.get("project_id") or ""
+                if recategorize_all or not cur:
+                    target = infer_project_id(c.get("cwd", ""), c.get("title", ""), projects)
+                    if target and target != cur:
+                        c["project_id"] = target
+                        _save_chat(c)
+                        categorized += 1
+            except Exception:
+                continue
+    return {"total": total, "categorized": categorized}
 
 
 async def _history_sync_loop() -> None:
@@ -589,6 +670,7 @@ def import_history_item(uid: str) -> dict[str, Any]:
         "provider": item["provider"],
         "model": "",
         "effort": "medium",
+        "project_id": infer_project_id(item["cwd"], item["title"]),
         "created_at": item["updated_at"],
         "updated_at": item["updated_at"],
         "last_provider": item["provider"],

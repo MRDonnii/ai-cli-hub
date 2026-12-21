@@ -9,7 +9,7 @@
   <meta name="theme-color" content="#0b0f17" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <link rel="stylesheet" href="/static/bundle.css?v=434" />
+  <link rel="stylesheet" href="/static/bundle.css?v=440" />
 </head>
 <body>
   <div id="boot-splash" style="position:fixed;inset:0;display:grid;place-items:center;background:#0b0f17;color:#94a3b8;font:14px system-ui,sans-serif;z-index:999;">
@@ -52,6 +52,7 @@
       </div>
 
       <nav class="nav">
+        <div class="nav-section">Arbejdsrum</div>
         <button class="nav-item active" data-view="dashboard" title="Oversigt">
           <span class="nav-ic">⚡</span><span>Oversigt</span>
         </button>
@@ -63,6 +64,12 @@
           <span class="nav-ic">🗂️</span><span>Alle Samtaler</span>
           <span class="pill" id="nav-hist-count">0</span>
         </button>
+        <button class="nav-item" data-view="terminal" title="Terminal">
+          <span class="nav-ic">⌘</span><span>Terminal</span>
+          <span class="pill" id="nav-sess-count">0</span>
+        </button>
+
+        <div class="nav-section">Værktøj &amp; AI</div>
         <button class="nav-item" data-view="usage" title="Forbrug &amp; Abonnementer">
           <span class="nav-ic">📊</span><span>Forbrug &amp; Abn.</span>
         </button>
@@ -75,10 +82,11 @@
         <button class="nav-item" data-view="schedules" title="Planlagte opgaver">
           <span class="nav-ic">🕒</span><span>Planlagt</span>
         </button>
-        <button class="nav-item" data-view="terminal" title="Terminal">
-          <span class="nav-ic">⌘</span><span>Terminal</span>
-          <span class="pill" id="nav-sess-count">0</span>
+        <button class="nav-item" data-view="projects" title="Projekter">
+          <span class="nav-ic">📁</span><span>Projekter</span>
         </button>
+
+        <div class="nav-section">System</div>
         <button class="nav-item" data-view="remote" title="Remote Control">
           <span class="nav-ic">📡</span><span>Remote Control</span>
           <span class="pill" id="nav-rc-count">0</span>
@@ -86,12 +94,9 @@
         <button class="nav-item" data-view="accounts" title="Konti &amp; Login">
           <span class="nav-ic">🔑</span><span>Konti &amp; Login</span>
         </button>
-        <button class="nav-item" data-view="updates" title="CLI-opdateringer">
-          <span class="nav-ic">⬆</span><span>CLI-opdateringer</span>
+        <button class="nav-item" data-view="updates" title="Opdateringer">
+          <span class="nav-ic">⬆</span><span>Opdateringer</span>
           <span class="pill pill-warn hidden" id="nav-upd-badge">!</span>
-        </button>
-        <button class="nav-item" data-view="projects" title="Projekter">
-          <span class="nav-ic">📁</span><span>Projekter</span>
         </button>
         <button class="nav-item" data-view="settings" title="Indstillinger">
           <span class="nav-ic">⚙</span><span>Indstillinger</span>
@@ -185,6 +190,16 @@
             <div class="chat-sidebar-head">
               <button class="btn btn-primary btn-sm" style="flex:1;" id="chat-new-btn">+ Ny opgave</button>
               <button class="btn btn-ghost btn-sm" id="chat-new-proj-btn" title="Opret nyt projekt">📁+</button>
+              <button class="btn btn-ghost btn-sm" id="chat-autosort-btn" title="Hent manglende samtaler fra Claude/GPT/Antigravity og sortér i projekter">✨</button>
+            </div>
+            <div class="chat-filter-bar">
+              <input id="chat-search-input" class="input chat-search-input" type="search" placeholder="🔍 Søg samtaler..." />
+              <div class="chat-prov-pills" id="chat-prov-pills">
+                <button type="button" class="prov-pill active" data-prov="all">Alle</button>
+                <button type="button" class="prov-pill" data-prov="claude">Claude</button>
+                <button type="button" class="prov-pill" data-prov="codex">GPT</button>
+                <button type="button" class="prov-pill" data-prov="agy">Agy</button>
+              </div>
             </div>
             <div class="chat-thread-list" id="chat-thread-list"></div>
           </aside>
@@ -806,6 +821,6 @@
   <script src="/static/vendor/xterm.js" defer></script>
   <script src="/static/vendor/addon-fit.js" defer></script>
   <script src="/static/vendor/addon-web-links.js" defer></script>
-  <script src="/static/bundle.js?v=434" defer></script>
+  <script src="/static/bundle.js?v=440" defer></script>
 </body>
 </html>

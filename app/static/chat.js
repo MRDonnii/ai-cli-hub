@@ -5,6 +5,8 @@
     catalog: { providers: [] },
     chatProjects: [],
     collapsedProjects: new Set(),
+    filterQuery: '',
+    filterProvider: 'all',
     chats: [],
     activeChatId: null,
     activeChat: null,
@@ -241,8 +243,18 @@
     renderChatThreads();
   }
 
+  function shortProvTag(provId) {
+    if (provId === 'claude-primary' || provId === 'claude-primary') return { label: 'Claude', color: '#d97757' };
+    if (provId === 'claude-mols' || provId === 'claude-secondary') return { label: 'Claude 2', color: '#c084fc' };
+    if (provId === 'codex') return { label: 'GPT', color: '#10a37f' };
+    if (provId === 'codex-2') return { label: 'GPT 2', color: '#14b8a6' };
+    if (provId === 'agy') return { label: 'Agy', color: '#60a5fa' };
+    return { label: provId || 'AI', color: '#94a3b8' };
+  }
+
   function renderThreadItem(c) {
     const p = providerInfo(c.provider);
+    const tag = shortProvTag(c.provider);
     const isUnread = chatState.unreadChatIds.has(c.id) && c.id !== chatState.activeChatId;
     const isRun = !!c.running || isChatBusy(c.id);
     const qLen = (chatState.queuesByChat[c.id] || []).length;
@@ -257,10 +269,13 @@
            onclick="window.__openChat('${esc(c.id)}')">
         <div style="min-width:0;flex:1;">
           <div class="chat-thread-title" style="display:flex;align-items:center;gap:6px;">
-            <span style="color:${esc(p?.color || '#60a5fa')}">●</span>
+            <span style="color:${esc(p?.color || tag.color)}">●</span>
             <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(c.title)}</span>
           </div>
-          <div class="chat-thread-meta">${esc(c.model || c.provider)} · ${c.message_count} besk.${qLen ? ` · <strong style="color:#f59e0b;">📥 ${qLen} i kø</strong>` : ''}${isUnread ? ' · <strong style="color:#60a5fa;">Nyt svar</strong>' : ''}</div>
+          <div class="chat-thread-meta">
+            <span class="thread-prov-tag" style="border-left:2px solid ${esc(tag.color)};">${esc(tag.label)}</span>
+            ${c.message_count} besk.${qLen ? ` · <strong style="color:#f59e0b;">📥 ${qLen} i kø</strong>` : ''}${isUnread ? ' · <strong style="color:#60a5fa;">Nyt svar</strong>' : ''}
+          </div>
         </div>
         ${badgeDot}
         <button class="chat-thread-del" onclick="event.stopPropagation(); window.__deleteChat('${esc(c.id)}')" title="Slet">✕</button>
@@ -268,21 +283,38 @@
     `;
   }
 
+  function matchesThreadFilter(c) {
+    const fp = chatState.filterProvider || 'all';
+    if (fp === 'claude' && !(c.provider || '').startsWith('claude')) return false;
+    if (fp === 'codex' && !(c.provider || '').startsWith('codex')) return false;
+    if (fp === 'agy' && c.provider !== 'agy') return false;
+    const q = (chatState.filterQuery || '').trim().toLowerCase();
+    if (q) {
+      const hay = `${c.title || ''} ${c.model || ''} ${c.provider || ''} ${c.cwd || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  }
+
   function renderChatThreads() {
     const el = $('chat-thread-list');
     if (!el) return;
+    const filtered = chatState.chats.filter(matchesThreadFilter);
     const groups = [
       ...chatState.chatProjects.map((p) => ({
         id: p.id, name: p.name, icon: p.icon || '📁', color: p.color || '#60a5fa', cwd: p.cwd || '',
       })),
-      { id: '', name: 'Uden projekt', icon: '💬', color: '#94a3b8', cwd: '' },
+      { id: '', name: 'Uden projekt', icon: '📥', color: '#94a3b8', cwd: '' },
     ];
 
     el.innerHTML = groups.map((g) => {
-      const items = chatState.chats.filter((c) => (c.project_id || '') === g.id);
-      const isCol = chatState.collapsedProjects.has(g.id);
+      const items = filtered.filter((c) => (c.project_id || '') === g.id);
+      // Skjul tom "Uden projekt"-gruppe hvis alt er pænt kategoriseret
+      if (g.id === '' && items.length === 0) return '';
+      if ((chatState.filterQuery || chatState.filterProvider !== 'all') && items.length === 0) return '';
+      const isCol = chatState.collapsedProjects.has(g.id) && !chatState.filterQuery;
       return `
-        <div class="proj-group ${isCol ? 'collapsed' : ''}" data-proj="${esc(g.id)}">
+        <div class="proj-group ${isCol ? 'collapsed' : ''}" data-proj="${esc(g.id)}" style="--proj-color:${esc(g.color)};">
           <div class="proj-group-head"
                onclick="window.__toggleProjGroup('${esc(g.id)}')"
                ${g.id ? `oncontextmenu="window.__projCtxMenu(event, '${esc(g.id)}')"` : ''}
@@ -300,7 +332,7 @@
           </div>
         </div>
       `;
-    }).join('');
+    }).join('') || '<div class="muted" style="padding:12px;font-size:12px;">Ingen samtaler matcher filteret.</div>';
   }
 
   window.__toggleProjGroup = (pid) => {
@@ -1223,6 +1255,30 @@
       <button type="button" class="ctx-item danger" onclick="window.__deleteProj('${esc(pid)}')"><span>🗑️</span><span>Slet projekt</span></button>
     `);
   };
+
+  $('chat-search-input')?.addEventListener('input', (e) => {
+    chatState.filterQuery = e.target.value || '';
+    renderChatThreads();
+  });
+
+  $('chat-prov-pills')?.querySelectorAll('.prov-pill').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      $('chat-prov-pills').querySelectorAll('.prov-pill').forEach((b) => b.classList.toggle('active', b === btn));
+      chatState.filterProvider = btn.dataset.prov || 'all';
+      renderChatThreads();
+    });
+  });
+
+  $('chat-autosort-btn')?.addEventListener('click', async () => {
+    const btn = $('chat-autosort-btn');
+    if (btn) { btn.disabled = true; btn.textContent = '⏳'; }
+    try {
+      await api('/api/chats/auto-categorize', { method: 'POST' });
+      await loadChats();
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '✨'; }
+    }
+  });
 
   $('chat-new-proj-btn')?.addEventListener('click', () => {
     if ($('proj-modal-title')) $('proj-modal-title').textContent = 'Nyt Projekt / Arbejdsområde';
