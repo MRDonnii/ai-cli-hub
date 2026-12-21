@@ -772,11 +772,23 @@ async def api_history_import_recent(body: HistoryBulkBody, _user: str = Depends(
 
 @app.get("/api/downloads/{platform_name}")
 async def api_download_desktop(platform_name: str, _user: str = Depends(get_current_user)):
-    rel_dir = Path("/mnt/ai-workspace/AI-CLI-Hub/udgivelser")
-    if platform_name == "mac":
-        matches = sorted(rel_dir.glob("*mac*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
+    rel_dir = Path(os.environ.get("AI_HUB_RELEASES_DIR", "/data/releases"))
+    if platform_name in ("mac-arm64", "mac"):
+        matches = sorted(rel_dir.glob("*arm64*mac*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
+        if not matches and platform_name == "mac":
+            matches = sorted(rel_dir.glob("*mac*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
+    elif platform_name == "mac-x64":
+        matches = sorted(
+            [p for p in rel_dir.glob("*mac*.zip") if "arm64" not in p.name.lower()],
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
     elif platform_name == "windows":
-        matches = sorted(rel_dir.glob("*win*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
+        matches = sorted(
+            [p for p in rel_dir.glob("*win*.zip") if "arm64" not in p.name.lower()],
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        ) or sorted(rel_dir.glob("*win*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
     else:
         raise HTTPException(status_code=404, detail="Ukendt platform")
     if not matches:

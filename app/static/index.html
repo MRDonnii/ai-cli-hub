@@ -9,7 +9,7 @@
   <meta name="theme-color" content="#0b0f17" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <link rel="stylesheet" href="/static/bundle.css?v=431" />
+  <link rel="stylesheet" href="/static/bundle.css?v=432" />
 </head>
 <body>
   <div id="boot-splash" style="position:fixed;inset:0;display:grid;place-items:center;background:#0b0f17;color:#94a3b8;font:14px system-ui,sans-serif;z-index:999;">
@@ -611,9 +611,10 @@
           <p class="muted" style="margin-top:0;">
             Hent den dedikerede <strong>AI CLI Hub</strong> Desktop-app med automatisk LAN/udefra-forbindelse og native vindue:
           </p>
-          <div id="desktop-downloads" class="btn-row">
-            <a class="btn btn-primary btn-sm" href="/api/downloads/mac" target="_blank"> Hent til macOS</a>
-            <a class="btn btn-primary btn-sm" href="/api/downloads/windows" target="_blank">⊞ Hent til Windows</a>
+          <div id="desktop-downloads" class="btn-row" style="flex-wrap:wrap;">
+            <a class="btn btn-primary btn-sm" href="/api/downloads/mac-arm64" target="_blank"> macOS (Apple Silicon · M1–M4)</a>
+            <a class="btn btn-ghost btn-sm" href="/api/downloads/mac-x64" target="_blank"> macOS (Intel)</a>
+            <a class="btn btn-primary btn-sm" href="/api/downloads/windows" target="_blank">⊞ Windows (64-bit)</a>
           </div>
         </div>
 
@@ -801,6 +802,6 @@
   <script src="/static/vendor/xterm.js" defer></script>
   <script src="/static/vendor/addon-fit.js" defer></script>
   <script src="/static/vendor/addon-web-links.js" defer></script>
-  <script src="/static/bundle.js?v=431" defer></script>
+  <script src="/static/bundle.js?v=432" defer></script>
 </body>
 </html>
