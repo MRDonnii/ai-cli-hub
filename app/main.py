@@ -72,6 +72,7 @@ from app.history_manager import (
 )
 from app.skills_manager import delete_skill, list_skills, sync_skills_to_clis, upsert_skill
 from app.usage_manager import get_usage_overview
+from app.voice_manager import prewarm_whisper_model, transcribe_audio_bytes
 from app.scheduler_manager import (
     delete_task as delete_scheduled_task,
     get_schedules,
@@ -128,6 +129,7 @@ async def lifespan(_app: FastAPI):
     # Pre-warm tunge caches i baggrundstråd så første sidevisning er lynhurtig (<20ms)
     asyncio.create_task(asyncio.to_thread(get_model_catalog, False))
     asyncio.create_task(get_usage_overview(force_refresh=False))
+    asyncio.create_task(asyncio.to_thread(prewarm_whisper_model))
     yield
 
 
@@ -691,6 +693,23 @@ async def api_chats_delete(chat_id: str, _user: str = Depends(get_current_user))
 @app.post("/api/chats/{chat_id}/cancel")
 async def api_chats_cancel(chat_id: str, _user: str = Depends(get_current_user)):
     return {"cancelled": cancel_chat(chat_id)}
+
+
+@app.post("/api/voice/transcribe")
+async def api_voice_transcribe(
+    file: UploadFile = File(...),
+    language: str = "da",
+    _user: str = Depends(get_current_user),
+):
+    data = await file.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="Ingen lyd modtaget")
+    if len(data) > 25 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Lydoptagelse er større end 25 MB")
+    try:
+        return await asyncio.to_thread(transcribe_audio_bytes, data, file.filename or "voice.webm", language)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Transskription fejlede: {exc}")
 
 
 @app.post("/api/chats/{chat_id}/upload")

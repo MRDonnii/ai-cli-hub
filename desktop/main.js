@@ -326,6 +326,14 @@ async function createWindow() {
   companionTimer = setInterval(connectCompanion, 8000);
 }
 
+// Tillad mikrofon (MediaRecorder) i Desktop-appen også over lokal LAN HTTP
+try {
+  const initCfg = loadConfig();
+  const origins = ['http://localhost:8560', 'http://ai-hub.local'];
+  if (initCfg.serverUrl && initCfg.serverUrl.startsWith('http://')) origins.push(initCfg.serverUrl.replace(/\/$/, ''));
+  app.commandLine.appendSwitch('unsafely-treat-insecure-origin-as-secure', origins.join(','));
+} catch {}
+
 app.whenReady().then(() => {
   try {
     session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => {

@@ -1544,8 +1544,8 @@
     });
   }
 
-  // Stemme-diktering (Web Speech API + tydelig feedback i Electron / HTTP)
-  function showVoiceNotice(msg) {
+  // Stemme-diktering (MediaRecorder -> lokal Whisper på serveren; virker i Mac-app, Chrome, Safari og mobil!)
+  function showVoiceNotice(msg, ms = 6000) {
     let el = $('voice-notice');
     if (!el) {
       el = document.createElement('div');
@@ -1556,83 +1556,109 @@
     el.innerHTML = msg;
     el.classList.remove('hidden');
     clearTimeout(el._t);
-    el._t = setTimeout(() => el.classList.add('hidden'), 8500);
+    if (ms > 0) el._t = setTimeout(() => el.classList.add('hidden'), ms);
   }
 
-  $('chat-voice-btn')?.addEventListener('click', () => {
+  function hideVoiceNotice() {
+    $('voice-notice')?.classList.add('hidden');
+  }
+
+  let voiceRecorder = null;
+  let voiceStream = null;
+  let voiceChunks = [];
+
+  $('chat-voice-btn')?.addEventListener('click', async () => {
+    const btn = $('chat-voice-btn');
     const inp = $('chat-input');
-    const isElectron = /Electron/i.test(navigator.userAgent || '');
-    const isMac = /Mac/i.test(navigator.platform || navigator.userAgent || '');
 
-    if (isElectron && isMac) {
-      inp?.focus();
-      showVoiceNotice('<strong>🎤 Mac-diktering klar i tekstfeltet!</strong><br>Electron understøtter ikke Googles tale-API, men Apples indbyggede danske diktering virker direkte her: tryk <strong>🎤-tasten</strong> (eller <strong>Fn × 2</strong>) på tastaturet.<br><span style="opacity:0.75;">(Eller brug Chrome/Safari på <code>https://your-ai-hub-domain</code> for browser-mikrofon.)</span>');
+    // Stop igangværende optagelse og send til Whisper på serveren
+    if (voiceRecorder && voiceRecorder.state === 'recording') {
+      btn.textContent = '⏳';
+      btn.disabled = true;
+      showVoiceNotice('⏳ Transskriberer dansk tale...', 0);
+      voiceRecorder.stop();
       return;
     }
 
-    if (!window.isSecureContext) {
-      showVoiceNotice('<strong>🔒 Mikrofon kræver HTTPS</strong><br>Åbn AI CLI Hub over HTTPS (f.eks. <code>https://your-ai-hub-domain</code> eller <code>https://ai-hub.local</code>) for at bruge stemme-diktering i browseren.');
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showVoiceNotice('<strong>🔒 Mikrofon kræver HTTPS</strong><br>Åbn AI CLI Hub via <a href="https://your-ai-hub-domain" style="color:#60a5fa;text-decoration:underline;">https://your-ai-hub-domain</a> (eller <code>https://ai-hub.local</code>) for at bruge mikrofonen.', 9000);
       return;
     }
 
-    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SR) {
-      showVoiceNotice('Stemme-diktering er ikke understøttet i denne browser. Prøv Chrome, Safari eller Edge.');
-      return;
-    }
-
-    if (chatState.recognition) {
-      chatState.recognition.stop();
-      chatState.recognition = null;
-      $('chat-voice-btn').textContent = '🎤';
-      return;
-    }
-
-    const rec = new SR();
-    rec.lang = 'da-DK';
-    rec.interimResults = true;
-    rec.continuous = true;
-    const baseText = inp ? inp.value : '';
-    let finalChunk = '';
-
-    rec.onresult = (ev) => {
-      let interim = '';
-      for (let i = ev.resultIndex; i < ev.results.length; i++) {
-        const res = ev.results[i];
-        if (res.isFinal) finalChunk += res[0].transcript + ' ';
-        else interim += res[0].transcript;
-      }
-      if (inp) {
-        const prefix = baseText ? baseText + ' ' : '';
-        inp.value = (prefix + finalChunk + interim).trimStart();
-        inp.focus();
-      }
-    };
-    rec.onerror = (ev) => {
-      chatState.recognition = null;
-      $('chat-voice-btn').textContent = '🎤';
-      const err = ev?.error || 'ukendt';
-      if (err === 'not-allowed' || err === 'service-not-allowed') {
-        showVoiceNotice('<strong>🎤 Mikrofon-adgang blokeret</strong><br>Tillad mikrofon for siden i browserens adresselinje (🔒-ikonet) og prøv igen.');
-      } else if (err === 'network') {
-        showVoiceNotice('<strong>🎤 Tale-tjeneste ikke tilgængelig</strong><br>Brug Chrome/Safari over HTTPS — eller tryk <strong>Fn × 2</strong> på Mac for indbygget dansk diktering.');
-      } else if (err !== 'no-speech' && err !== 'aborted') {
-        showVoiceNotice(`🎤 Stemme-fejl: <code>${esc(err)}</code>`);
-      }
-    };
-    rec.onend = () => {
-      chatState.recognition = null;
-      $('chat-voice-btn').textContent = '🎤';
-    };
-    chatState.recognition = rec;
-    $('chat-voice-btn').textContent = '⏹';
     try {
-      rec.start();
-    } catch (e) {
-      chatState.recognition = null;
-      $('chat-voice-btn').textContent = '🎤';
-      showVoiceNotice(`Kunne ikke starte mikrofon: ${esc(e.message || e)}`);
+      voiceStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (err) {
+      const name = err?.name || '';
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+        showVoiceNotice('<strong>🎤 Mikrofon-adgang mangler</strong><br>Giv AI CLI Hub adgang til mikrofonen (i macOS: <em>Systemindstillinger → Anonymitet &amp; sikkerhed → Mikrofon</em> eller 🔒-ikonet i browseren).', 9000);
+      } else {
+        showVoiceNotice(`🎤 Kunne ikke åbne mikrofon: ${esc(err?.message || name || 'ukendt fejl')}`, 7000);
+      }
+      return;
     }
+
+    const mimeCandidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
+    const chosenMime = (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported)
+      ? (mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || '')
+      : '';
+
+    voiceChunks = [];
+    try {
+      voiceRecorder = chosenMime
+        ? new MediaRecorder(voiceStream, { mimeType: chosenMime })
+        : new MediaRecorder(voiceStream);
+    } catch (err) {
+      voiceStream.getTracks().forEach((t) => t.stop());
+      voiceStream = null;
+      showVoiceNotice(`🎤 Optager ikke understøttet: ${esc(err?.message || err)}`, 7000);
+      return;
+    }
+
+    voiceRecorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) voiceChunks.push(ev.data);
+    };
+
+    voiceRecorder.onstop = async () => {
+      const tracks = voiceStream ? voiceStream.getTracks() : [];
+      tracks.forEach((t) => t.stop());
+      voiceStream = null;
+      const mime = voiceRecorder?.mimeType || chosenMime || 'audio/webm';
+      voiceRecorder = null;
+
+      try {
+        const blob = new Blob(voiceChunks, { type: mime });
+        voiceChunks = [];
+        if (blob.size < 200) {
+          hideVoiceNotice();
+          return;
+        }
+        const ext = mime.includes('mp4') ? 'm4a' : (mime.includes('ogg') ? 'ogg' : 'webm');
+        const fd = new FormData();
+        fd.append('file', blob, `voice.${ext}`);
+        const res = await api('/api/voice/transcribe?language=da', { method: 'POST', body: fd });
+        const txt = (res.text || '').trim();
+        if (txt && inp) {
+          inp.value = (inp.value ? inp.value + ' ' : '') + txt;
+          inp.focus();
+          hideVoiceNotice();
+        } else {
+          showVoiceNotice('🎤 Ingen tale genkendt — prøv at tale lidt tættere på mikrofonen.', 4000);
+        }
+      } catch (err) {
+        showVoiceNotice(`🎤 Fejl ved transskription: ${esc(err.message)}`, 7000);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '🎤';
+        btn.style.background = '';
+        btn.style.borderColor = '';
+      }
+    };
+
+    voiceRecorder.start();
+    btn.textContent = '⏹';
+    btn.style.background = 'rgba(239,68,68,0.22)';
+    btn.style.borderColor = 'rgba(239,68,68,0.65)';
+    showVoiceNotice('<strong>🔴 Optager dansk tale...</strong> Klik <strong>⏹</strong> når du er færdig.', 0);
   });
 
   // Skills form
