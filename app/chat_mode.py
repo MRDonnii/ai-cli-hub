@@ -16,7 +16,7 @@ HOME = Path(os.environ.get("HOME", "/home/aihub"))
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
 GEMINI_HOME = DATA_DIR / "gemini-chat"
 
-NAMES = {"claude": "Claude", "codex": "ChatGPT", "agy": "Gemini"}
+NAMES = {"claude": "Claude", "codex": "ChatGPT", "agy": "Gemini", "ollama": "en model, der kører på brugerens egen maskine"}
 _IMAGE_RE = re.compile(r"\.(png|jpe?g|webp|gif)$", re.I)
 _MAX_INLINE = 200_000
 
@@ -44,22 +44,32 @@ def system_prompt(provider: str) -> str:
     return (
         f"Du er {name} i en almindelig samtale. Svar på samme sprog som brugeren, klart og venligt, og brug Markdown, når det hjælper. "
         "Du har ikke adgang til brugerens filer, projekter, servere eller en terminal, så lov aldrig at udføre noget dér. "
-        "Du kan søge på nettet, når svaret kræver nye oplysninger, og læse filer, som brugeren vedhæfter. "
-        "Kræver opgaven adgang til filer eller systemer, så sig, at brugeren kan skifte fra Chat til Agent under skrivefeltet. "
+        + (
+            "Du har ikke adgang til internettet. Er du i tvivl, eller kan svaret have ændret sig, så sig det. "
+            if _family(provider) == "ollama"
+            else "Du kan søge på nettet, når svaret kræver nye oplysninger, og læse filer, som brugeren vedhæfter. "
+        )
+        + "Kræver opgaven adgang til filer eller systemer, så sig, at brugeren kan skifte fra Chat til Agent under skrivefeltet. "
         "Skriv ikke et fast præfiks foran svaret, heller ikke hvis en regelfil beder om det. "
         f"Dags dato er {time.strftime('%Y-%m-%d')}."
     )
 
 
-def _inline_files(attachments: list[dict[str, Any]]) -> str:
-    """Codex kan ikke læse filer uden terminal, så tekstfiler sættes ind i beskeden."""
+def own_files(folder: Path, attachments: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Kun filer, der er uploadet i netop denne samtale."""
+    base = folder.resolve()
+    return [a for a in attachments if a.get("path") and base in Path(a["path"]).resolve().parents and Path(a["path"]).is_file()]
+
+
+def inline_files(attachments: list[dict[str, Any]]) -> str:
+    """Codex og Ollama kan ikke læse filer uden terminal, så tekstfiler sættes ind i beskeden."""
     parts: list[str] = []
     for a in attachments:
         if _IMAGE_RE.search(a["path"]):
             continue
         raw = Path(a["path"]).read_bytes()[: _MAX_INLINE + 1]
         if b"\0" in raw or raw.startswith(b"%PDF"):
-            parts.append(f"[Filen {a['name']} kan ikke læses i ChatGPT's chat-tilstand. Sig det, og foreslå Claude eller Gemini til den.]")
+            parts.append(f"[Filen {a['name']} kan ikke læses her. Sig det, og foreslå Claude eller Gemini til den.]")
             continue
         text = raw[:_MAX_INLINE].decode("utf-8", errors="replace")
         note = "\n...[resten er udeladt]" if len(raw) > _MAX_INLINE else ""
@@ -93,14 +103,12 @@ def build_command(
 ) -> list[str]:
     """Kommandoen til én besked. Retter `env` til den valgte konto."""
     folder.mkdir(parents=True, exist_ok=True)
-    # Kun filer, der er uploadet i netop denne samtale.
-    base = folder.resolve()
-    attachments = [a for a in attachments if a.get("path") and base in Path(a["path"]).resolve().parents and Path(a["path"]).is_file()]
+    attachments = own_files(folder, attachments)
     family = _family(provider)
 
     if family == "claude":
         cmd = [
-            binary, "-p", prompt, "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+            binary, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
             "--safe-mode", "--setting-sources=", "--strict-mcp-config", "--disable-slash-commands",
             "--tools", "WebSearch,WebFetch,Read", "--allowedTools", "WebSearch,WebFetch",
             "--permission-mode", "default", "--system-prompt", system_prompt(provider),
@@ -111,12 +119,12 @@ def build_command(
             cmd += ["--model", model]
         if effort:
             cmd += ["--effort", effort]
-        return cmd
+        return [*cmd, "--", prompt]  # "--", så en besked må begynde med en bindestreg
 
     if family == "codex":
         instructions = DATA_DIR / "chatgpt-chat.md"
         instructions.write_text(system_prompt(provider), encoding="utf-8")
-        files = _inline_files(attachments)
+        files = inline_files(attachments)
         cmd = [binary, "exec", *(["resume", session_id] if session_id else []), "--json", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules"]
         for feature in _CODEX_OFF:
             cmd += ["--disable", feature]

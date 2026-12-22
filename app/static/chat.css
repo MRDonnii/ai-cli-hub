@@ -519,4 +519,6 @@
 .surface-switch button[aria-pressed="true"] { background:rgba(255,255,255,.13); color:var(--text); }
 .chat-surface #chat-mode, .chat-surface #chat-cwd, .chat-surface #chat-team-btn, .chat-surface #chat-compare-btn,
 .chat-surface #chat-git-toggle, .chat-surface #chat-open-term-btn, .chat-surface .sh-starters, .chat-surface .starter-grid { display:none !important; }
-@media (max-width:820px) { .surface-switch button { min-height:38px; padding:0 14px; } .chat-surface .sh-tools #chat-voice-btn { margin-left:auto; } }
+@media (max-width:820px) { .surface-switch button { min-height:38px; padding:0 14px; } }
+
+#net-lost { position:fixed; z-index:9999; top:calc(env(safe-area-inset-top) + 10px); left:50%; transform:translateX(-50%); max-width:calc(100vw - 32px); padding:8px 14px; border-radius:10px; background:#4a3412; color:#fcd9a0; font-size:13px; box-shadow:0 4px 18px rgba(0,0,0,.4); }

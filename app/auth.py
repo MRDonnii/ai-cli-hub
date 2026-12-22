@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import secrets
+import socket
 import time
 from pathlib import Path
 from typing import Any
@@ -12,6 +14,7 @@ from urllib.parse import urlparse
 
 import httpx
 from fastapi import HTTPException, Request, WebSocket
+from fastapi.requests import HTTPConnection
 
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
 AUTH_FILE = DATA_DIR / "auth.json"
@@ -20,10 +23,38 @@ SESSION_TTL = 60 * 60 * 24 * 30  # 30 dage
 TRUSTED_PROXY_HEADER = os.environ.get("AI_HUB_TRUSTED_PROXY_HEADER", "").strip()
 TRUSTED_PROXY_SECRET = os.environ.get("AI_HUB_TRUSTED_PROXY_SECRET", "").strip()
 TRUSTED_PROXY_SECRET_HEADER = os.environ.get("AI_HUB_TRUSTED_PROXY_SECRET_HEADER", "X-AI-Hub-Proxy-Secret").strip()
-TAILSCALE_SSO_ENABLED = os.environ.get("AI_HUB_TAILSCALE_SSO", "true").strip().lower() in ("1", "true", "yes")
+TAILSCALE_FILE = DATA_DIR / "tailscale.json"  # valgene fra siden, skrives af tailscale_manager
+_sso_env = os.environ.get("AI_HUB_TAILSCALE_SSO", "").strip().lower()
+TAILSCALE_SSO_ENV = _sso_env in ("1", "true", "yes") if _sso_env else None
 TAILSCALE_ALLOW_USERS = {
     u.strip().lower() for u in os.environ.get("AI_HUB_TAILSCALE_ALLOW", "").split(",") if u.strip()
 }
+_ts_config: tuple[int, dict[str, Any]] = (0, {})
+
+
+def tailscale_config() -> dict[str, Any]:
+    global _ts_config
+    try:
+        stamp = TAILSCALE_FILE.stat().st_mtime_ns
+        if stamp != _ts_config[0]:
+            _ts_config = (stamp, dict(json.loads(TAILSCALE_FILE.read_text(encoding="utf-8"))))
+    except FileNotFoundError:
+        _ts_config = (0, {})
+    except (OSError, ValueError, TypeError):
+        pass  # filen er ved at blive skrevet: brug det, der blev læst sidst
+    return _ts_config[1]
+
+
+def tailscale_sso_on() -> bool:
+    return bool(tailscale_config().get("sso", True)) if TAILSCALE_SSO_ENV is None else TAILSCALE_SSO_ENV
+
+
+def _tailscale_allowed(login: str) -> bool:
+    """Ejeren af hubbens Tailscale-enhed (eller listen i miljøet) og dem, der er tilføjet på siden."""
+    cfg = tailscale_config()
+    chosen = TAILSCALE_ALLOW_USERS | {str(u).lower() for u in cfg.get("allow") or []}
+    owner = str(cfg.get("owner") or "").lower()
+    return login.lower() in (TAILSCALE_ALLOW_USERS or {owner} - {""}) | chosen
 
 
 def _pbkdf2_hash(password: str, salt_hex: str) -> str:
@@ -148,36 +179,74 @@ def validate_token(token: str | None) -> str | None:
     return sess.get("user")
 
 
-# Headers som en proxy (Tailscale Serve, Caddy, Kontrolrum) sætter. Findes en af dem, er kaldet
+_LOOPBACK = ("127.0.0.1", "::1")
+TAILSCALED_SOCKET = "/var/run/tailscale/tailscaled.sock"
+
+
+class _Tailscaled(http.client.HTTPConnection):
+    def connect(self) -> None:
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(TAILSCALED_SOCKET)
+
+
+def _from_inside(conn: HTTPConnection) -> bool:
+    """True, når kaldet kommer fra containeren selv eller gennem Tailscale Serve.
+
+    Når Tailscale kører inde i containeren, ser også direkte kald fra andre Tailscale-enheder ud til at komme
+    fra 127.0.0.1. Kun Tailscale selv kender forskel, så den bliver spurgt (404 = ikke fra en anden enhed).
+    """
+    client = conn.client
+    if not client or client.host not in _LOOPBACK:
+        return False
+    if not os.path.exists(TAILSCALED_SOCKET):
+        return True
+    addr = f"[{client.host}]:{client.port}" if ":" in client.host else f"{client.host}:{client.port}"
+    ts = _Tailscaled("local-tailscaled.sock", timeout=2)
+    try:
+        ts.request("GET", f"/localapi/v0/whois?addr={addr}&proto=tcp")
+        return ts.getresponse().status == 404
+    except (OSError, http.client.HTTPException):
+        return False
+    finally:
+        ts.close()
+
+
+# Headers som en proxy (Tailscale Serve, Caddy, Nginx) sætter. Findes en af dem, er kaldet
 # ikke et direkte lokalt kald fra containeren, selv om forbindelsen kommer fra 127.0.0.1.
 _PROXY_MARKERS = ("x-forwarded-for", "x-forwarded-host", "forwarded", "x-real-ip", "tailscale-user-login")
 
 
-def is_direct_local(headers: Any, client_host: str | None) -> bool:
+def is_direct_local(conn: HTTPConnection) -> bool:
     """True kun for processer inde i containeren, der kalder hubben direkte uden proxy."""
-    if client_host not in ("127.0.0.1", "::1"):
-        return False
-    return not any(headers.get(name) for name in _PROXY_MARKERS)
+    return not any(conn.headers.get(name) for name in _PROXY_MARKERS) and _from_inside(conn)
 
 
-def _check_tailscale_sso(headers: Any, client_host: str | None) -> str | None:
-    if not TAILSCALE_SSO_ENABLED:
+def _own_page(headers: Any) -> bool:
+    """Tailscale-login bruger ingen cookie. En fremmed hjemmeside i browseren må derfor ikke kunne sende kald med det."""
+    origin = headers.get("origin")
+    if not origin:
+        return True
+    host = urlparse(origin).netloc.lower()
+    return bool(host) and host in {(headers.get(name) or "").lower() for name in ("host", "x-forwarded-host")}
+
+
+def tailscale_login(conn: HTTPConnection) -> str | None:
+    """Den Tailscale-bruger, som Tailscale Serve har godkendt, eller None."""
+    login = (conn.headers.get("tailscale-user-login") or "").strip()
+    if not login or not tailscale_sso_on() or not _tailscale_allowed(login):
         return None
-    # Tailscale Serve proxy'er lokalt fra 127.0.0.1 / ::1 — afvis altid spoofede headers udefra.
-    # Kræver at uvicorn kører med --no-proxy-headers, ellers kan X-Forwarded-For forfalske client_host.
-    if client_host not in ("127.0.0.1", "::1", "localhost"):
-        return None
-    ts_login = (headers.get("Tailscale-User-Login") or headers.get("tailscale-user-login") or "").strip()
-    if not ts_login:
-        return None
-    if TAILSCALE_ALLOW_USERS and ts_login.lower() not in TAILSCALE_ALLOW_USERS:
-        return None
-    ts_name = (headers.get("Tailscale-User-Name") or "").strip()
-    return ts_name or ts_login.split("@")[0]
+    # Kræver at uvicorn kører med --no-proxy-headers, ellers kan X-Forwarded-For forfalske afsenderen.
+    return login if _own_page(conn.headers) and _from_inside(conn) else None
+
+
+def _check_tailscale_sso(conn: HTTPConnection) -> str | None:
+    login = tailscale_login(conn)
+    return login and ((conn.headers.get("tailscale-user-name") or "").strip() or login.split("@")[0])
 
 
 def get_current_user(request: Request) -> str:
-    ts_user = _check_tailscale_sso(request.headers, request.client.host if request.client else None)
+    ts_user = _check_tailscale_sso(request)
     if ts_user:
         return ts_user
     proxy_user = _check_trusted_proxy(request.headers)
@@ -191,7 +260,7 @@ def get_current_user(request: Request) -> str:
 
 
 def get_ws_user(websocket: WebSocket) -> str | None:
-    ts_user = _check_tailscale_sso(websocket.headers, websocket.client.host if websocket.client else None)
+    ts_user = _check_tailscale_sso(websocket)
     if ts_user:
         return ts_user
     proxy_user = _check_trusted_proxy(websocket.headers)

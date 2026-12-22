@@ -118,16 +118,18 @@ def codex_threads(base: Path) -> dict[str, dict[str, Any]]:
     """Navn, arkivstatus og oprindelse pr. GPT-samtale."""
     out: dict[str, dict[str, Any]] = {}
     dbs = sorted(base.glob("state_*.sqlite"), key=lambda p: p.stat().st_mtime, reverse=True)
-    if dbs:
+    for db in dbs:
         try:
-            con = sqlite3.connect(f"file:{dbs[0]}?mode=ro", uri=True, timeout=2)
+            con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)
             cols = {r[1] for r in con.execute("pragma table_info(threads)")}
             name = "name" if "name" in cols else "''"
             for tid, nm, archived, source in con.execute(f"select id, {name}, archived, source from threads"):
                 out[str(tid)] = {"title": (nm or "").strip(), "archived": bool(archived), "source": str(source or "")}
             con.close()
         except Exception:
-            pass
+            continue  # fx en ny, tom database lige efter en opdatering af Codex
+        if out:
+            break
     try:
         for line in (base / "session_index.jsonl").read_text(encoding="utf-8").splitlines():
             try:
@@ -226,6 +228,18 @@ def project_key_for_path(cwd: str, prefix: str, projects: list[dict[str, Any]]) 
             root = root.rstrip("/")
             if root and (cwd == root or cwd.startswith(root + "/")) and len(root) > size:
                 best, size = p["key"], len(root)
+    return best
+
+
+def project_for_folder(cwd: str, items: list[dict[str, Any]]) -> str:
+    """Hubbens eget projekt, hvis mappe samtalen ligger i. Hjemmemappen og den fælles projektmappe siger intet om projektet."""
+    best, size = "", 0
+    for p in items:
+        root = str(p.get("cwd") or "").rstrip("/")
+        if not root or root in (str(HOME), str(HOME / "projects")):
+            continue
+        if (cwd == root or cwd.startswith(root + "/")) and len(root) > size:
+            best, size = p["id"], len(root)
     return best
 
 

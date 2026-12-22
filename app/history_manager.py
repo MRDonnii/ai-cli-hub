@@ -150,6 +150,7 @@ def _scan_codex_dir(base_dir: Path, provider_id: str, label: str, color: str, ma
         sid = head.get("sid", "")
         cwd = head.get("cwd", "")
         title = head.get("title", "")
+        origin = head.get("origin", "")
         try:
             with fpath.open("r", encoding="utf-8", errors="replace") as fh:
                 for idx, line in enumerate(fh if not title else ()):
@@ -167,6 +168,7 @@ def _scan_codex_dir(base_dir: Path, provider_id: str, label: str, color: str, ma
                     if etype == "session_meta":
                         sid = str(payload.get("id") or sid)
                         cwd = str(payload.get("cwd") or cwd)
+                        origin = str(payload.get("source") or "")
                     elif etype == "response_item" and payload.get("role") == "user" and not title:
                         for c in payload.get("content") or []:
                             if isinstance(c, dict) and c.get("text"):
@@ -186,9 +188,9 @@ def _scan_codex_dir(base_dir: Path, provider_id: str, label: str, color: str, ma
             continue
         seen_ids.add(sid)
         if title:
-            _head_cache[str(fpath)] = {"sid": sid, "cwd": cwd, "title": title}
+            _head_cache[str(fpath)] = {"sid": sid, "cwd": cwd, "title": title, "origin": origin}
         th = threads.get(sid) or {}
-        source = th.get("source", "")
+        source = th.get("source") or origin
         has_user = bool(title)
         title = th.get("title") or title or f"Codex samtale ({sid[:8]})"
         cwd = cwd or str(HOME / "projects")
@@ -271,7 +273,8 @@ def _scan_agy_conversations() -> list[dict[str, Any]]:
             "color": "#60a5fa",
             "title": (title or "").strip() or sources.clean_title(preview or "") or _agy_first_line(str(cid)) or f"Antigravity samtale ({str(cid)[:8]})",
             "project_key": f"google:{project_id}" if project_id else "",
-            "visible": True,
+            # Agenters egne prøvekørsler i Claudes midlertidige mapper er ikke brugerens samtaler.
+            "visible": "file:///tmp/claude-" not in str(ws_uris),
             "preview": (preview or "").strip()[:140] or cwd,
             "cwd": cwd,
             "updated_at": ts,
@@ -331,6 +334,7 @@ def query_history(source: str = "all", q: str = "", limit: int = 80, refresh: bo
 
 # Kun de nyeste beskeder beholdes pr. samtale, og en fil læses kun fra det sted, vi nåede til sidst.
 _MSG_KEEP = 200
+_MSG_CHARS = 100_000
 _MSG_MAX_BYTES = 96_000_000
 _msg_cache: dict[tuple[str, str], dict[str, Any]] = {}
 _msg_lock = threading.Lock()
@@ -390,6 +394,10 @@ def _event_time(ev: dict[str, Any], fallback: int) -> int:
     return fallback
 
 
+def _cap(text: str) -> str:
+    return text if len(text) <= _MSG_CHARS else text[:_MSG_CHARS] + "\n\n*(Beskeden er forkortet her. Den ligger i fuld længde i den app, den kommer fra.)*"
+
+
 def _parse_messages(provider: str, lines: list[str], item: dict[str, Any]) -> list[dict[str, Any]]:
     msgs: list[dict[str, Any]] = []
     if provider in ("claude-primary", "claude-secondary"):
@@ -414,7 +422,7 @@ def _parse_messages(provider: str, lines: list[str], item: dict[str, Any]) -> li
                     msgs.append({
                         "id": secrets.token_hex(4),
                         "role": "user" if etype == "user" else "assistant",
-                        "content": txt[:8000],
+                        "content": _cap(txt),
                         "provider": provider,
                         "model": m.get("model") or "",
                         "created_at": _event_time(ev, item["updated_at"]),
@@ -438,7 +446,7 @@ def _parse_messages(provider: str, lines: list[str], item: dict[str, Any]) -> li
                         msgs.append({
                             "id": secrets.token_hex(4),
                             "role": role,
-                            "content": txt[:8000],
+                            "content": _cap(txt),
                             "provider": provider,
                             "model": "",
                             "created_at": _event_time(ev, item["updated_at"]),
@@ -468,7 +476,7 @@ def _parse_messages(provider: str, lines: list[str], item: dict[str, Any]) -> li
                 msgs.append({
                     "id": secrets.token_hex(4),
                     "role": "user",
-                    "content": txt[:8000],
+                    "content": _cap(txt),
                     "provider": "agy",
                     "model": "",
                     "created_at": _event_time(ev, item["updated_at"]),
@@ -481,7 +489,7 @@ def _parse_messages(provider: str, lines: list[str], item: dict[str, Any]) -> li
                 msgs.append({
                     "id": secrets.token_hex(4),
                     "role": "assistant",
-                    "content": txt[:8000],
+                    "content": _cap(txt),
                     "provider": "agy",
                     "model": str(ev.get("model") or ""),
                     "tools": tools,
@@ -526,7 +534,8 @@ def _resolve_source_file(chat: dict[str, Any]) -> tuple[str, Path] | None:
     if src_path:
         p = Path(src_path)
         if p.exists():
-            return (chat.get("provider") or "claude-primary", p)
+            # Ikke chat["provider"], for den skifter, når brugeren vælger en anden model i samtalen.
+            return (uid.split(":", 1)[0] or chat.get("provider") or "claude-primary", p)
 
     ps = chat.get("provider_sessions") or {}
     if ps.get("agy"):
@@ -538,24 +547,47 @@ def _resolve_source_file(chat: dict[str, Any]) -> tuple[str, Path] | None:
 
 def sync_chat_from_disk(chat: dict[str, Any]) -> dict[str, Any]:
     """Hvis kildefilen (Antigravity/Claude/Codex) er opdateret på disk, synkroniseres beskederne straks."""
-    from app.chat_manager import _RUNNING_PROCS
+    changes = _source_changes(chat)
+    return _save_sync(chat, changes) if changes else chat
 
-    if chat.get("id") in _RUNNING_PROCS:
-        return chat
+
+def _save_sync(chat: dict[str, Any], changes: dict[str, Any]) -> dict[str, Any]:
+    """Gemmer nyt fra kilden, medmindre samtalen har ændret sig, siden den blev læst. Så er det klar til næste runde."""
+    from app.chat_manager import _ACTIVE_RUNS, _RUNNING_PROCS, CHAT_LOCK, load_chat, save_changes
+
+    with CHAT_LOCK:
+        now = load_chat(chat["id"])
+        if now is None:
+            return chat
+        same = [m.get("id") for m in now.get("messages", [])] == [m.get("id") for m in chat.get("messages", [])]
+        if chat["id"] in _RUNNING_PROCS or chat["id"] in _ACTIVE_RUNS or not same:
+            return now
+        return save_changes(chat["id"], changes) or now
+
+
+def _source_changes(chat: dict[str, Any]) -> dict[str, Any]:
+    """Det, der er nyt i kildefilen, uden at gemme noget."""
+    from app.chat_manager import _ACTIVE_RUNS, _RUNNING_PROCS
+
+    if chat.get("id") in _RUNNING_PROCS or chat.get("id") in _ACTIVE_RUNS:
+        return {}
     # Overskriv ikke native multi-provider AI CLI Hub-chats med en enkelt CLI-log
     if not chat.get("imported_uid") or len(chat.get("provider_sessions") or {}) > 1 or chat.get("chat_sessions"):
-        return chat
+        return {}
+    # Ollama har ingen egen samtalefil. Beskederne findes kun i hubben og ville forsvinde.
+    if any(m.get("provider") == "ollama" for m in chat.get("messages", [])):
+        return {}
     resolved = _resolve_source_file(chat)
     if not resolved:
-        return chat
+        return {}
     provider, src = resolved
     try:
         mtime = src.stat().st_mtime
     except OSError:
-        return chat
+        return {}
 
     if abs(float(chat.get("source_mtime") or 0.0) - mtime) < 0.01 and len(chat.get("messages", [])) > 1:
-        return chat
+        return {}
 
     fake_item = {
         "provider": provider,
@@ -563,19 +595,34 @@ def sync_chat_from_disk(chat: dict[str, Any]) -> dict[str, Any]:
         "updated_at": int(mtime),
     }
     fresh_msgs = _load_messages_from_source(fake_item, max_messages=_MSG_KEEP)
-    if fresh_msgs:
-        chat["messages"] = fresh_msgs
+    if not fresh_msgs:
+        return {}
+    # Svar fra et hold af agenter findes kun i hubben, så dem skal kilden ikke erstatte.
+    team = [m for m in chat.get("messages", []) if m.get("provider") == "team" or m.get("agent_role")]
+    if team:
+        fresh_msgs = sorted([*fresh_msgs, *team], key=lambda m: m.get("created_at") or 0)
+    return {
+        "messages": fresh_msgs,
         # Sorteres efter seneste besked. En genstart, der blot rører filen, flytter ikke samtalen.
-        chat["updated_at"] = int(fresh_msgs[-1].get("created_at") or mtime)
-        chat["source_mtime"] = mtime
-        chat["source_path"] = str(src)
-        _save_chat(chat)
-    return chat
+        "updated_at": int(fresh_msgs[-1].get("created_at") or mtime),
+        "source_mtime": mtime,
+        "source_path": str(src),
+    }
 
 
 # Let udgave af hver gemt samtale, så hele mappen ikke læses igen ved hver runde.
 _chat_meta: dict[str, tuple[int, int, dict[str, Any]]] = {}
+
+
+def _pick_project(item: dict[str, Any], mapped: dict[str, str], hub_projects: list[dict[str, Any]], current: str = "") -> str:
+    """Samtalens projekt: det samme som i appen, ellers det den allerede ligger i, ellers projektet med samme mappe."""
+    if current and not any(p["id"] == current for p in hub_projects):
+        current = ""
+    return mapped.get(item.get("project_key") or "", "") or current or sources.project_for_folder(str(item.get("cwd") or ""), hub_projects)
+
+
 _sync_lock = threading.Lock()
+_recut: set[str] = set()
 
 
 def _chat_metas() -> list[dict[str, Any]]:
@@ -591,6 +638,7 @@ def _chat_metas() -> list[dict[str, Any]]:
                 c = json.loads(f.read_text(encoding="utf-8"))
                 meta = {k: c.get(k) for k in ("id", "title", "custom_title", "project_id", "project_manual", "imported_uid", "source_path", "source_mtime", "sync_hidden")}
                 meta["uids"] = _chat_owned_uids(c)
+                meta["cut"] = any(len(str(m.get("content") or "")) == 8000 for m in c.get("messages") or [])
                 hit = _chat_meta[key] = (st.st_mtime_ns, st.st_size, meta)
             out.append(hit[2])
         except Exception:
@@ -602,13 +650,14 @@ def _chat_metas() -> list[dict[str, Any]]:
 
 def auto_sync_latest_to_chats(limit: int = 300) -> dict[str, int]:
     """Holder samtaler, navne og projekter ens med Claude, GPT og Google. Kører i en baggrundstråd."""
-    from app.chat_manager import _ACTIVE_RUNS, _RUNNING_PROCS
+    from app.chat_manager import _ACTIVE_RUNS, _RUNNING_PROCS, CHAT_LOCK, list_chat_projects
 
     if not _sync_lock.acquire(blocking=False):
         return {"imported": 0, "updated": 0}
     try:
         items = get_history_index(force_refresh=True)
         project_ids = sources.sync_projects(sources.source_projects())
+        hub_projects = list_chat_projects()
         hidden_uids = set(sources.hidden()["uids"])
         owners = {uid: m for m in _chat_metas() for uid in m["uids"]}
         active = {str(r.get("provider") or "") for r in _ACTIVE_RUNS.values()}
@@ -619,7 +668,6 @@ def auto_sync_latest_to_chats(limit: int = 300) -> dict[str, int]:
             uid, provider = it["uid"], it["provider"]
             count[provider] = count.get(provider, 0) + 1
             meta = owners.get(uid)
-            project_id = project_ids.get(it.get("project_key") or "", "")
             if meta:
                 if meta["imported_uid"] != uid or meta["id"] in _RUNNING_PROCS:
                     continue
@@ -627,21 +675,30 @@ def auto_sync_latest_to_chats(limit: int = 300) -> dict[str, int]:
                     mtime = Path(it["source_path"]).stat().st_mtime
                 except OSError:
                     mtime = float(meta["source_mtime"] or 0)
-                hide = not it.get("visible", True)
-                want_title = meta["title"] if meta["custom_title"] else it["title"]
-                want_project = meta["project_id"] if meta["project_manual"] else project_id
+                def wanted(c: dict[str, Any]) -> dict[str, Any]:
+                    title = c.get("title") if c.get("custom_title") else it["title"]
+                    current = c.get("project_id") or ""
+                    project = current if c.get("project_manual") else _pick_project(it, project_ids, hub_projects, current)
+                    return {"title": title, "project_id": project or "", "sync_hidden": not it.get("visible", True)}
+
                 same_file = meta["source_path"] == it["source_path"] and abs(float(meta["source_mtime"] or 0) - mtime) < 0.01
-                if same_file and meta["title"] == want_title and (meta["project_id"] or "") == (want_project or "") and bool(meta["sync_hidden"]) == hide:
+                if meta["cut"] and uid not in _recut:
+                    _recut.add(uid)  # gemt af en ældre udgave, der skar lange svar over. Hentes i fuld længde én gang.
+                    same_file = False
+                if same_file and all((meta[k] or "") == (v or "") for k, v in wanted(meta).items()):
                     continue
                 chat = load_chat(meta["id"])
                 if not chat:
                     continue
+                changes: dict[str, Any] = {}
                 if not same_file:
-                    chat["source_mtime"] = 0
-                chat.update({"source_path": it["source_path"], "title": want_title, "project_id": want_project or "", "sync_hidden": hide})
-                sync_chat_from_disk(chat)
-                chat["source_mtime"] = chat["source_mtime"] or mtime
-                _save_chat(chat)
+                    changes = _source_changes({**chat, "source_mtime": 0, "source_path": it["source_path"]})
+                    changes = {"source_mtime": mtime, "source_path": it["source_path"], **changes}
+                # Navn og projekt vælges ud fra det, der er gemt nu, for brugeren kan have ændret dem, mens filen blev læst.
+                with CHAT_LOCK:
+                    now_chat = load_chat(meta["id"])
+                    if now_chat:
+                        _save_sync(chat, {**changes, **wanted(now_chat)})
                 updated += 1
             else:
                 if uid in hidden_uids or not it.get("visible", True) or not it.get("auto_import", True):
@@ -651,7 +708,7 @@ def auto_sync_latest_to_chats(limit: int = 300) -> dict[str, int]:
                 if provider in active and (now - int(it.get("updated_at") or 0)) < 30:
                     continue
                 try:
-                    _import_item(it, project_id)
+                    _import_item(it, _pick_project(it, project_ids, hub_projects))
                     imported += 1
                 except Exception:
                     continue
@@ -695,8 +752,11 @@ def import_history_item(uid: str) -> dict[str, Any]:
         item = items.get(uid)
     if not item:
         raise ValueError("Samtale ikke fundet i historikken")
+    from app.chat_manager import list_chat_projects
+
     sources.unhide("uids", [uid])
-    return _import_item(item, sources.sync_projects(sources.source_projects()).get(item.get("project_key") or "", ""))
+    mapped = sources.sync_projects(sources.source_projects())
+    return _import_item(item, _pick_project(item, mapped, list_chat_projects()))
 
 
 def _import_item(item: dict[str, Any], project_id: str) -> dict[str, Any]:
@@ -744,8 +804,9 @@ def import_recent_bulk(source: str = "all", limit: int = 15) -> dict[str, Any]:
     data = query_history(source=source, q="", limit=limit, refresh=False)
     imported = 0
     skipped = 0
+    hidden = set(sources.hidden()["uids"])  # samtaler, brugeren har slettet
     for it in data["items"]:
-        if _find_existing_imported_chat(it["uid"]):
+        if it["uid"] in hidden or not it.get("visible", True) or not it.get("auto_import", True) or _find_existing_imported_chat(it["uid"]):
             skipped += 1
             continue
         try:

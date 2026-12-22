@@ -6,6 +6,7 @@ import re
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import threading
 import time
@@ -21,8 +22,15 @@ CLAUDE_RC_DIR = HOME / ".config" / "claude-rc"
 RC_PREFIX = "rc-"
 STOP_GRACE_S = 10.0
 RETRY_S = 30
+OWNER_OPTION = "@aihub_data"
+LOST_AFTER_S = 180
+MAX_LOST_WAIT_S = 1800
+HEALTHY_S = 120  # har en agent kørt så længe, var starten ikke fejlet
+QUICK_RETRIES = 4  # så mange forsøg hvert halve minut, før pauserne bliver længere
+MAX_RETRY_WAIT_S = 1800
 
-_lock = threading.RLock()
+_lock = threading.RLock()  # start og stop: kan være optaget i flere sekunder
+_state_lock = threading.Lock()  # kun den gemte tilstand: holdes aldrig længe
 _shutdown = threading.Event()
 
 URL_RE = re.compile(r"https://[^\s\x1b\"'<>]+")
@@ -42,6 +50,19 @@ def _save_state(state: dict[str, dict[str, Any]]) -> None:
     tmp = STATE_FILE.with_suffix(".tmp")
     tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")
     tmp.replace(STATE_FILE)
+
+
+def _update_state(service_id: str, **changes: Any) -> None:
+    """Ændrer en tjenestes gemte felter. None fjerner feltet."""
+    with _state_lock:
+        state = _load_state()
+        entry = state.setdefault(service_id, {})
+        for key, value in changes.items():
+            if value is None:
+                entry.pop(key, None)
+            else:
+                entry[key] = value
+        _save_state(state)
 
 
 def _parse_env_file(path: Path) -> dict[str, str]:
@@ -74,6 +95,8 @@ def _discover_services() -> list[dict[str, Any]]:
             cmd = (
                 f"{account_env}cd {shlex.quote(rc_dir)} && exec claude remote-control"
                 f" --name {shlex.quote(rc_name)} --remote-control-session-name-prefix {shlex.quote(raw_name)}"
+                # Uden valget her spørger Claude i git-mapper, og så kommer agenten aldrig på.
+                " --spawn same-dir"
             )
             services.append({
                 "id": f"claude-{sid}",
@@ -104,11 +127,18 @@ def _discover_services() -> list[dict[str, Any]]:
     return services
 
 
+def _sessions() -> dict[str, bool]:
+    """Alle tmux-sessioner, og om programmet i dem stadig kører."""
+    proc = subprocess.run(["tmux", "list-panes", "-a", "-F", "#{session_name}\t#{pane_dead}"], capture_output=True, text=True)
+    out: dict[str, bool] = {}
+    for line in proc.stdout.splitlines():
+        name, _, dead = line.partition("\t")
+        out[name] = out.get(name, False) or dead != "1"
+    return out
+
+
 def _tmux_running() -> set[str]:
-    proc = subprocess.run(["tmux", "list-sessions", "-F", "#{session_name}"], capture_output=True, text=True)
-    if proc.returncode != 0:
-        return set()
-    return set(proc.stdout.splitlines())
+    return {name for name, alive in _sessions().items() if alive}
 
 
 MAX_LOG_BYTES = 5_000_000
@@ -142,6 +172,53 @@ def _extract_last_url(log_path: Path) -> str | None:
         return None
 
 
+def _own_sessions() -> list[str]:
+    """Kun de agenter, denne hub selv har startet. En prøvekopi må aldrig lukke den rigtige hubs agenter."""
+    proc = subprocess.run(
+        ["tmux", "list-sessions", "-F", f"#{{session_name}}\t#{{{OWNER_OPTION}}}"], capture_output=True, text=True
+    )
+    rows = [line.split("\t", 1) for line in proc.stdout.splitlines() if "\t" in line]
+    return [name for name, owner in rows if name.startswith(RC_PREFIX) and owner == str(DATA_DIR.resolve())]
+
+
+# Statuslinjen står helt til venstre. Under den står samtalernes navne rykket fire tegn ind, og de må ikke forveksles med den.
+_CONNECTION_RE = re.compile(r"^[^\w\s]* ?(Connected|Attached|Connecting|Reconnecting|Disconnected|Failed|Error)\b")
+_QUESTION_RE = re.compile(r"Trust this folder\?|Choose \[|[\[(][yY]/[nN][\])]")
+
+
+def _connection(tmux_name: str) -> str | None:
+    """Aflæser forbindelsen på Claudes egen skærm: connected, lost, waiting (kræver svar) eller None (ukendt)."""
+    proc = subprocess.run(["tmux", "capture-pane", "-p", "-t", f"={tmux_name}:"], capture_output=True, text=True)
+    for line in reversed(proc.stdout.splitlines()):
+        if not line.startswith("    ") and _QUESTION_RE.search(line):
+            return "waiting"
+        m = _CONNECTION_RE.match(line)
+        if m:
+            return "connected" if m.group(1) in ("Connected", "Attached") else "lost"
+    return None
+
+
+def _exit_text(tmux_name: str) -> str:
+    """Det sidste, en stoppet agent skrev, så man kan se, hvorfor den ikke kører."""
+    target = f"={tmux_name}:"
+    # Med historikken (-S -), for tmux ruller skærmen en linje op, når programmet stopper.
+    screen = subprocess.run(["tmux", "capture-pane", "-p", "-J", "-S", "-", "-t", target], capture_output=True, text=True).stdout
+    lines = [" ".join(line.split()) for line in screen.splitlines()]
+    lines = [line for line in lines if re.search(r"\w", line) and not line.startswith("Pane is dead")]
+    if lines:
+        return " · ".join(lines[-3:])[-400:]
+    code = subprocess.run(["tmux", "display-message", "-p", "-t", target, "#{pane_dead_status}"], capture_output=True, text=True)
+    return f"Den stoppede uden besked (kode {code.stdout.strip() or '?'})."
+
+
+def _claude_reachable() -> bool:
+    try:
+        socket.create_connection(("api.anthropic.com", 443), timeout=5).close()
+        return True
+    except OSError:
+        return False
+
+
 def _agy_rc_status() -> tuple[bool, str | None]:
     if not shutil.which("agy"):
         return False, None
@@ -149,9 +226,16 @@ def _agy_rc_status() -> tuple[bool, str | None]:
         proc = subprocess.run(["agy", "remote-control", "status"], capture_output=True, text=True, timeout=6)
     except (OSError, subprocess.TimeoutExpired):
         return False, None
-    out = (proc.stdout or proc.stderr or "").strip()
-    up = proc.returncode == 0 and ("running" in out.lower() or "connected" in out.lower() or "active" in out.lower())
+    # Hele ordet: "inactive" indeholder også "active".
+    up = proc.returncode == 0 and bool(re.search(r"^Daemon status:\s*(active|running|connected)\b", proc.stdout, re.M | re.I))
     return up, ("https://antigravity.google.com" if up else None)
+
+
+def _agy_stop() -> None:
+    try:
+        subprocess.run(["agy", "remote-control", "stop"], capture_output=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
 
 
 def _is_installed(svc: dict[str, Any]) -> bool:
@@ -160,8 +244,9 @@ def _is_installed(svc: dict[str, Any]) -> bool:
 
 def _agent_pids(tmux_name: str) -> list[int]:
     """Selve agentens processer i tmux-sessionen, ikke skallen omkring dem."""
-    out = subprocess.run(["tmux", "list-panes", "-s", "-t", f"={tmux_name}:", "-F", "#{pane_pid}"], capture_output=True, text=True)
-    todo = [int(p) for p in out.stdout.split()]
+    out = subprocess.run(["tmux", "list-panes", "-s", "-t", f"={tmux_name}:", "-F", "#{pane_dead} #{pane_pid}"], capture_output=True, text=True)
+    # Et stoppet programs nummer kan være genbrugt af et andet program, så dem springes over.
+    todo = [int(line.split()[1]) for line in out.stdout.splitlines() if line.startswith("0 ")]
     children: dict[int, list[int]] = {}
     for stat in Path("/proc").glob("[0-9]*/stat"):
         try:
@@ -204,7 +289,7 @@ def _stop_session(tmux_name: str) -> None:
 
 
 def list_rc_services() -> list[dict[str, Any]]:
-    running = _tmux_running()
+    sessions = _sessions()
     state = _load_state()
     result: list[dict[str, Any]] = []
     for svc in _discover_services():
@@ -215,8 +300,13 @@ def list_rc_services() -> list[dict[str, Any]]:
         if sid == "agy-remote-control":
             is_up, remote_url = _agy_rc_status()
         else:
-            is_up = tmux_name in running
+            is_up = sessions.get(tmux_name, False)
             remote_url = _extract_last_url(log_path) if is_up else None
+        stopped = bool(st.get("stopped")) and not is_up
+        fail = _fails.get(sid) if not is_up and not stopped else None
+        error = (fail or {}).get("error") or ""
+        if not error and not is_up and not stopped and tmux_name in sessions and sid != "agy-remote-control":
+            error = _exit_text(tmux_name)
         result.append({
             "id": sid,
             "kind": svc["kind"],
@@ -226,6 +316,11 @@ def list_rc_services() -> list[dict[str, Any]]:
             "running": is_up,
             "installed": _is_installed(svc),
             "autostart": bool(st.get("autostart", False)),
+            "stopped": stopped,
+            "error": error,
+            "attempts": fail["count"] if fail else 0,
+            "next_try": int(fail["next"]) if fail and st.get("autostart") else None,
+            "connection": _connection(tmux_name) if is_up and svc["kind"] == "claude-rc" else None,
             "remote_url": remote_url,
             "started_at": st.get("started_at") if is_up else None,
         })
@@ -234,6 +329,7 @@ def list_rc_services() -> list[dict[str, Any]]:
 
 def start_rc_service(service_id: str) -> dict[str, Any]:
     with _lock:
+        _fails.pop(service_id, None)
         return _start_rc_service(service_id)
 
 
@@ -252,7 +348,7 @@ def _start_rc_service(service_id: str) -> dict[str, Any]:
     tmux_name = f"{RC_PREFIX}{service_id}"
 
     # Stop eksisterende hvis den allerede kører
-    if tmux_name in _tmux_running():
+    if tmux_name in _sessions():
         _stop_session(tmux_name)
 
     cwd = Path(svc["cwd"])
@@ -260,37 +356,34 @@ def _start_rc_service(service_id: str) -> dict[str, Any]:
         cwd = HOME
 
     wrapped = f"exec bash -lc {shlex.quote(svc['cmd'])}"
+    target = f"={tmux_name}:"
+    # Alt i ét tmux-kald, så det første output også kommer med i loggen. Med remain-on-exit bliver skærmen
+    # stående, når agenten stopper, så man kan læse hvorfor. Skærmen er stor nok til 32 samtaler.
     proc = subprocess.run(
-        ["tmux", "new-session", "-d", "-s", tmux_name, "-c", str(cwd), wrapped],
+        [
+            "tmux", "new-session", "-d", "-s", tmux_name, "-x", "160", "-y", "60", "-c", str(cwd), wrapped, ";",
+            "set-option", "-w", "-t", target, "remain-on-exit", "on", ";",
+            "set-option", "-t", target, OWNER_OPTION, str(DATA_DIR.resolve()), ";",
+            "pipe-pane", "-t", target, "-o", f"cat >> {shlex.quote(str(log_path))}",
+        ],
         capture_output=True,
         text=True,
     )
-    if proc.returncode != 0:
+    if proc.returncode != 0 and tmux_name not in _sessions():
         raise RuntimeError(f"Kunne ikke starte {service_id}: {proc.stderr.strip()}")
 
-    # Log output via pipe-pane så brugeren kan se logs & fange remote-URL'er
-    subprocess.run(
-        ["tmux", "pipe-pane", "-t", f"={tmux_name}:", "-o", f"cat >> {shlex.quote(str(log_path))}"],
-        capture_output=True,
-    )
-
-    state = _load_state()
-    entry = state.get(service_id, {})
-    entry["started_at"] = int(time.time())
-    entry.pop("stopped", None)
-    state[service_id] = entry
-    _save_state(state)
+    _update_state(service_id, started_at=int(time.time()), stopped=None)
+    _lost.pop(service_id, None)  # en nystartet agent får hele ventetiden til at forbinde
     return {"id": service_id, "running": True}
 
 
 def stop_rc_service(service_id: str) -> dict[str, Any]:
     with _lock:
-        # Husk, at brugeren selv har stoppet den, så overvågningen ikke starter den igen.
-        state = _load_state()
-        state.setdefault(service_id, {})["stopped"] = True
-        _save_state(state)
+        # Husk, at brugeren selv har stoppet den, så den ikke starter igen af sig selv.
+        _update_state(service_id, stopped=True)
+        _fails.pop(service_id, None)
         if service_id == "agy-remote-control" and shutil.which("agy"):
-            subprocess.run(["agy", "remote-control", "stop"], capture_output=True)
+            _agy_stop()
         _stop_session(f"{RC_PREFIX}{service_id}")
     return {"id": service_id, "running": False}
 
@@ -300,7 +393,7 @@ def restart_running_services() -> dict[str, Any]:
     with _lock:
         services = [s for s in list_rc_services() if s["running"] and s["installed"]]
         if any(s["id"] == "agy-remote-control" for s in services):
-            subprocess.run(["agy", "remote-control", "stop"], capture_output=True)
+            _agy_stop()
         if services:
             with ThreadPoolExecutor(max_workers=len(services)) as pool:
                 list(pool.map(lambda s: _stop_session(f"{RC_PREFIX}{s['id']}"), services))
@@ -316,13 +409,23 @@ def restart_running_services() -> dict[str, Any]:
 
 
 def set_rc_autostart(service_id: str, enabled: bool) -> dict[str, Any]:
-    with _lock:
-        state = _load_state()
-        entry = state.get(service_id, {})
-        entry["autostart"] = bool(enabled)
-        state[service_id] = entry
-        _save_state(state)
+    if enabled:
+        # Slår man autostart til, skal agenten også starte, selv om man tidligere har stoppet den.
+        _update_state(service_id, autostart=True, stopped=None)
+    else:
+        _update_state(service_id, autostart=False)
     return {"id": service_id, "autostart": bool(enabled)}
+
+
+def rc_terminal_command(service_id: str) -> tuple[str, str]:
+    """Titel og kommando, der åbner agentens egen skærm, så man kan svare på et spørgsmål."""
+    svc = next((s for s in _discover_services() if s["id"] == service_id), None)
+    if not svc:
+        raise ValueError(f"Ukendt tjeneste: {service_id}")
+    tmux_name = f"{RC_PREFIX}{service_id}"
+    if tmux_name not in _sessions():
+        raise RuntimeError("Agenten kører ikke")
+    return svc["name"], f"env -u TMUX tmux attach-session -t {shlex.quote('=' + tmux_name)}"
 
 
 def get_rc_logs(service_id: str, max_bytes: int = 24000) -> str:
@@ -335,8 +438,22 @@ def get_rc_logs(service_id: str, max_bytes: int = 24000) -> str:
     return data.decode("utf-8", errors="replace")
 
 
-def boot_autostart_services(retry: bool = False) -> None:
-    """Starter tjenester med autostart. Med `retry` springes dem over, som brugeren selv har stoppet."""
+_fails: dict[str, dict[str, Any]] = {}  # agenter, der stopper lige efter start
+
+
+def _count_failure(service_id: str, started_at: int, error: str) -> dict[str, Any]:
+    """Tæller en fejlet start med. Efter nogle hurtige forsøg bliver pausen længere for hver gang."""
+    count = (_fails.get(service_id) or {}).get("count", 0) + 1
+    extra = min(count - QUICK_RETRIES, 10)
+    wait = min(60 * 2 ** (extra - 1), MAX_RETRY_WAIT_S) if extra > 0 else 0
+    _fails[service_id] = {"start": started_at, "count": count, "next": time.time() + wait, "error": error}
+    print(f"[AI-CLI-Hub] {service_id} kunne ikke starte ({count}. forsøg): {error[:200]}", flush=True)
+    return _fails[service_id]
+
+
+def boot_autostart_services() -> None:
+    """Starter tjenester med autostart, undtagen dem, brugeren selv har stoppet."""
+    offline = bool(_fails) and not _claude_reachable()
     services = {s["id"]: s for s in _discover_services()}
     for sid, st in _load_state().items():
         svc = services.get(sid)
@@ -345,24 +462,87 @@ def boot_autostart_services(retry: bool = False) -> None:
         with _lock:
             if _shutdown.is_set():
                 return
-            if retry and _load_state().get(sid, {}).get("stopped"):
+            st = _load_state().get(sid, {})  # kan være ændret, mens vi ventede på låsen
+            if st.get("stopped") or not st.get("autostart"):
                 continue
+            started = int(st.get("started_at") or 0)
+            ran = time.time() - started
             # Antigravity kører videre i baggrunden, efter at dens tmux-session er lukket.
-            up = f"{RC_PREFIX}{sid}" in _tmux_running() or (sid == "agy-remote-control" and _agy_rc_status()[0])
-            if up:
+            is_agy = sid == "agy-remote-control"
+            sessions = _sessions()
+            tmux_name = f"{RC_PREFIX}{sid}"
+            if _agy_rc_status()[0] if is_agy else sessions.get(tmux_name, False):
+                if ran >= HEALTHY_S:
+                    _fails.pop(sid, None)
+                continue
+            fail = _fails.get(sid)
+            if started and ran >= HEALTHY_S and (not fail or fail["start"] != started):
+                _fails.pop(sid, None)  # den har kørt fint, så den startes igen med det samme
+                fail = None
+            elif started and tmux_name in sessions and (not fail or fail["start"] != started):
+                text = "Googles agent stoppede igen lige efter start." if is_agy else _exit_text(tmux_name)
+                fail = _count_failure(sid, started, text)
+            if fail and offline:
+                # Uden internet kan ingen starte. Så skal pausen ikke vokse, for agenten skal være der igen med det samme.
+                fail["count"], fail["next"] = min(fail["count"], QUICK_RETRIES), 0
+            if fail and time.time() < fail["next"]:
                 continue
             try:
                 _start_rc_service(sid)
             except Exception as exc:
-                print(f"[AI-CLI-Hub] Autostart fejlede for {sid}: {exc}", flush=True)
+                _count_failure(sid, started, str(exc))
+
+
+_lost: dict[str, float] = {}  # hvornår forbindelsen forsvandt
+_lost_wait: dict[str, float] = {}  # hvor længe der ventes, før agenten genstartes
+
+
+def reconnect_lost_services() -> None:
+    """Genstarter en Claude-agent, der stadig kører, men ikke selv får forbindelsen igen.
+
+    Claude prøver først selv. Uden internet ventes der, for så hjælper en genstart ikke.
+    """
+    running = _tmux_running()
+    states = {
+        s["id"]: _connection(f"{RC_PREFIX}{s['id']}")
+        for s in _discover_services()
+        if s["kind"] == "claude-rc" and f"{RC_PREFIX}{s['id']}" in running
+    }
+    lost = [sid for sid, st in states.items() if st == "lost"]
+    for sid in [s for s in list(_lost) if s not in lost]:
+        _lost.pop(sid, None)
+    for sid, st in states.items():
+        if st == "connected":
+            _lost_wait.pop(sid, None)
+    if not lost:
+        return
+    if not _claude_reachable():
+        _lost.clear()
+        return
+    now = time.monotonic()
+    for sid in lost:
+        wait = _lost_wait.get(sid, LOST_AFTER_S)
+        if now - _lost.setdefault(sid, now) < wait:
+            continue
+        with _lock:
+            # Brugeren kan have stoppet eller startet den, mens vi ventede på låsen.
+            if _shutdown.is_set() or sid not in _lost or _load_state().get(sid, {}).get("stopped") or _connection(f"{RC_PREFIX}{sid}") != "lost":
+                continue
+            print(f"[AI-CLI-Hub] {sid} har været uden forbindelse i {int(now - _lost.pop(sid))} s. Starter den igen.", flush=True)
+            _lost_wait[sid] = min(wait * 2, MAX_LOST_WAIT_S)
+            try:
+                _start_rc_service(sid)
+            except Exception as exc:
+                print(f"[AI-CLI-Hub] Kunne ikke starte {sid} igen: {exc}", flush=True)
 
 
 def start_rc_watch() -> None:
-    """Prøver igen hvert halve minut, hvis en agent med autostart er stoppet af sig selv."""
+    """Hvert halve minut: start agenter, der er stoppet af sig selv, og genopret tabte forbindelser."""
     def _loop() -> None:
         while not _shutdown.wait(RETRY_S):
             try:
-                boot_autostart_services(retry=True)
+                boot_autostart_services()
+                reconnect_lost_services()
             except Exception as exc:
                 print(f"[AI-CLI-Hub] Overvågning af Remote Control fejlede: {exc}", flush=True)
 
@@ -370,10 +550,10 @@ def start_rc_watch() -> None:
 
 
 def shutdown_rc_services() -> None:
-    """Lukker alle agenter pænt samtidig, når hubben selv lukkes. Autostart ændres ikke."""
+    """Lukker hubbens egne agenter pænt samtidig, når hubben selv lukkes. Autostart ændres ikke."""
     _shutdown.set()
     with _lock:
-        names = [n for n in _tmux_running() if n.startswith(RC_PREFIX)]
+        names = _own_sessions()
         if names:
             with ThreadPoolExecutor(max_workers=len(names)) as pool:
                 list(pool.map(_stop_session, names))

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
 import fcntl
 import json
 import os
@@ -23,6 +24,7 @@ from pydantic import BaseModel
 
 from app.auth import (
     is_direct_local,
+    tailscale_login,
     SESSION_COOKIE,
     SESSION_TTL,
     change_password,
@@ -35,6 +37,7 @@ from app.auth import (
     verify_credentials,
 )
 from app.chat_manager import (
+    cancel_and_wait,
     cancel_chat,
     create_chat,
     delete_chat,
@@ -53,7 +56,7 @@ from app.chat_manager import (
     update_chat_settings,
     upsert_chat_project,
 )
-from app import downloads, machines_manager
+from app import downloads, machines_api, ollama_manager, tailscale_manager
 from app.companion_manager import (
     capture_companion_screenshot,
     handle_companion_message,
@@ -100,6 +103,7 @@ from app.rc_manager import (
     set_rc_autostart,
     shutdown_rc_services,
     start_rc_watch,
+    rc_terminal_command,
     restart_running_services,
     start_rc_service,
     stop_rc_service,
@@ -138,8 +142,9 @@ async def lifespan(_app: FastAPI):
     await asyncio.to_thread(boot_autostart_services)
     start_rc_watch()
     start_scheduler()
-    machines_manager.sync_agent_skill()
+    await machines_api.startup()
     start_history_sync_loop()
+    tailscale_manager.start()
     _app.state.trim_logs_task = asyncio.create_task(_trim_logs_loop())
     # Pre-warm tunge caches i baggrundstråd så første sidevisning er lynhurtig (<20ms)
     asyncio.create_task(asyncio.to_thread(get_model_catalog, False))
@@ -147,6 +152,7 @@ async def lifespan(_app: FastAPI):
     asyncio.create_task(asyncio.to_thread(prewarm_whisper_model))
     yield
     await asyncio.to_thread(shutdown_rc_services)
+    await asyncio.to_thread(tailscale_manager.stop)
 
 
 app = FastAPI(title="AI CLI Hub", version=APP_VERSION, lifespan=lifespan)
@@ -164,7 +170,7 @@ async def _no_stale_static_cache(request: Request, call_next):
 @app.get("/static/bundle.css")
 async def static_bundle_css():
     parts = []
-    for name in ("vendor/xterm.css", "app.css", "chat.css", "usage.css", "v3.css", "v31.css", "v4.css"):
+    for name in ("vendor/xterm.css", "app.css", "chat.css", "usage.css", "v3.css", "v31.css", "v4.css", "machines.css"):
         f = STATIC_DIR / name
         if f.is_file():
             parts.append(f"/* === {name} === */\n" + f.read_text(encoding="utf-8"))
@@ -174,7 +180,7 @@ async def static_bundle_css():
 @app.get("/static/bundle.js")
 async def static_bundle_js():
     parts = []
-    for name in ("app.js", "chat.js", "usage.js", "history.js", "v3.js", "v31.js", "v4.js", "machines.js"):
+    for name in ("app.js", "chat.js", "usage.js", "history.js", "v3.js", "v31.js", "v4.js", "machines.js", "tailscale.js", "ollama.js"):
         f = STATIC_DIR / name
         if f.is_file():
             parts.append(f"\n;/* === {name} === */\n" + f.read_text(encoding="utf-8"))
@@ -244,6 +250,7 @@ class UpdateChatBody(BaseModel):
 
 class ChatMessageBody(BaseModel):
     prompt: str
+    message_id: str | None = None
     provider: str | None = None
     model: str | None = None
     effort: str | None = None
@@ -367,39 +374,17 @@ async def health():
 # --- Auth ---
 
 @app.get("/api/auth/me")
-async def auth_me(request: Request):
+def auth_me(request: Request):
     try:
         user = get_current_user(request)
-        ts_login = request.headers.get("Tailscale-User-Login") if (request.client and request.client.host in ("127.0.0.1", "::1", "localhost")) else None
+        ts_login = tailscale_login(request)
         return {"authenticated": True, "username": user, "via_tailscale": bool(ts_login), "tailscale_login": ts_login}
     except HTTPException:
         return {"authenticated": False, "username": None, "via_tailscale": False}
 
 
-@app.get("/api/tailscale/status")
-async def api_tailscale_status(_user: str = Depends(get_current_user)):
-    import shutil, subprocess
-    ts_bin = shutil.which("tailscale") or "/usr/local/bin/tailscale"
-    if not Path(ts_bin).exists():
-        return {"enabled": False, "status": "not_installed"}
-    try:
-        proc = subprocess.run([ts_bin, "status", "--json"], capture_output=True, text=True, timeout=6)
-        if proc.returncode != 0:
-            return {"enabled": True, "status": "starting", "detail": (proc.stderr or proc.stdout).strip()[:200]}
-        st = json.loads(proc.stdout)
-        self_node = st.get("Self") or {}
-        dns_name = (self_node.get("DNSName") or "").rstrip(".")
-        return {
-            "enabled": True,
-            "backend_state": st.get("BackendState"),
-            "auth_url": st.get("AuthURL") or "",
-            "hostname": self_node.get("HostName"),
-            "dns_name": dns_name,
-            "https_url": f"https://{dns_name}" if dns_name else "",
-            "tailscale_ips": self_node.get("TailscaleIPs") or [],
-        }
-    except Exception as exc:
-        return {"enabled": True, "status": "error", "detail": str(exc)}
+app.include_router(tailscale_manager.router)
+app.include_router(ollama_manager.router)
 
 
 @app.post("/api/auth/login")
@@ -449,7 +434,7 @@ def _tcp_check(host: str, port: int, timeout: float = 0.8) -> bool:
 
 
 @app.get("/api/system")
-async def system_info(_user: str = Depends(get_current_user)):
+def system_info(_user: str = Depends(get_current_user)):
     vm = psutil.virtual_memory()
     disk = psutil.disk_usage("/home/aihub")
     cpu_pct = psutil.cpu_percent(interval=0.1)
@@ -542,13 +527,13 @@ async def api_hub_update_status(_user: str = Depends(get_current_user)):
 # --- Accounts & Login ---
 
 @app.get("/api/accounts")
-async def api_accounts(_user: str = Depends(get_current_user)):
+def api_accounts(_user: str = Depends(get_current_user)):
     return {"accounts": get_accounts_status()}
 
 
 @app.post("/api/accounts/{account_id}/login")
 async def api_account_login(account_id: str, _user: str = Depends(get_current_user)):
-    accounts = {a["id"]: a for a in get_accounts_status()}
+    accounts = {a["id"]: a for a in await asyncio.to_thread(get_accounts_status)}
     acc = accounts.get(account_id)
     if not acc:
         raise HTTPException(status_code=404, detail="Ukendt konto")
@@ -617,7 +602,16 @@ async def api_rc_stop(service_id: str, _user: str = Depends(get_current_user)):
 
 @app.post("/api/rc/{service_id}/autostart")
 async def api_rc_autostart(service_id: str, body: AutostartBody, _user: str = Depends(get_current_user)):
-    return set_rc_autostart(service_id, body.enabled)
+    return await asyncio.to_thread(set_rc_autostart, service_id, body.enabled)
+
+
+@app.post("/api/rc/{service_id}/terminal")
+async def api_rc_terminal(service_id: str, _user: str = Depends(get_current_user)):
+    try:
+        title, cmd = await asyncio.to_thread(rc_terminal_command, service_id)
+        return {"session": await asyncio.to_thread(lambda: create_tmux_session(preset="bash", title=title, custom_cmd=cmd))}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.get("/api/rc/{service_id}/logs")
@@ -727,7 +721,7 @@ async def api_chats_delete(chat_id: str, _user: str = Depends(get_current_user))
 
 @app.post("/api/chats/{chat_id}/cancel")
 async def api_chats_cancel(chat_id: str, _user: str = Depends(get_current_user)):
-    return {"cancelled": cancel_chat(chat_id)}
+    return {"cancelled": await cancel_and_wait(chat_id)}
 
 
 @app.post("/api/voice/transcribe")
@@ -771,7 +765,10 @@ async def api_chats_file(chat_id: str, filename: str, _user: str = Depends(get_c
         raise HTTPException(status_code=400, detail=str(exc))
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="Fil findes ikke")
-    return FileResponse(path)
+    headers = {"X-Content-Type-Options": "nosniff"}
+    if path.suffix.lower() != ".pdf":
+        headers["Content-Security-Policy"] = "sandbox"  # scripts i en vedhæftet fil må ikke kunne styre hubben
+    return FileResponse(path, headers=headers)
 
 
 @app.post("/api/chats/{chat_id}/message")
@@ -789,6 +786,7 @@ async def api_chats_message(chat_id: str, body: ChatMessageBody, _user: str = De
         skill_ids=body.skill_ids,
         attachments=body.attachments,
         surface=body.surface,
+        message_id=body.message_id,
     )
     return StreamingResponse(
         gen,
@@ -850,7 +848,7 @@ async def api_history(
 @app.post("/api/history/import")
 async def api_history_import(body: HistoryImportBody, _user: str = Depends(get_current_user)):
     try:
-        chat = import_history_item(body.uid)
+        chat = await asyncio.to_thread(import_history_item, body.uid)
         return {"chat": chat}
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
@@ -858,7 +856,7 @@ async def api_history_import(body: HistoryImportBody, _user: str = Depends(get_c
 
 @app.post("/api/history/import-recent")
 async def api_history_import_recent(body: HistoryBulkBody, _user: str = Depends(get_current_user)):
-    return import_recent_bulk(source=body.source, limit=max(1, min(50, body.limit)))
+    return await asyncio.to_thread(import_recent_bulk, body.source, max(1, min(50, body.limit)))
 
 
 # --- Desktop App Downloads (macOS & Windows) ---
@@ -962,18 +960,18 @@ async def api_chat_team(chat_id: str, body: TeamRunBody, _user: str = Depends(ge
 
 @app.get("/api/git/status")
 async def api_git_status(cwd: str, _user: str = Depends(get_current_user)):
-    return get_git_status(cwd)
+    return await asyncio.to_thread(get_git_status, cwd)
 
 
 @app.get("/api/git/diff")
 async def api_git_diff(cwd: str, file: str | None = None, _user: str = Depends(get_current_user)):
-    return {"diff": get_git_diff(cwd, file)}
+    return {"diff": await asyncio.to_thread(get_git_diff, cwd, file)}
 
 
 @app.post("/api/git/commit")
 async def api_git_commit(body: GitCommitBody, _user: str = Depends(get_current_user)):
     try:
-        return git_commit_and_push(body.cwd, body.message, push=body.push)
+        return await asyncio.to_thread(git_commit_and_push, body.cwd, body.message, body.push)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -1071,7 +1069,7 @@ async def api_files_read(cwd: str, path: str, _user: str = Depends(get_current_u
 
 @app.websocket("/ws/companion")
 async def ws_companion(websocket: WebSocket):
-    user = get_ws_user(websocket)
+    user = await asyncio.to_thread(get_ws_user, websocket)
     if not user:
         await websocket.close(code=4401)
         return
@@ -1094,7 +1092,7 @@ async def ws_companion(websocket: WebSocket):
 
 
 def _allow_local_or_auth(request: Request) -> str:
-    if is_direct_local(request.headers, request.client.host if request.client else None):
+    if is_direct_local(request):
         return "local-cli"
     return get_current_user(request)
 
@@ -1129,53 +1127,7 @@ async def api_companion_open(cid: str, body: CompanionOpenBody, _user: str = Dep
         raise HTTPException(status_code=400, detail=str(exc))
 
 
-# --- Maskiner & containere ---
-
-class ContainerActionBody(BaseModel):
-    action: str
-
-
-class MachineTerminalBody(BaseModel):
-    container: str | None = None
-
-
-async def _machine_call(fn, *args):
-    try:
-        return await asyncio.to_thread(fn, *args)
-    except KeyError:
-        raise HTTPException(status_code=404, detail="Ukendt maskine")
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    except RuntimeError as exc:
-        raise HTTPException(status_code=502, detail=str(exc))
-
-
-@app.get("/api/machines")
-async def api_machines(_user: str = Depends(get_current_user)):
-    return {"machines": await _machine_call(machines_manager.list_machines)}
-
-
-@app.get("/api/machines/{mid}/containers")
-async def api_machine_containers(mid: str, _user: str = Depends(get_current_user)):
-    return {"containers": await _machine_call(machines_manager.list_containers, mid)}
-
-
-@app.get("/api/machines/{mid}/containers/{name}/logs")
-async def api_machine_container_logs(mid: str, name: str, tail: int = 200, _user: str = Depends(get_current_user)):
-    return {"logs": await _machine_call(machines_manager.container_logs, mid, name, tail)}
-
-
-@app.post("/api/machines/{mid}/containers/{name}/action")
-async def api_machine_container_action(mid: str, name: str, body: ContainerActionBody, _user: str = Depends(get_current_user)):
-    await _machine_call(machines_manager.container_action, mid, name, body.action)
-    return {"ok": True}
-
-
-@app.post("/api/machines/{mid}/terminal")
-async def api_machine_terminal(mid: str, body: MachineTerminalBody, _user: str = Depends(get_current_user)):
-    title, cmd = await _machine_call(machines_manager.terminal_command, mid, body.container)
-    sess = await _machine_call(lambda: create_tmux_session(preset="bash", title=title, custom_cmd=cmd))
-    return {"session": sess}
+app.include_router(machines_api.router)
 
 
 # --- WebSocket PTY Terminal ---
@@ -1189,7 +1141,7 @@ def _set_winsize(fd: int, rows: int, cols: int) -> None:
 
 @app.websocket("/ws/terminal/{sid}")
 async def ws_terminal(websocket: WebSocket, sid: str):
-    user = get_ws_user(websocket)
+    user = await asyncio.to_thread(get_ws_user, websocket)
     if not user:
         await websocket.close(code=4401)
         return
@@ -1225,6 +1177,7 @@ async def ws_terminal(websocket: WebSocket, sid: str):
 
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue[bytes | None] = asyncio.Queue()
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
 
     def _on_pty_read() -> None:
         try:
@@ -1243,7 +1196,7 @@ async def ws_terminal(websocket: WebSocket, sid: str):
             chunk = await queue.get()
             if chunk is None:
                 break
-            await websocket.send_text(chunk.decode("utf-8", errors="replace"))
+            await websocket.send_text(decoder.decode(chunk))
 
     sender = asyncio.create_task(_send_loop())
     try:
@@ -1257,7 +1210,14 @@ async def ws_terminal(websocket: WebSocket, sid: str):
                 except Exception:
                     pass
             else:
-                os.write(master_fd, msg.encode("utf-8"))
+                data = msg.encode("utf-8")
+                stuck = loop.time() + 30  # et program, der slet ikke læser, må ikke holde forbindelsen for evigt
+                while data and loop.time() < stuck:  # terminalen tager kun en del ad gangen, når der indsættes meget tekst
+                    try:
+                        data = data[os.write(master_fd, data):]
+                        stuck = loop.time() + 30
+                    except BlockingIOError:
+                        await asyncio.sleep(0.01)
     except (WebSocketDisconnect, Exception):
         pass
     finally:

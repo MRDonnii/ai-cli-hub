@@ -9,7 +9,7 @@
     expandTimers: {},
     draggingProjId: null,
     filterQuery: '',
-    filterProvider: 'all',
+    filterProvider: (() => { try { return localStorage.getItem('aihub_filter_prov') || 'all'; } catch { return 'all'; } })(),
     chats: [],
     activeChatId: null,
     activeChat: null,
@@ -19,6 +19,7 @@
     attachmentsByChat: {},
     draftsByChat: {},
     queuesByChat: {},
+    sendCount: {},
     unreadChatIds: new Set(),
     lastMsgCountByChat: {},
     activeRuns: {},
@@ -51,6 +52,7 @@
       headers: opts.body instanceof FormData ? {} : { 'Content-Type': 'application/json', ...(opts.headers || {}) },
       ...opts,
     });
+    if (res.status === 401) window.__showLogin?.();
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
     return data;
@@ -68,7 +70,7 @@
     const keep = [];
     const hold = (html) => `\x01${keep.push(html) - 1}\x01`;
     let out = txt.replace(/`([^`]+)`/g, (_, c) => hold(`<code>${c}</code>`));
-    out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, t, u) => hold(`<a href="${u}" target="_blank" rel="noopener">${t}</a>`));
+    out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)\x01]+)\)/g, (_, t, u) => hold(`<a href="${u}" target="_blank" rel="noopener">${t}</a>`));
     out = out.replace(/https?:\/\/[^\s<\x01]+/g, (m) => {
       const url = m.replace(/(?:&(?:quot|gt|lt|#39);|[.,;:!?)\]*])+$/, '');
       return hold(`<a href="${url}" target="_blank" rel="noopener">${url}</a>`) + m.slice(url.length);
@@ -144,7 +146,8 @@
   }
 
   function renderMarkdown(text) {
-    const src = String(text || '');
+    // De to tegn bruges internt til at holde pladsen for kode og links, så de må aldrig komme udefra.
+    const src = String(text || '').replace(/[\x00\x01]/g, '');
     const blocks = [];
     let safe = src.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
       const idx = blocks.length;
@@ -173,7 +176,9 @@
   let surface = 'agent';
   const providerName = (p, sf = surface) => (sf === 'chat' && p?.chat_name) || p?.name;
   function modelsFor(prov) {
-    return surface === 'chat' && prov.chat_models ? prov.models.filter((m) => prov.chat_models.includes(m.id)) : prov.models;
+    const usable = surface === 'chat' ? prov.chat_models : prov.agent_models;
+    const list = usable ? prov.models.filter((m) => usable.includes(m.id)) : prov.models;
+    return list.length ? list : prov.models;
   }
   function showSurface(next) {
     surface = next === 'chat' ? 'chat' : 'agent';
@@ -200,6 +205,8 @@
     persistent: 'Persistent',
   };
 
+  // Det nye udseende har ordet "Grundighed" ved siden af.
+  const effortWord = () => (document.documentElement.classList.contains('shell') ? '' : 'Effort: ');
   function fmtEffortLabel(ef) {
     return EFFORT_LABELS[ef] || ef;
   }
@@ -207,14 +214,8 @@
   function normalizeSavedModelAndEffort(prov, rawModel, rawEffort) {
     let model = String(rawModel || '').trim();
     let effort = String(rawEffort || '').trim().toLowerCase();
-    const claudeAliases = {
-      opus: 'claude-opus-5-6',
-      sonnet: 'claude-sonnet-5-5',
-      haiku: 'claude-haiku-4-5',
-    };
-    if (claudeAliases[model] && (prov?.models || []).some((m) => m.id === claudeAliases[model])) {
-      model = claudeAliases[model];
-    }
+    // "opus" er den nyeste Opus. Listen har de nyeste øverst.
+    if (/^[a-z]+$/.test(model)) model = (prov?.models || []).find((m) => m.id.startsWith(`claude-${model}-`))?.id || model;
     if (model && !(prov?.models || []).some((m) => m.id === model)) {
       const match = model.match(/^(.+)-(low|medium|high|xhigh|max)$/i);
       if (match && (prov?.models || []).some((m) => m.id === match[1])) {
@@ -235,7 +236,7 @@
       : (prov.default_effort || efforts[0] || '');
 
     if (!efforts.length) {
-      eSel.innerHTML = '<option value="">Effort: Auto</option>';
+      eSel.innerHTML = `<option value="">${effortWord()}Auto</option>`;
       eSel.value = '';
       eSel.disabled = true;
       return;
@@ -243,7 +244,7 @@
 
     eSel.disabled = false;
     eSel.innerHTML = efforts.map((ef) =>
-      `<option value="${esc(ef)}">Effort: ${esc(fmtEffortLabel(ef))}</option>`
+      `<option value="${esc(ef)}">${effortWord()}${esc(fmtEffortLabel(ef))}</option>`
     ).join('');
 
     const pref = String(preferredEffort || '').toLowerCase();
@@ -306,11 +307,38 @@
 
   async function loadCatalog(refresh = false) {
     chatState.catalog = await api(`/api/chat/models?refresh=${refresh ? 'true' : 'false'}`);
-    populateModelSelectors(
-      chatState.activeChat?.provider,
-      chatState.activeChat?.model,
-      chatState.activeChat?.effort
-    );
+    const picked = chatState.activeChat || (catalogShown
+      ? { provider: $('chat-provider')?.value, model: $('chat-model')?.value, effort: $('chat-effort')?.value } : {});
+    catalogShown = true;
+    populateModelSelectors(picked.provider, picked.model, picked.effort);
+    renderProviderPills();
+    renderChatThreads(); // filteret kan være sat tilbage til Alle
+    // Serveren er ved at hente nye lister. Tag dem med, når de er klar.
+    if (chatState.catalog.refreshing && !refresh) {
+      clearTimeout(catalogTimer);
+      catalogTimer = setTimeout(() => loadCatalog().catch(() => {}), 5000);
+    }
+  }
+  let catalogShown = false;
+  let catalogTimer = null;
+  window.__loadCatalog = loadCatalog;
+
+  // Hvis samtaler listen viser. Kun dem, der er logget ind på, eller som der ligger samtaler fra.
+  const FAMILIES = [['claude', 'Claude'], ['codex', 'ChatGPT'], ['agy', 'Gemini'], ['ollama', 'Ollama']];
+  const familyOf = (pid) => FAMILIES.find(([f]) => (pid || '').startsWith(f))?.[0] || '';
+  function renderProviderPills() {
+    const el = $('chat-prov-pills');
+    if (!el) return;
+    const here = new Set([
+      ...chatState.catalog.providers.filter((p) => p.connected).map((p) => familyOf(p.id)),
+      ...chatState.chats.map((c) => familyOf(c.provider)),
+    ]);
+    const shown = FAMILIES.filter(([f]) => here.has(f));
+    if (catalogShown && !here.has(chatState.filterProvider)) chatState.filterProvider = 'all';
+    el.classList.toggle('hidden', shown.length < 2);
+    const html = [['all', 'Alle'], ...shown].map(([f, name]) =>
+      `<button type="button" class="prov-pill ${f === chatState.filterProvider ? 'active' : ''}" data-prov="${f}" aria-pressed="${f === chatState.filterProvider}">${name}</button>`).join('');
+    if (el.innerHTML !== html) el.innerHTML = html;
   }
 
   async function loadChats() {
@@ -318,6 +346,7 @@
     chatState.chats = data.chats || [];
     const badge = $('nav-chat-count');
     if (badge) badge.textContent = chatState.chats.length;
+    renderProviderPills();
     renderChatThreads();
   }
 
@@ -340,6 +369,7 @@
     if (provId === 'codex') return { label: 'GPT', color: '#10a37f' };
     if (provId === 'codex-2') return { label: 'GPT 2', color: '#14b8a6' };
     if (provId === 'agy') return { label: 'Agy', color: '#60a5fa' };
+    if (provId === 'ollama') return { label: 'Ollama', color: '#e5e7eb' };
     return { label: provId || 'AI', color: '#94a3b8' };
   }
 
@@ -377,9 +407,7 @@
 
   function matchesThreadFilter(c) {
     const fp = chatState.filterProvider || 'all';
-    if (fp === 'claude' && !(c.provider || '').startsWith('claude')) return false;
-    if (fp === 'codex' && !(c.provider || '').startsWith('codex')) return false;
-    if (fp === 'agy' && c.provider !== 'agy') return false;
+    if (fp !== 'all' && familyOf(c.provider) !== fp) return false;
     const q = (chatState.filterQuery || '').trim().toLowerCase();
     if (q) {
       const hay = `${c.title || ''} ${c.model || ''} ${c.provider || ''} ${c.cwd || ''}`.toLowerCase();
@@ -399,8 +427,9 @@
       { id: '', name: 'Uden projekt', icon: '📥', color: '#94a3b8', cwd: '' },
     ];
 
+    const known = new Set(groups.map((g) => g.id));
     el.innerHTML = groups.map((g) => {
-      const items = filtered.filter((c) => (c.project_id || '') === g.id);
+      const items = filtered.filter((c) => (known.has(c.project_id || '') ? c.project_id || '' : '') === g.id);
       // Skjul tom "Uden projekt"-gruppe hvis alt er pænt kategoriseret
       if (g.id === '' && items.length === 0) return '';
       if ((chatState.filterQuery || chatState.filterProvider !== 'all') && items.length === 0) return '';
@@ -551,15 +580,27 @@
     renderAttachments();
   };
 
-  window.__openChat = async (cid) => {
+  // Den samtale, der er ved at blive hentet. Det sidste klik gælder, også når et ældre svar kommer sent.
+  // auto: siden åbner den selv (ved start eller efter et svar), og så må den ikke afbryde et klik.
+  let opening = null;
+  window.__openChat = (cid, auto = false) => {
+    if (auto && opening && opening.cid !== cid) return opening.done;
+    const mine = { cid };
+    opening = mine;
+    mine.done = openChat(cid, () => opening === mine).finally(() => { if (opening === mine) opening = null; });
+    return mine.done;
+  };
+
+  async function openChat(cid, isLatest) {
+    chatState.unreadChatIds.delete(cid);
+    const data = await api(`/api/chats/${cid}`);
+    if (!isLatest()) return;
     const prevCid = chatState.activeChatId;
     if (prevCid && prevCid !== cid) {
       const inp = $('chat-input');
       if (inp) chatState.draftsByChat[prevCid] = inp.value;
       chatState.attachmentsByChat[prevCid] = [...chatState.attachments];
     }
-    chatState.unreadChatIds.delete(cid);
-    const data = await api(`/api/chats/${cid}`);
     chatState.activeChatId = cid;
     try { localStorage.setItem('aihub_active_chat_id', cid); } catch {}
     chatState.activeChat = data.chat;
@@ -584,8 +625,9 @@
     }
     if (prevCid !== cid) {
       const inp = $('chat-input');
-      if (inp) inp.value = chatState.draftsByChat[cid] || '';
-      chatState.attachments = [...(chatState.attachmentsByChat[cid] || [])];
+      // Det, man nåede at skrive, før den første samtale var åbnet, bliver stående.
+      if (inp) inp.value = chatState.draftsByChat[cid] || (prevCid ? '' : inp.value);
+      if (prevCid || chatState.attachmentsByChat[cid]) chatState.attachments = [...(chatState.attachmentsByChat[cid] || [])];
       renderAttachments();
       hideSlashMenu();
     }
@@ -595,11 +637,11 @@
     if ($('chat-mode')) $('chat-mode').value = data.chat.mode || 'auto';
     if ($('chat-project-sel')) $('chat-project-sel').value = data.chat.project_id || '';
     renderChatThreads();
-    renderMessages();
+    renderMessages(prevCid === cid);
     renderQueue();
     syncComposerControls();
     $('chat-sidebar')?.classList.remove('open');
-  };
+  }
 
   window.__deleteChat = async (cid) => {
     await api(`/api/chats/${cid}`, { method: 'DELETE' });
@@ -646,6 +688,7 @@
     await loadChats();
     await window.__openChat(id);
     $('chat-input')?.focus();
+    return id;
   }
 
   function fmtDurationMs(ms) {
@@ -823,9 +866,13 @@
     `;
   }
 
-  function renderMessages() {
+  // Følg kun med ned, når man allerede er ved bunden. Ellers hopper teksten, mens man læser længere oppe.
+  const atEnd = (box) => box.scrollHeight - box.scrollTop - box.clientHeight < 140;
+
+  function renderMessages(stay = false) {
     const box = $('chat-messages');
     if (!box) return;
+    const keep = stay && !atEnd(box) ? box.scrollTop : null;
     const prevOpenPhases = new Set(
       [...box.querySelectorAll('#live-task-list details.ag-phase[open]')].map((el, idx) => el.dataset.pkey || String(idx))
     );
@@ -868,7 +915,7 @@
         if (prevOpenPhases.has(k)) el.open = true;
       });
     }
-    box.scrollTop = box.scrollHeight;
+    box.scrollTop = keep ?? box.scrollHeight;
   }
 
   function renderQueue() {
@@ -910,18 +957,30 @@
     renderQueue();
     renderChatThreads();
   };
+  // Lægger beskeden forrest og stopper det igangværende svar. Køen går selv videre, når samtalen er ledig.
+  async function sendFirst(cid, item) {
+    getChatQueue(cid).unshift(item);
+    renderQueue();
+    renderChatThreads();
+    if (isChatBusy(cid)) await stopMessage(cid);
+    else sendNext(cid);
+  }
+
+  // Sender den næste besked i køen, hvis samtalen er ledig.
+  function sendNext(cid) {
+    if (isChatBusy(cid)) return;
+    const item = getChatQueue(cid).shift();
+    if (!item) return;
+    renderQueue();
+    renderChatThreads();
+    sendMessagePayload({ ...item, chatId: cid });
+  }
+
   window.__sendQueuedNow = async (i) => {
     const cid = chatState.activeChatId;
     if (!cid) return;
     const item = getChatQueue(cid).splice(i, 1)[0];
-    renderQueue();
-    renderChatThreads();
-    if (!item) return;
-    if (isChatBusy(cid)) {
-      await stopMessage(cid);
-      await new Promise((r) => setTimeout(r, 350));
-    }
-    await sendMessagePayload(item);
+    if (item) await sendFirst(cid, item);
   };
 
   async function sendMessage(forceNow = false) {
@@ -930,10 +989,22 @@
     const prompt = (input.value || '').trim();
     if (!prompt) return;
 
-    if (!chatState.activeChatId) {
-      await createNewChat();
+    // Feltet tømmes med det samme, så samme besked ikke kan sendes to gange, mens der ventes.
+    const attachments = chatState.attachments;
+    input.value = '';
+    chatState.attachments = [];
+    let targetChatId;
+    try {
+      // Har man lige valgt en samtale, skal beskeden i den og ikke i den forrige.
+      if (opening) await Promise.race([opening.done, new Promise((_, no) => setTimeout(() => no(new Error('Samtalen kunne ikke hentes. Prøv igen.')), 15000))]);
+      targetChatId = chatState.activeChatId || await createNewChat();
+    } catch (err) {
+      if (!input.value) input.value = prompt;
+      if (!chatState.attachments.length) chatState.attachments = attachments;
+      renderAttachments();
+      alert(err.message);
+      return;
     }
-    const targetChatId = chatState.activeChatId;
 
     const payload = {
       chatId: targetChatId,
@@ -945,21 +1016,17 @@
       surface,
       cwd: $('chat-cwd').value,
       skill_ids: [...chatState.selectedSkillIds],
-      attachments: [...chatState.attachments],
+      attachments: [...attachments],
     };
 
-    input.value = '';
     chatState.draftsByChat[targetChatId] = '';
-    chatState.attachments = [];
     chatState.attachmentsByChat[targetChatId] = [];
     renderAttachments();
     hideSlashMenu();
 
     if (isChatBusy(targetChatId)) {
       if (forceNow) {
-        await stopMessage(targetChatId);
-        await new Promise((r) => setTimeout(r, 350));
-        await sendMessagePayload(payload);
+        await sendFirst(targetChatId, payload);
       } else {
         getChatQueue(targetChatId).push(payload);
         renderQueue();
@@ -979,6 +1046,9 @@
     }
 
     const { prompt, provider, model, effort, mode, cwd, skill_ids, attachments, surface: sf } = payload;
+    // Beskedens eget nummer. Sendes den igen, efter at forbindelsen har været væk, kan hubben se, at den allerede har den.
+    const messageId = payload.messageId || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+    chatState.sendCount[runChatId] = (chatState.sendCount[runChatId] || 0) + 1;
 
     const runObj = {
       surface: sf,
@@ -995,22 +1065,30 @@
     chatState.activeRuns[runChatId] = runObj;
     chatState.streamingChats.add(runChatId);
 
+    const shown = {
+      role: 'user',
+      content: prompt,
+      provider,
+      model,
+      effort,
+      mode,
+      skills: chatState.skills.filter((s) => skill_ids.includes(s.id)),
+      attachments,
+    };
     if (chatState.activeChatId === runChatId && chatState.activeChat) {
-      chatState.activeChat.messages.push({
-        role: 'user',
-        content: prompt,
-        provider,
-        model,
-        effort,
-        mode,
-        skills: chatState.skills.filter((s) => skill_ids.includes(s.id)),
-        attachments,
-      });
+      chatState.activeChat.messages.push(shown);
       renderMessages();
     }
+    // Fjerner beskeden fra visningen igen, når den ikke blev modtaget.
+    const takeBack = () => {
+      const at = chatState.activeChat?.messages?.indexOf(shown) ?? -1;
+      if (at >= 0) chatState.activeChat.messages.splice(at, 1);
+    };
 
     function syncLiveDom() {
       if (chatState.activeChatId !== runChatId) return;
+      const box = $('chat-messages');
+      const follow = box && atEnd(box);
       const st = $('live-status');
       if (st) st.textContent = runObj.status;
       const sc = $('live-step-count');
@@ -1040,8 +1118,7 @@
       }
       const md = $('live-md');
       if (md && runObj.text) md.innerHTML = renderMarkdown(runObj.text);
-      const box = $('chat-messages');
-      if (box) box.scrollTop = box.scrollHeight;
+      if (follow) box.scrollTop = box.scrollHeight;
     }
 
     function pushLiveTask(label, statusTxt, icon = '🔧', detail = '') {
@@ -1052,6 +1129,20 @@
     }
 
     const ac = new AbortController();
+    let lost = false;
+    let busy = false; // hubben er i gang med et andet svar i samtalen
+    let refused = '';
+    let lastByte = Date.now();
+    // Kommer der intet i et stykke tid, kan forbindelsen være død (fx telefon i dvale). Svaret laves på serveren
+    // og hentes så med den almindelige synkronisering i stedet.
+    const quiet = setInterval(async () => {
+      if (document.hidden || Date.now() - lastByte < 30000) return;
+      try {
+        await api(`/api/chats/${runChatId}`, { signal: AbortSignal.timeout(8000) });
+        lost = true;
+        ac.abort();
+      } catch {}
+    }, 5000);
     chatState.abortByChat[runChatId] = ac;
     syncComposerControls();
     renderChatThreads();
@@ -1061,9 +1152,16 @@
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt, provider, model, effort, mode, surface: sf, cwd, skill_ids, attachments }),
+        body: JSON.stringify({ message_id: messageId, prompt, provider, model, effort, mode, surface: sf, cwd, skill_ids, attachments }),
         signal: ac.signal,
       });
+      if (!res.ok) {
+        // 502-504 kommer fra en mellemstation, når hubben er ved at starte. 401 er et udløbet login. Begge går over igen.
+        if ([401, 502, 503, 504].includes(res.status)) throw new TypeError(`HTTP ${res.status}`);
+        const { detail } = await res.json().catch(() => ({}));
+        refused = typeof detail === 'string' ? detail : `HTTP ${res.status}`;
+        throw new DOMException(refused, 'AbortError');
+      }
 
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
@@ -1072,6 +1170,7 @@
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
+        lastByte = Date.now();
         buf += decoder.decode(value, { stream: true });
         const parts = buf.split('\n\n');
         buf = parts.pop() || '';
@@ -1108,6 +1207,12 @@
             runObj.thinking = ((runObj.thinking || '') + (ev.text || '')).slice(-4000);
             runObj.status = 'Tænker...';
             syncLiveDom();
+          } else if (ev.type === 'received') {
+            lost = true;
+          } else if (ev.type === 'error' && ev.code === 'busy') {
+            busy = true;
+          } else if (ev.type === 'error' && ev.code === 'refused') {
+            refused = ev.message;
           } else if (ev.type === 'error') {
             runObj.text += `\n\n⚠️ ${ev.message}`;
             syncLiveDom();
@@ -1115,7 +1220,7 @@
             delete chatState.activeRuns[runChatId];
             if (window.__notifyTaskDone) window.__notifyTaskDone(ev.title || chatState.activeChat?.title, runChatId);
             if (chatState.activeChatId === runChatId) {
-              await window.__openChat(runChatId);
+              await window.__openChat(runChatId, true);
             }
             await loadChats();
           }
@@ -1123,29 +1228,98 @@
       }
     } catch (err) {
       if (err.name !== 'AbortError') {
-        runObj.text += `\n\n⚠️ Forbindelsesfejl: ${err.message}`;
+        lost = true;
+        runObj.status = 'Forbindelsen røg. Prøver igen …';
         syncLiveDom();
       }
     } finally {
+      clearInterval(quiet);
+    }
+    const resend = lost && !(await waitForServerCopy(runChatId, ac, messageId));
+    if (lost && !resend) {
+      // Serveren har beskeden og arbejder videre. Synkroniseringen viser svaret og sender køen bagefter.
+      chatState.streamingChats.delete(runChatId);
+      if (chatState.abortByChat[runChatId] === ac) delete chatState.abortByChat[runChatId];
+      syncComposerControls();
+      renderChatThreads();
+      return;
+    }
+    if (resend) {
+      takeBack();
+      await sendMessagePayload({ ...payload, chatId: runChatId, messageId });
+      return;
+    }
+    {
       if (chatState.activeRuns[runChatId] && chatState.activeChatId === runChatId) {
         // Sluttede uden et færdigt svar (stoppet eller fejl): kortet må ikke se ud, som om der stadig arbejdes.
         $('live-act-card')?.classList.add('stopped');
         if ($('live-status')) $('live-status').textContent = 'Stoppet';
       }
       delete chatState.activeRuns[runChatId];
+      // Hent det halve svar, som hubben har gemt, så samtalen straks ser færdig ud.
+      if (ac.userStopped && chatState.activeChatId === runChatId) await window.__openChat(runChatId, true).catch(() => {});
       chatState.streamingChats.delete(runChatId);
       if (chatState.abortByChat[runChatId] === ac) {
         delete chatState.abortByChat[runChatId];
       }
       syncComposerControls();
       renderChatThreads();
-      const nextQueue = chatState.queuesByChat[runChatId] || [];
-      if (nextQueue.length > 0) {
-        const nextItem = nextQueue.shift();
+      if (busy || refused) {
+        // Beskeden blev ikke modtaget. Læg den tilbage, så den ikke går tabt.
+        takeBack();
+        const input = $('chat-input');
+        if (refused) {
+          // Den bliver afvist igen, så den må ikke i køen. Den lægges i feltet foran det, der ellers er skrevet.
+          const both = (now) => [prompt, now].filter((t) => t && t.trim()).join('\n\n');
+          if (chatState.activeChatId === runChatId && input) {
+            input.value = both(input.value);
+            chatState.attachments = [...attachments, ...chatState.attachments];
+            renderAttachments();
+          } else {
+            chatState.draftsByChat[runChatId] = both(chatState.draftsByChat[runChatId]);
+            chatState.attachmentsByChat[runChatId] = [...attachments, ...(chatState.attachmentsByChat[runChatId] || [])];
+          }
+        } else {
+          getChatQueue(runChatId).unshift({ ...payload, messageId });
+        }
+        if (chatState.activeChatId === runChatId) renderMessages();
         renderQueue();
         renderChatThreads();
-        setTimeout(() => sendMessagePayload(nextItem), 150);
+        if (refused) alert(`Beskeden blev ikke sendt: ${refused}`);
+        return; // en optaget samtale prøves igen af synkroniseringen, når den er ledig
       }
+      sendNext(runChatId);
+    }
+  }
+
+  // Venter, til hubben svarer igen, og fortæller, om beskeden nåede frem. Så sendes den hverken to gange eller slet ikke.
+  async function waitForServerCopy(chatId, ac, messageId) {
+    for (let wait = 1000; ; wait = Math.min(wait * 1.5, 8000)) {
+      try {
+        const { chat } = await api(`/api/chats/${chatId}`, { signal: AbortSignal.timeout(8000) });
+        return Boolean(ac.userStopped || (chat?.received_ids || []).includes(messageId));
+      } catch (err) {
+        if (ac.userStopped || /findes ikke|ikke fundet|HTTP 404/i.test(err.message)) return true;
+      }
+      await new Promise((r) => setTimeout(r, wait));
+    }
+  }
+
+  // Besked øverst, når hubben ikke kan nås. Siden prøver selv igen hele tiden.
+  let netFails = 0;
+  function netState(ok) {
+    netFails = ok ? 0 : netFails + 1;
+    let bar = $('net-lost');
+    if (netFails >= 2 && !bar) {
+      bar = document.createElement('div');
+      bar.id = 'net-lost';
+      bar.setAttribute('role', 'status');
+      bar.textContent = 'Ingen forbindelse til hubben. Prøver igen …';
+      document.body.appendChild(bar);
+    } else if (ok && bar) {
+      bar.remove();
+      lastSlowSync = 0;
+      slowSync();
     }
   }
 
@@ -1153,7 +1327,11 @@
     const cid = (typeof targetChatId === 'string' && targetChatId) ? targetChatId : chatState.activeChatId;
     if (cid) {
       await api(`/api/chats/${cid}/cancel`, { method: 'POST' }).catch(() => {});
-      chatState.abortByChat[cid]?.abort();
+      const ac = chatState.abortByChat[cid];
+      if (ac) {
+        ac.userStopped = true;
+        ac.abort();
+      }
     }
   }
 
@@ -1311,11 +1489,11 @@
     if (!$('view-chat')) return;
     await Promise.allSettled([loadCatalog(false), loadChatProjects(), loadChats(), loadSkills()]);
     populateChatProjects();
-    if (chatState.chats.length && !chatState.activeChatId) {
+    if (chatState.chats.length && !chatState.activeChatId && !opening) {
       let savedId = null;
       try { savedId = localStorage.getItem('aihub_active_chat_id'); } catch {}
       const target = (savedId && chatState.chats.some((c) => c.id === savedId)) ? savedId : chatState.chats[0].id;
-      await window.__openChat(target);
+      await window.__openChat(target, true);
     } else {
       renderMessages();
     }
@@ -1351,7 +1529,7 @@
     if (chatState.activeChatId) {
       api(`/api/chats/${chatState.activeChatId}`, { method: 'PATCH', body: JSON.stringify(settings) }).then(loadChats).catch(() => {});
     }
-    $('chat-input')?.focus();
+    if (!e.target.closest('.sh-choices')) $('chat-input')?.focus(); // ellers dækker telefonens tastatur valgene
   });
 
   $('chat-mode')?.addEventListener('change', () => {
@@ -1511,12 +1689,13 @@
     renderChatThreads();
   });
 
-  $('chat-prov-pills')?.querySelectorAll('.prov-pill').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      $('chat-prov-pills').querySelectorAll('.prov-pill').forEach((b) => b.classList.toggle('active', b === btn));
-      chatState.filterProvider = btn.dataset.prov || 'all';
-      renderChatThreads();
-    });
+  $('chat-prov-pills')?.addEventListener('click', (e) => {
+    const pick = e.target.closest('.prov-pill')?.dataset.prov;
+    if (!pick) return;
+    chatState.filterProvider = pick;
+    try { localStorage.setItem('aihub_filter_prov', pick); } catch {}
+    renderProviderPills();
+    renderChatThreads();
   });
 
   $('chat-autosort-btn')?.addEventListener('click', async () => {
@@ -1747,6 +1926,7 @@
       if (txt && inp) {
         const prefix = voiceBaseText ? voiceBaseText + ' ' : '';
         inp.value = (prefix + txt).trimStart();
+        inp.dispatchEvent(new Event('input', { bubbles: true })); // så feltet folder sig ud
         inp.scrollTop = inp.scrollHeight;
       } else if (isFinal && !txt) {
         showVoiceNotice('🎤 Ingen tale genkendt — prøv at tale lidt tættere på mikrofonen.', 3500);
@@ -1958,15 +2138,49 @@
     if (el) el.textContent = fmtDurationMs(Date.now() - (run.startedAt || Date.now()));
   }, 250);
 
+  // Projekter følger de andre apps. En side, der har stået åben længe (fx på telefonens hjemmeskærm),
+  // genindlæser sig selv, når hubben er opdateret, men aldrig midt i en besked eller et svar.
+  let lastSlowSync = 0;
+  async function slowSync() {
+    if (document.hidden || Date.now() - lastSlowSync < 10000) return;
+    lastSlowSync = Date.now();
+    try {
+      const { projects } = await api('/api/chat-projects');
+      if (projects && JSON.stringify(projects) !== JSON.stringify(chatState.chatProjects)) {
+        await loadChatProjects();
+        renderChatThreads();
+      }
+      const tag = (html) => (html.match(/shell\.js\?v=(\d+)/) || [])[1];
+      const mine = tag([...document.scripts].map((s) => s.src).join(' '));
+      const latest = tag(await (await fetch('/', { cache: 'no-store' })).text());
+      const unsent = (c) => chatState.queuesByChat[c.id]?.length
+        || (c.id !== chatState.activeChatId && (chatState.draftsByChat[c.id]?.trim() || chatState.attachmentsByChat[c.id]?.length));
+      const idle = !$('chat-input')?.value && !chatState.attachments.length && !chatState.streamingChats.size && !chatState.chats.some(unsent)
+        && document.activeElement?.closest?.('.xterm') == null && $('view-chat')?.classList.contains('active');
+      if (mine && latest && mine !== latest && idle && sessionStorage.getItem('aihub_reloaded') !== latest) {
+        sessionStorage.setItem('aihub_reloaded', latest);
+        location.reload();
+      }
+    } catch {}
+  }
+  setInterval(slowSync, 5000);
+  document.addEventListener('visibilitychange', slowSync);
+
   // Automatisk live-synk af aktiv chat, igangværende server-proces (active_run) + samtaleliste (hvert 1,5 sek)
+  let syncing = false;
   setInterval(async () => {
-    if (document.hidden) return;
+    if (document.hidden || syncing) return;
     const chatView = $('view-chat');
     // I den nye opbygning er samtalelisten altid synlig og skal derfor altid holdes frisk.
     const listVisible = document.documentElement.classList.contains('shell');
     if (!chatView || (!chatView.classList.contains('active') && !listVisible)) return;
+    syncing = true;
     try {
-      const listData = await api('/api/chats');
+      const listData = await api('/api/chats', { signal: AbortSignal.timeout(10000) }).catch((err) => {
+        if (err instanceof TypeError || err.name === 'TimeoutError' || /HTTP 50[234]/.test(err.message)) netState(false);
+        throw err;
+      });
+      netState(true);
       const newChats = listData.chats || [];
       newChats.forEach((c) => {
         const prevCount = chatState.lastMsgCountByChat[c.id];
@@ -1976,9 +2190,16 @@
         }
         chatState.lastMsgCountByChat[c.id] = c.message_count;
       });
+      // Samtaler, der ikke er åbne: når svaret er færdigt på serveren, sendes den næste i køen.
+      let ended = false;
+      newChats.forEach((c) => {
+        if (c.running || c.id === chatState.activeChatId || chatState.streamingChats.has(c.id)) return;
+        if (chatState.activeRuns[c.id]) ended = delete chatState.activeRuns[c.id];
+        sendNext(c.id);
+      });
       const prevSig = chatState.chats.map((c) => `${c.id}:${c.updated_at}:${c.message_count}:${c.running}`).join('|');
       const nextSig = newChats.map((c) => `${c.id}:${c.updated_at}:${c.message_count}:${c.running}`).join('|');
-      if (prevSig !== nextSig) {
+      if (prevSig !== nextSig || ended) {
         chatState.chats = newChats;
         const badge = $('nav-chat-count');
         if (badge) badge.textContent = newChats.length;
@@ -1987,11 +2208,13 @@
       // Opdatér aktiv chat + serverens live active_run (hvis vi ikke selv ejer SSE-streamen for denne chat, fx efter F5!)
       if (chatState.activeChatId && !chatState.streamingChats.has(chatState.activeChatId)) {
         const cid = chatState.activeChatId;
-        const cdata = await api(`/api/chats/${cid}`);
+        const sent = chatState.sendCount[cid];
+        const cdata = await api(`/api/chats/${cid}`, { signal: AbortSignal.timeout(10000) });
+        // Er der sendt en besked eller åbnet en anden samtale imens, er svaret her forældet.
+        if (chatState.activeChatId !== cid || chatState.streamingChats.has(cid) || chatState.sendCount[cid] !== sent) return;
         const fresh = cdata.chat;
         const srvRun = cdata.active_run;
         let runChanged = false;
-        let finishedServerRun = false;
         if (srvRun) {
           const prevRun = chatState.activeRuns[cid];
           const nextRun = {
@@ -2015,7 +2238,6 @@
         } else if (chatState.activeRuns[cid]) {
           delete chatState.activeRuns[cid];
           runChanged = true;
-          finishedServerRun = true;
         }
         const curMsgs = chatState.activeChat?.messages || [];
         const newMsgs = fresh?.messages || [];
@@ -2023,23 +2245,14 @@
           curMsgs.length !== newMsgs.length ||
           (newMsgs.length > 0 && curMsgs[curMsgs.length - 1]?.content !== newMsgs[newMsgs.length - 1]?.content);
         if (msgChanged || runChanged) {
-          const box = $('chat-messages');
-          const nearBottom = box ? (box.scrollHeight - box.scrollTop - box.clientHeight < 140) : true;
           chatState.activeChat = fresh;
-          renderMessages();
+          renderMessages(true);
           syncComposerControls();
-          if (box && nearBottom) box.scrollTop = box.scrollHeight;
         }
-        if (finishedServerRun) {
-          const nextQueue = chatState.queuesByChat[cid] || [];
-          if (nextQueue.length > 0) {
-            const nextItem = nextQueue.shift();
-            renderQueue();
-            renderChatThreads();
-            setTimeout(() => sendMessagePayload(nextItem), 150);
-          }
-        }
+        if (!srvRun) sendNext(cid);
       }
-    } catch {}
+    } catch {} finally {
+      syncing = false;
+    }
   }, 1500);
 })();

@@ -1,0 +1,977 @@
+"""Testmaskiner: Windows og Linux i virtuelle maskiner på en Docker-server, som agenterne kan styre.
+
+Alt går gennem `docker` på maskinerne fra machines_manager. Der åbnes ingen porte på serveren: skærm, kommandoer og filer
+føres gennem `docker exec`. Oplysningerne om en maskine ligger som labels på containeren. Det, hubben selv har brug for at
+huske (om den er færdig installeret, og hvad der er i gang), ligger i DATA_DIR/vm-state.json.
+"""
+from __future__ import annotations
+
+import base64
+import fcntl
+import io
+import json
+import os
+import re
+import secrets
+import shlex
+import struct
+import subprocess
+import sys
+import tarfile
+import threading
+import time
+from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+from app import machines_manager as mm
+
+DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
+KEY_FILE = DATA_DIR / "vm-key"
+KNOWN_HOSTS = DATA_DIR / "vm-known-hosts"
+STATE_FILE = DATA_DIR / "vm-state.json"
+PREFIX = "aihub-vm-"
+LABEL = "dk.aihub.vm"
+WIN_IMAGE = "dockurr/windows"
+LINUX_IMAGE = "qemux/qemu"
+USBIP_IMAGE = "aihub-usbip"
+QMP_SOCK = "/run/aihub-qmp.sock"
+
+SYSTEMS: dict[str, dict[str, Any]] = {
+    "win11": {"name": "Windows 11", "family": "windows", "version": "11", "ram": 8, "disk": 80, "cpu": 4},
+    "win10": {"name": "Windows 10", "family": "windows", "version": "10", "ram": 6, "disk": 64, "cpu": 4},
+    "win2025": {"name": "Windows Server 2025", "family": "windows", "version": "2025", "ram": 6, "disk": 64, "cpu": 4},
+    "ubuntu": {"name": "Ubuntu 24.04", "family": "linux", "ram": 4, "disk": 40, "cpu": 2,
+               "url": "https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img", "desktop": "ubuntu-desktop-minimal"},
+    "debian": {"name": "Debian 13", "family": "linux", "ram": 4, "disk": 40, "cpu": 2,
+               "url": "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-amd64.qcow2", "desktop": "task-gnome-desktop"},
+}
+LANGUAGES = {"da": ("Danish", "da_DK.UTF-8", "dk"), "en": ("English", "en_US.UTF-8", "us"), "de": ("German", "de_DE.UTF-8", "de"),
+             "sv": ("Swedish", "sv_SE.UTF-8", "se"), "nb": ("Norwegian", "nb_NO.UTF-8", "no")}
+
+_NAME_RE = re.compile(r"aihub-vm-[a-z0-9][a-z0-9-]{0,40}\Z")
+_PATH_RE = re.compile(r"/[^\0\n\r:]{1,240}\Z")
+_jobs: dict[tuple[str, str], dict[str, Any]] = {}
+_jobs_lock = threading.Lock()
+_probes: dict[tuple[str, str], tuple[str, float, Future]] = {}
+_probe_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="vm-klar")
+
+
+# --- Kørsel på serveren ---
+
+@contextmanager
+def alone(mid: str, name: str):
+    """Kun én handling ad gangen på en testmaskine, også når siden, en agent og containerlisten vil noget samtidig."""
+    folder = DATA_DIR / "vm-locks"
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(folder / f"{mid}.{name}", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("Testmaskinen er i gang med noget andet. Prøv igen om lidt.")
+        yield
+
+
+def _host(mid: str) -> dict[str, Any]:
+    machine = mm._get(mid)
+    if not machine.get("docker"):
+        raise ValueError(f"{machine['name']} har ikke Docker")
+    return machine
+
+
+def _run(mid: str, command: str, data: bytes | None = None, timeout: int = 60, host: bool = False) -> bytes:
+    """Kører en Docker-kommando, eller med `host` en kommando på selve serveren."""
+    return mm.run(_host(mid), command, data=data or b"", timeout=timeout, docker=not host, mux=True)
+
+
+def _name(name: str) -> str:
+    if not _NAME_RE.match(name or ""):
+        raise ValueError("Ukendt testmaskine")
+    return name
+
+
+def _path(path: str) -> str:
+    path = (path or "").rstrip("/")
+    if not _PATH_RE.match(path) or ".." in path.split("/"):
+        raise ValueError("Ugyldig sti")
+    return path
+
+
+# --- Overblik ---
+
+def host_info(mid: str) -> dict[str, Any]:
+    """Hvad serveren kan: KVM, ledig RAM, kerner og drev med plads."""
+    out = _run(mid, "test -e /dev/kvm && echo kvm=1 || echo kvm=0; echo cpu=$(nproc); "
+                    "awk '/MemTotal/{print \"total=\"$2}/MemAvailable/{print \"free=\"$2}' /proc/meminfo; "
+                    "df -kPT 2>/dev/null | sed -n '2,$s/^/df=/p'", host=True).decode("utf-8", "replace")
+    info: dict[str, Any] = {"kvm": False, "cpu": 0, "ram_total": 0, "ram_free": 0, "disks": []}
+    seen: set[str] = set()
+    for line in out.splitlines():
+        key, _, val = line.partition("=")
+        if key == "kvm":
+            info["kvm"] = val == "1"
+        elif key == "cpu":
+            info["cpu"] = int(val or 0)
+        elif key == "total":
+            info["ram_total"] = round(int(val) / 1048576, 1)
+        elif key == "free":
+            info["ram_free"] = round(int(val) / 1048576, 1)
+        elif key == "df":
+            row = re.search(r"\s(\S+)\s+(\d+)\s+\d+\s+(\d+)\s+\S+\s+(/.*)$", val)
+            if not row:
+                continue
+            fs, size, free, mount = row[1], int(row[2]) * 1024, int(row[3]) * 1024, row[4]
+            if fs in ("tmpfs", "devtmpfs", "overlay", "squashfs", "rootfs", "vfat", "efivarfs", "iso9660") or size < 30e9 or mount in seen:
+                continue
+            if re.match(r"^/(boot|proc|sys|dev|run|var/lib/docker|etc)(/|$)", mount):
+                continue
+            seen.add(mount)
+            info["disks"].append({"path": mount, "fs": fs, "free_gb": int(free / 1e9), "size_gb": int(size / 1e9)})
+    # Hurtige lokale drev først, samlede netværksvisninger som Unraids /mnt/user til sidst.
+    info["disks"].sort(key=lambda d: (d["fs"].startswith("fuse") or d["fs"] in ("nfs", "nfs4", "cifs"), "nvme" not in d["path"], -d["free_gb"]))
+    for d in info["disks"]:
+        base = "/domains" if d["path"].startswith("/mnt/") and "/user" not in d["path"] else ""
+        d["suggest"] = f"{d['path'].rstrip('/')}{base}/AI-Testmaskiner"
+    return info
+
+
+def _guest_ready(mid: str, vm: dict[str, Any]) -> bool:
+    """Om agenterne kan køre kommandoer på den, og Linux er færdig med at sætte sig selv op."""
+    check = "echo ok" if vm["family"] == "windows" else "cloud-init status 2>/dev/null | grep -qE 'running|not (run|started)' || echo ok"
+    try:
+        ok = guest_exec(mid, vm["name"], check, timeout=20, vm=vm)["output"].strip().endswith("ok")
+    except (RuntimeError, ValueError, OSError):
+        return False
+    if ok:
+        _remember(mid, vm["name"], installed=True)
+    return ok
+
+
+def _guest_ready_soon(mid: str, vm: dict[str, Any], wait: float) -> bool:
+    """Som _guest_ready, men venter kun kort. En maskine, der er ved at starte, må ikke holde siden tilbage."""
+    key = (mid, vm["name"])
+    started, asked, future = _probes.get(key, ("", 0.0, None))
+    old = future.result() if future and future.done() and started == vm["started_at"] else None
+    if future is None or started != vm["started_at"] or (future.done() and time.monotonic() - asked > (30 if old else 8)):
+        future = _probe_pool.submit(_guest_ready, mid, vm)
+        _probes[key] = (vm["started_at"], time.monotonic(), future)
+    if old is not None:
+        return old
+    try:
+        return future.result(timeout=wait)
+    except FutureTimeout:
+        return False
+
+
+def list_vms(mid: str, probe: bool = True, wait: float = 3) -> list[dict[str, Any]]:
+    out = _run(mid, f"docker ps -aq --filter label={LABEL} | xargs -r docker inspect --format '{{{{json .Name}}}}|{{{{json .State}}}}|{{{{json .Config.Labels}}}}'").decode()
+    vms: list[dict[str, Any]] = []
+    for line in out.splitlines():
+        name, rest = line.split("|", 1)
+        decoder = json.JSONDecoder()
+        state, end = decoder.raw_decode(rest)
+        meta = json.loads(json.loads(rest[end + 1:]).get(LABEL) or "{}")
+        # 130, 137 og 143: den blev slukket udefra. Det er kun en fejl, hvis serveren løb tør for hukommelse.
+        stopped = state.get("ExitCode") in (130, 137, 143) and not state.get("OOMKilled")
+        vms.append({**meta, "name": json.loads(name).lstrip("/"), "host": mid, "state": state["Status"], "ready": False,
+                    "error": state.get("Error", ""), "exit_code": 0 if stopped else state.get("ExitCode", 0), "started_at": state.get("StartedAt", "")})
+    if probe:
+        up = [v for v in vms if v["state"] == "running"]
+        if up:
+            with ThreadPoolExecutor(max_workers=min(8, len(up))) as pool:
+                for vm, ok in zip(up, pool.map(lambda v: _guest_ready_soon(mid, v, wait), up)):
+                    vm["ready"] = ok
+    return sorted(vms, key=lambda v: str(v.get("title", v["name"])).lower())
+
+
+# Billedernes egne beskeder på engelsk -> hvad der sker lige nu.
+_STEPS = (
+    (r"fail|error|not found", "Prøver igen"), (r"^(requesting|retrying)", "Finder {system} hos Microsoft"),
+    (r"^download completed", "Pakker {system} ud"), (r"^downloading", "Henter {system}"), (r"^verifying", "Kontrollerer det hentede"),
+    (r"^extracting", "Pakker {system} ud"), (r"^(building|adding|writing|creating overlay|detect)", "Gør installationen klar"),
+    (r"^(creating|resizing|converting|initializing disk)", "Gør disken klar"), (r"^(starting|initializing)", "Gør klar"),
+)
+
+
+# De fejl fra billederne, som brugeren selv kan gøre noget ved. Resten vises, som de er.
+_PROBLEMS = (
+    (r"blocked|download", "Windows kunne ikke hentes fra Microsoft. Prøv igen om lidt, eller lav en ny med din egen Windows-fil."),
+    (r"requires at least (\S+) ?G\w* of RAM", "Den skal have mindst {0} GB hukommelse. Slet den, og lav en ny med mere."),
+    (r"insufficient free disk space|enough space|disk full", "Der er ikke plads nok på serverens disk."),
+)
+
+
+def _problem(text: str) -> str:
+    text = re.sub(r"^.*?ERROR:?\s*", "", text)[:300]
+    for pattern, danish in _PROBLEMS[::-1]:  # pladsmangel først, for den nævner også ordet download
+        found = re.search(pattern, text, re.I)
+        if found:
+            return danish.format(*found.groups())
+    return text
+
+
+def _read_step(html: str, vm: dict[str, Any], installed: bool) -> tuple[str, float | None]:
+    text = re.sub(r"<[^>]*>", "", html).strip()
+    percent = re.search(r"(\d{1,3}(?:\.\d+)?)%", text)
+    for pattern, step in _STEPS if not installed else ():
+        if text and re.search(pattern, text, re.I):
+            return step.format(system=vm.get("system_name", "systemet")), float(percent.group(1)) if percent else None
+    return ("Starter" if installed else f"Installerer {vm.get('system_name', '')}".strip()), None
+
+
+def _look_inside(mid: str, names: list[str]) -> dict[str, dict[str, str]]:
+    """Fremskridt, gemt ren tilstand og sidste fejl for flere containere i ét kald."""
+    script = (f"for n in {' '.join(map(_name, names))}; do echo \"@@ $n\"; "
+              "docker exec $n sh -c 'echo \"html $(tr -d \"\\n\" < /run/shm/msg.html 2>/dev/null)\"; test -d /storage/.ren && echo saved 1 || echo saved 0' 2>/dev/null; "
+              "echo \"log $(docker logs --tail 40 $n 2>&1 | grep -aE 'ERROR' | tail -1)\"; done")
+    found: dict[str, dict[str, str]] = {}
+    current: dict[str, str] = {}
+    for line in _run(mid, script, timeout=30).decode("utf-8", "replace").splitlines():
+        key, _, val = line.partition(" ")
+        if key == "@@":
+            current = found[val] = {}
+        elif key in ("html", "saved", "log"):
+            current[key] = re.sub(r"\x1b\[[0-9;]*m", "", val).strip()
+    return found
+
+
+def overview(mid: str) -> list[dict[str, Any]]:
+    """Listen til siden: uden koder, og med hvad hver maskine er i gang med."""
+    vms = list_vms(mid)
+    known = _state(mid)
+    ask = [v["name"] for v in vms if (v["state"] == "running" and (not v["ready"] or "saved" not in known.get(v["name"], {})))
+           or (v["exit_code"] and not known.get(v["name"], {}).get("installed"))]
+    inside = _look_inside(mid, ask) if ask else {}
+    with _jobs_lock:
+        jobs = {name: dict(job) for (host, name), job in _jobs.items() if host == mid}
+    out = []
+    for vm in vms:
+        name, job, note, see = vm["name"], jobs.pop(vm["name"], None), known.get(vm["name"], {}), inside.get(vm["name"], {})
+        installed = bool(vm["ready"] or note.get("installed"))
+        saved = bool(note.get("saved"))
+        if "saved" in see:
+            saved = see["saved"] == "1"
+            if saved != note.get("saved"):
+                _remember(mid, name, saved=saved)
+        step, progress, error, busy = "", None, vm["error"], ""
+        if vm["state"] == "running" and not vm["ready"]:
+            step, progress = _read_step(see.get("html", ""), vm, installed)
+        elif vm["state"] != "running" and not installed:
+            step = "Ikke installeret færdig"
+            if vm["exit_code"] and not error:
+                error = _problem(see.get("log", ""))
+        if job:
+            error = job["error"] or error
+            if not job["done"]:
+                step, progress = job["step"], None
+                if job["action"] == "create":
+                    vm["state"] = "creating"
+                else:
+                    busy = job["action"]
+        out.append({**{k: vm.get(k) for k in _PUBLIC}, "ready": vm["ready"] and not busy, "step": step, "progress": progress, "error": error, "saved": saved, "busy": busy})
+    for name, job in jobs.items():
+        if job["action"] in ("create", "delete"):  # containeren findes ikke endnu, eller den er lige fjernet
+            busy = "" if job["done"] or job["action"] == "create" else "delete"
+            out.append({**{k: job["vm"].get(k) for k in _PUBLIC}, "name": name, "state": "creating", "ready": False, "step": "" if job["done"] else job["step"],
+                        "progress": None, "error": job["error"], "saved": False, "busy": busy})
+    return sorted(out, key=lambda v: str(v["title"] or v["name"]).lower())
+
+
+_PUBLIC = ("name", "title", "system", "system_name", "family", "state", "ram", "disk", "cpu", "created_at", "desktop")
+
+
+# --- Hukommelse og opgaver i baggrunden ---
+
+def _state(mid: str) -> dict[str, dict[str, Any]]:
+    try:
+        return json.loads(STATE_FILE.read_text(encoding="utf-8")).get(mid, {})
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def _remember(mid: str, name: str, **facts: Any) -> None:
+    """Gemmer kun ændringer. En værdi på None fjernes."""
+    old = _state(mid).get(name, {})
+    if all(old.get(k) == v for k, v in facts.items()):
+        return
+    with mm.edit_json(STATE_FILE, {}) as data:
+        note = data.setdefault(mid, {}).setdefault(name, {})
+        note.update(facts)
+        for key in [k for k, v in note.items() if v is None]:
+            del note[key]
+
+
+def _forget(mid: str, name: str) -> None:
+    _probes.pop((mid, name), None)
+    with mm.edit_json(STATE_FILE, {}) as data:
+        data.get(mid, {}).pop(name, None)
+
+
+def forget_machine(mid: str) -> None:
+    """Maskinen er fjernet fra listen. Dens testmaskiner findes stadig på den og dukker op igen, hvis den tilføjes."""
+    with mm.edit_json(STATE_FILE, {}) as data:
+        data.pop(mid, None)
+    with _jobs_lock:
+        for key in [k for k in _jobs if k[0] == mid]:
+            del _jobs[key]
+
+
+def check_idle(mid: str) -> None:
+    with _jobs_lock:
+        if any(host == mid and not job["done"] for (host, _), job in _jobs.items()):
+            raise ValueError("En testmaskine på den er ved at blive lavet eller ændret. Vent, til den er færdig.")
+
+
+_DOING = {"create": "Gør klar", "start": "Starter", "stop": "Slukker", "restart": "Genstarter", "save": "Gemmer som ren", "reset": "Går tilbage til ren", "delete": "Sletter"}
+
+
+def _start_job(mid: str, vm: dict[str, Any], action: str, wait_for_host: bool = False) -> None:
+    """Kører en handling i baggrunden. Den står i filen, til den er færdig, så en genstart af hubben ikke taber den."""
+    key = (mid, vm["name"])
+    vm = {k: v for k, v in vm.items() if k not in ("state", "ready", "error", "exit_code", "started_at", "host")}
+    with _jobs_lock:
+        if key in _jobs and not _jobs[key]["done"]:
+            raise ValueError(f"Vent lidt, den er ved at blive klar ({_DOING[_jobs[key]['action']].lower()})")
+        job = _jobs[key] = {"action": action, "vm": vm, "step": _DOING[action], "done": False, "error": ""}
+    _remember(mid, vm["name"], job={"action": action, "vm": vm, "error": ""})
+
+    def work() -> None:
+        try:
+            for left in range(20 if wait_for_host else 0, 0, -1):
+                try:
+                    _run(mid, "docker version >/dev/null", timeout=20)
+                    break
+                except RuntimeError:
+                    if left == 1:
+                        raise
+                    time.sleep(15)
+            if action == "create":
+                with alone(mid, vm["name"]):
+                    _create(mid, vm, job)
+            else:
+                _action(mid, vm, action)
+        except Exception as exc:
+            error = "Maskinen er ikke længere på listen" if isinstance(exc, KeyError) else str(exc) or "Det gik ikke"
+            _remember(mid, vm["name"], job={"action": action, "vm": vm, "error": error})
+            job.update(error=error, done=True)  # først nu kan en ny opgave starte og skrive sin egen linje i filen
+            return
+        if action != "delete":
+            _remember(mid, vm["name"], job=None)
+        with _jobs_lock:
+            _jobs.pop(key, None)
+
+    threading.Thread(target=work, daemon=True, name=f"vm-{action}").start()
+
+
+def resume_jobs() -> None:
+    """Efter en genstart af hubben: gør det færdigt, der blev afbrudt."""
+    machines = {m["id"] for m in mm._load()}
+    for mid in machines:
+        for name, note in _state(mid).items():
+            job = note.get("job")
+            if not job or not _NAME_RE.match(name):
+                continue
+            action, vm = job["action"], job["vm"]
+            if job["error"] or action in ("start", "stop", "restart"):
+                if action in ("create", "delete") and job["error"]:
+                    _jobs[(mid, name)] = {"action": action, "vm": vm, "step": "", "done": True, "error": job["error"]}
+                else:
+                    _remember(mid, name, job=None)
+                continue
+            _start_job(mid, vm, action, wait_for_host=True)
+
+
+def start_action(mid: str, name: str, action: str) -> None:
+    """Handling fra siden. Kører i baggrunden, og `overview` viser, hvordan det går."""
+    if action not in _DOING or action == "create":
+        raise ValueError("Ukendt handling")
+    job = _jobs.get((mid, _name(name)))
+    vm = next((v for v in list_vms(mid, probe=False) if v["name"] == name), None)
+    if vm and job and job["action"] == "create" and job["error"] and action == "start":
+        return _start_job(mid, job["vm"], "create")
+    if not vm:
+        if not job or not job["done"]:
+            raise ValueError("Testmaskinen findes ikke" if not job else "Vent, til den er oprettet")
+        if action not in ("start", "delete"):
+            raise ValueError("Testmaskinen blev ikke oprettet. Prøv igen, eller slet den.")
+        return _start_job(mid, job["vm"], "create" if action == "start" else "delete")
+    if action in ("save", "reset"):
+        note = _state(mid).get(name, {})
+        if not note.get("installed") and not (vm["state"] == "running" and _guest_ready(mid, vm)):
+            raise ValueError("Vent, til maskinen er installeret færdig")
+        if action == "reset" and note.get("saved") is False:
+            raise ValueError("Gem først en ren tilstand")
+    _start_job(mid, vm, action)
+
+
+def _vm(mid: str, name: str) -> dict[str, Any]:
+    for vm in list_vms(mid, probe=False):
+        if vm["name"] == _name(name):
+            return vm
+    raise ValueError("Testmaskinen findes ikke")
+
+
+# --- Opret ---
+
+def public_key() -> str:
+    pub = KEY_FILE.with_name(KEY_FILE.name + ".pub")
+    if not KEY_FILE.exists():
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "ai-cli-hub-vm", "-f", str(KEY_FILE)], check=True)
+    return pub.read_text(encoding="utf-8").strip()
+
+
+def _tar(files: dict[str, str]) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        for name, text in files.items():
+            raw = text.encode("utf-8")
+            info = tarfile.TarInfo(name)
+            info.size, info.mode = len(raw), 0o644
+            tar.addfile(info, io.BytesIO(raw))
+    return buf.getvalue()
+
+
+_WIN_SETUP = r"""$ProgressPreference = 'SilentlyContinue'
+$log = 'C:\OEM\setup.log'
+function Say($t) { "$(Get-Date -Format s) $t" | Out-File $log -Append -Encoding utf8 }
+powercfg /change standby-timeout-ac 0
+powercfg /change monitor-timeout-ac 0
+powercfg /hibernate off
+for ($i = 0; $i -lt 3 -and -not (Get-Service sshd -ErrorAction SilentlyContinue); $i++) {
+  try { Say 'OpenSSH fra Windows'; Add-WindowsCapability -Online -Name 'OpenSSH.Server~~~~0.0.1.0' | Out-Null } catch { Say $_; Start-Sleep 15 }
+}
+if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) {
+  try {
+    Say 'OpenSSH fra GitHub'
+    Invoke-WebRequest 'https://github.com/PowerShell/Win32-OpenSSH/releases/latest/download/OpenSSH-Win64.zip' -OutFile C:\OEM\ssh.zip -UseBasicParsing
+    Expand-Archive C:\OEM\ssh.zip 'C:\Program Files' -Force
+    & 'C:\Program Files\OpenSSH-Win64\install-sshd.ps1' | Out-Null
+  } catch { Say $_ }
+}
+New-Item -Force -ItemType Directory C:\ProgramData\ssh | Out-Null
+$keys = 'C:\ProgramData\ssh\administrators_authorized_keys'
+Copy-Item C:\OEM\key.pub $keys -Force
+icacls $keys /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F' | Out-Null
+New-Item -Force -Path HKLM:\SOFTWARE\OpenSSH | Out-Null
+New-ItemProperty -Force -Path HKLM:\SOFTWARE\OpenSSH -Name DefaultShell -PropertyType String -Value "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" | Out-Null
+Set-Service sshd -StartupType Automatic
+Restart-Service sshd
+New-NetFirewallRule -DisplayName 'AI CLI Hub SSH' -Direction Inbound -Protocol TCP -LocalPort 22 -Action Allow -Profile Any -ErrorAction SilentlyContinue | Out-Null
+Say 'faerdig'
+"""
+
+
+def _hash(password: str) -> str:
+    return subprocess.run(["openssl", "passwd", "-6", "-stdin"], input=password, capture_output=True, text=True, check=True).stdout.strip()
+
+
+def _cloud_init(cfg: dict[str, Any], key: str) -> dict[str, str]:
+    _, locale, layout = LANGUAGES[cfg["language"]]
+    user = {"name": cfg["user"], "groups": ["sudo"], "shell": "/bin/bash", "sudo": "ALL=(ALL) NOPASSWD:ALL",
+            "lock_passwd": False, "ssh_authorized_keys": [key]}
+    data: dict[str, Any] = {
+        "hostname": cfg["name"].removeprefix(PREFIX), "users": [user], "ssh_pwauth": False,
+        "chpasswd": {"expire": False, "users": [{"name": cfg["user"], "password": _hash(cfg["password"]), "type": "hash"}]},
+        "package_update": True, "packages": ["git", "curl", "python3"], "runcmd": [],
+    }
+    if cfg["system"] == "debian":  # billedet mangler pakkerne til sprog og tastatur, så de sættes, når pakkerne er hentet
+        data["packages"] += ["locales", "keyboard-configuration", "console-setup"]
+        data["runcmd"].append(["sh", "-c", f"sed -i 's/^# *{locale}/{locale}/' /etc/locale.gen; locale-gen; update-locale LANG={locale}; "
+                                           f"sed -i 's/^XKBLAYOUT=.*/XKBLAYOUT=\"{layout}\"/' /etc/default/keyboard; setupcon --force || true"])
+    else:
+        data |= {"locale": locale, "keyboard": {"layout": layout}}
+    if cfg["desktop"]:
+        data["packages"].append(SYSTEMS[cfg["system"]]["desktop"])
+        conf = f"[daemon]\nAutomaticLoginEnable=true\nAutomaticLogin={cfg['user']}\nWaylandEnable=false\n"
+        folder = "/etc/gdm3"
+        target = f"{folder}/custom.conf" if cfg["system"] == "ubuntu" else f"{folder}/daemon.conf"
+        data["runcmd"] += [["mkdir", "-p", folder], ["sh", "-c", f"printf %s {shlex.quote(conf)} > {target}"],
+                          ["systemctl", "set-default", "graphical.target"], ["systemctl", "isolate", "graphical.target"]]
+    return {"user-data": "#cloud-config\n" + json.dumps(data, ensure_ascii=False), "meta-data": json.dumps({"instance-id": cfg["name"]})}
+
+
+def create_vm(mid: str, spec: dict[str, Any]) -> dict[str, Any]:
+    system = SYSTEMS.get(str(spec.get("system")))
+    if not system:
+        raise ValueError("Vælg et system")
+    language = spec.get("language") or "da"
+    if language not in LANGUAGES:
+        raise ValueError("Ukendt sprog")
+    title = mm._clean(spec.get("title") or system["name"], 50) or system["name"]
+    slug = re.sub(r"[^a-z0-9]+", "-", title.lower().replace("æ", "ae").replace("ø", "oe").replace("å", "aa")).strip("-")[:28] or "vm"
+    try:
+        ram, disk, cpu = (int(spec.get(k) or system[k]) for k in ("ram", "disk", "cpu"))
+    except (TypeError, ValueError):
+        raise ValueError("Hukommelse, disk og kerner skal være hele tal")
+    info = host_info(mid)
+    if not info["kvm"]:
+        raise ValueError("Serveren har ikke virtualisering (KVM) slået til. Slå Intel VT-x eller AMD-V til i BIOS.")
+    if not 2 <= ram <= max(2, info["ram_free"] - 2):
+        raise ValueError(f"Der er kun {info['ram_free']:.0f} GB ledig hukommelse. Vælg højst {max(2, int(info['ram_free'] - 2))} GB.")
+    if not 1 <= cpu <= info["cpu"]:
+        raise ValueError(f"Vælg mellem 1 og {info['cpu']} kerner")
+    if not 20 <= disk <= 4000:
+        raise ValueError("Disken skal være mellem 20 og 4000 GB")
+    base = _path(spec.get("storage") or (info["disks"][0]["suggest"] if info["disks"] else ""))
+    holder = max((d for d in info["disks"] if (base + "/").startswith(d["path"].rstrip("/") + "/")), key=lambda d: len(d["path"]), default=None)
+    if not holder:
+        raise ValueError("Placeringen ligger ikke på et drev med plads til testmaskiner")
+    if holder["free_gb"] < min(disk, 40) + 10:
+        raise ValueError(f"Der er kun {holder['free_gb']} GB fri på {holder['path']}")
+    iso = _path(spec["iso"]) if spec.get("iso") and system["family"] == "windows" else ""
+    if iso and b"ja" not in _run(mid, f"test -f {shlex.quote(iso)} && echo ja || echo nej", host=True):
+        raise ValueError("ISO-filen findes ikke på serveren")
+    name = f"{PREFIX}{slug}-{secrets.token_hex(2)}"
+    cfg = {"title": title, "system": spec["system"], "family": system["family"], "system_name": system["name"], "name": name,
+           "language": language, "ram": ram, "disk": disk, "cpu": cpu, "storage": f"{base}/{name.removeprefix(PREFIX)}",
+           "user": "tester", "password": secrets.token_hex(6), "desktop": bool(spec.get("desktop")), "iso": iso, "created_at": int(time.time())}
+    _start_job(mid, cfg, "create")
+    return {"name": name}
+
+
+def _helper(name: str) -> str:
+    """Starten på en engangscontainer. Navnet er fast, så en rest fra en afbrudt opgave ikke skriver i filerne samtidig."""
+    return f"docker rm -f {name}-hjaelp >/dev/null 2>&1; docker run --rm -i --name {name}-hjaelp --label {mm.HELPER_LABEL} "
+
+
+def _create(mid: str, cfg: dict[str, Any], job: dict[str, Any]) -> None:
+    q = shlex.quote
+    name, windows = cfg["name"], cfg["family"] == "windows"
+    image = WIN_IMAGE if windows else LINUX_IMAGE
+    key = public_key()
+    # Findes containeren allerede, blev oprettelsen afbrudt. Har den været startet, skal den ikke laves forfra.
+    left = _run(mid, f"docker inspect --type container --format '{{{{.State.Status}}}}' {name} 2>/dev/null || true").decode().strip()
+    if left == "created":
+        _run(mid, f"docker rm -f {name}")
+    elif left:
+        _run(mid, f"docker start {name}")
+        return
+    job["step"] = "Henter programmet"
+    _run(mid, f"docker image inspect {image} >/dev/null 2>&1 || docker pull -q {image}", timeout=3600)
+    env = {"RAM_SIZE": f"{cfg['ram']}G", "CPU_CORES": str(cfg["cpu"]), "DISK_SIZE": f"{cfg['disk']}G", "QMP": QMP_SOCK}
+    mounts = [f"{cfg['storage']}:/storage", "/dev/bus/usb:/dev/bus/usb"]
+    if windows:
+        env |= {"VERSION": SYSTEMS[cfg["system"]]["version"], "LANGUAGE": LANGUAGES[cfg["language"]][0],
+                "USERNAME": cfg["user"], "PASSWORD": cfg["password"]}
+        if cfg["iso"]:
+            mounts.append(f"{cfg['iso']}:/custom.iso:ro")
+    else:
+        job["step"] = "Henter " + cfg["system_name"]
+        script = ("set -e; mkdir -p /tmp/seed; tar x -C /tmp/seed; genisoimage -quiet -output /storage/seed.iso -volid cidata -joliet -rock /tmp/seed; "
+                  f"wget -nv --tries=5 --timeout=30 -O /storage/cloud.tmp {q(SYSTEMS[cfg['system']]['url'])} || {{ echo {q(cfg['system_name'] + ' kunne ikke hentes. Har serveren adgang til internettet?')} >&2; exit 1; }}; mv /storage/cloud.tmp /storage/cloud.qcow2")
+        _run(mid, f"{_helper(name)} -v {q(cfg['storage'] + ':/storage')} --entrypoint bash {image} -c {q(script)}", _tar(_cloud_init(cfg, key)), timeout=3600)
+        mounts.append(f"{cfg['storage']}/cloud.qcow2:/boot.qcow2")
+        env["ARGUMENTS"] = "-drive file=/storage/seed.iso,format=raw,if=virtio,readonly=on"
+    args = ["docker", "create", "--name", name, "--device", "/dev/kvm", "--device", "/dev/net/tun",
+            "--device-cgroup-rule", "c 189:* rwm", "--cap-add", "NET_ADMIN", "--stop-timeout", "120", "--restart", "no"]
+    for m in mounts:
+        args += ["-v", m]
+    # Koden står i env og label. De sendes som filer, så den ikke kan ses i serverens proceslister.
+    label = json.dumps({k: v for k, v in cfg.items() if k != "name"}, ensure_ascii=False)
+    files = {"env": "".join(f"{k}={v}\n" for k, v in env.items()), "label": f"{LABEL}={label}\n"}
+    job["step"] = "Opretter maskinen"
+    _run(mid, f"umask 077; d=$(mktemp -d) && tar x -C \"$d\" && {shlex.join(args)} --env-file \"$d/env\" --label-file \"$d/label\" {image}; r=$?; rm -rf \"$d\"; exit $r", _tar(files))
+    if windows:
+        bat = "@echo off\r\npowershell -NoProfile -ExecutionPolicy Bypass -File C:\\OEM\\setup.ps1\r\n"
+        _run(mid, f"docker cp - {name}:/", _tar({"oem/install.bat": bat, "oem/setup.ps1": _WIN_SETUP.replace("\n", "\r\n"), "oem/key.pub": key + "\r\n"}))
+    _run(mid, f"docker start {name}")
+
+
+# --- Styring ---
+
+def vm_action(mid: str, name: str, action: str) -> None:
+    """Handling fra kommandoen `testmaskine`. Venter, til den er færdig."""
+    _action(mid, _vm(mid, name), action)
+
+
+def _action(mid: str, vm: dict[str, Any], action: str) -> None:
+    with alone(mid, _name(vm["name"])):
+        _do(mid, vm, action)
+
+
+def _do(mid: str, vm: dict[str, Any], action: str) -> None:
+    name = _name(vm["name"])
+    if action in ("start", "stop", "restart"):
+        _run(mid, f"docker {action} {name}", timeout=150)
+        return
+    image = WIN_IMAGE if vm["family"] == "windows" else LINUX_IMAGE
+    helper = f"{_helper(name)} -v {shlex.quote(vm['storage'] + ':/s')} --entrypoint bash {image} -c "
+    if action == "save":
+        # Kopien laves færdig, før den gamle fjernes. Fejler den, f.eks. fordi disken er fuld, bliver den gamle liggende.
+        script = ("set -e; rm -rf /s/.ren-ny; trap 'rm -rf /s/.ren-ny' EXIT; mkdir /s/.ren-ny; shopt -s nullglob dotglob; "
+                  "for f in /s/*; do [ -f \"$f\" ] || continue; case \"$f\" in *.iso) continue;; esac; cp --reflink=auto --sparse=always -p \"$f\" /s/.ren-ny/; done; "
+                  "sync; rm -rf /s/.ren; mv /s/.ren-ny /s/.ren")
+        _run(mid, f"docker stop {name}", timeout=150)
+        try:
+            _run(mid, helper + shlex.quote(script), timeout=1800)
+            _remember(mid, name, saved=True)
+        finally:
+            _run(mid, f"docker start {name}")
+    elif action == "reset":
+        _run(mid, helper + shlex.quote("test -d /s/.ren || { echo 'Gem først en ren tilstand' >&2; exit 1; }"))
+        _run(mid, f"docker stop {name}", timeout=150)
+        try:
+            # Først en hel kopi ved siden af. Går det galt, er maskinens egen disk ikke rørt. Skiftet bagefter tager et øjeblik.
+            _run(mid, helper + shlex.quote("set -e; rm -rf /s/.tilbage; trap '[ -e /s/.tilbage/.hel ] || rm -rf /s/.tilbage' EXIT; mkdir /s/.tilbage; "
+                                           "cp --reflink=auto --sparse=always -a /s/.ren/. /s/.tilbage/; sync; touch /s/.tilbage/.hel"), timeout=1800)
+            _run(mid, helper + shlex.quote("set -e; cd /s/.tilbage; rm .hel; shopt -s nullglob dotglob; for f in *; do mv -f \"$f\" /s/; done; cd /s; rmdir .tilbage"))
+        finally:
+            _run(mid, f"docker rm -f {name}-hjaelp >/dev/null 2>&1; docker start {name}")  # en kopi, der stadig kører, må ikke skrive videre
+    elif action == "delete":
+        parent, leaf = vm["storage"].rsplit("/", 1)
+        if leaf != name.removeprefix(PREFIX):
+            raise ValueError("Mappen passer ikke til testmaskinen, så den slettes ikke")
+        # Billedet findes først, for uden det kan disken ikke fjernes bagefter. Er intet lavet endnu, er der heller ingen disk.
+        _run(mid, f"img=$(docker inspect --type container --format '{{{{.Image}}}}' {name} 2>/dev/null | head -1); "
+                  f"[ -n \"$img\" ] || img=$(docker image inspect --format '{{{{.Id}}}}' {image} 2>/dev/null | head -1); [ -n \"$img\" ] || exit 0; "
+                  f"docker rm -f {name}-hjaelp >/dev/null 2>&1; ! docker inspect --type container {name} >/dev/null 2>&1 || docker rm -f {name} >/dev/null || exit 1; "
+                  f"docker run --rm --label {mm.HELPER_LABEL} -v {shlex.quote(parent + ':/p')} --entrypoint rm \"$img\" -rf {shlex.quote('/p/' + leaf)}", timeout=450)
+        _forget(mid, name)
+    else:
+        raise ValueError("Ukendt handling")
+
+
+def terminal_command(mid: str, name: str) -> tuple[str, str]:
+    vm = _vm(mid, name)
+    if vm["state"] != "running":
+        raise ValueError("Start maskinen først")
+    return vm["title"], shlex.join([*mm.SSH_ENV, "ssh", "-t", *_guest_opts(mid, name), f"{vm['user']}@{name}"])
+
+
+def login(mid: str, name: str) -> dict[str, str]:
+    vm = _vm(mid, name)
+    return {"user": vm["user"], "password": vm["password"]}
+
+
+def relay_command(mid: str, name: str, port: int, guest: bool = False) -> list[str]:
+    """Kommando, hvis ind- og uddata er en forbindelse til containeren (skærmen) eller til selve maskinen."""
+    inner = f"exec nc -q 1 127.0.0.1 {int(port)}"
+    if guest:
+        # Maskinens egen adresse står i DHCP-serverens opsætning inde i containeren.
+        inner = ("ip=$(cat /var/lib/misc/dnsmasq.leases 2>/dev/null | awk '{print $3; exit}'); "
+                 "[ -n \"$ip\" ] || ip=$(tr '\\0' '\\n' < /proc/$(pgrep -o dnsmasq)/cmdline | sed -n 's/^--dhcp-range=\\([0-9.]*\\).*/\\1/p' | head -1); "
+                 f"exec nc -q 1 \"$ip\" {int(port)}")
+    return mm.argv(_host(mid), f"exec docker exec -i {_name(name)} bash -c {shlex.quote(inner)}", docker=True, mux=True)
+
+
+def _guest_opts(mid: str, name: str) -> list[str]:
+    return ["-i", str(KEY_FILE), "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "LogLevel=ERROR",
+            "-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={KNOWN_HOSTS}", "-o", f"HostKeyAlias={name}",
+            "-o", "ProxyCommand=" + shlex.join(relay_command(mid, name, 22, guest=True)).replace("%", "%%")]
+
+
+def guest_exec(mid: str, name: str, command: str, timeout: int = 120, vm: dict[str, Any] | None = None, data: bytes = b"") -> dict[str, Any]:
+    """Kører en kommando i maskinen (PowerShell på Windows, bash på Linux)."""
+    vm = vm or _vm(mid, name)
+    if vm["family"] == "windows":
+        remote = mm._powershell(command)
+    else:
+        remote = "bash -lc " + shlex.quote(command)
+    proc = subprocess.Popen([*mm.SSH_ENV, "ssh", *_guest_opts(mid, name), f"{vm['user']}@{name}", remote], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+    try:
+        raw = proc.communicate(data, timeout)[0]
+    except subprocess.TimeoutExpired:
+        mm.stop_process(proc)
+        proc.stdout.close()
+        raise RuntimeError(f"Kommandoen blev ikke færdig på {timeout} sekunder")
+    out = raw.decode("utf-8", "replace")
+    if proc.returncode == 255:
+        raise RuntimeError("Maskinen svarer ikke endnu. Installationen kan stadig være i gang. " + out.strip()[-200:])
+    return {"code": proc.returncode, "output": out[-200_000:]}
+
+
+def guest_copy(mid: str, name: str, source: str, target: str, fetch: bool = False, timeout: int = 1800) -> None:
+    vm = _vm(mid, name)
+    remote = f"{vm['user']}@{name}:{source if fetch else target}"
+    pair = [remote, target] if fetch else [source, remote]
+    proc = subprocess.run(["scp", "-r", "-q", *_guest_opts(mid, name), *pair], stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
+    if proc.returncode != 0:
+        raise RuntimeError(proc.stderr.decode("utf-8", "replace").strip()[-400:] or "Filen kunne ikke kopieres")
+
+
+_QMP_CLIENT = r"""
+import base64, json, socket, sys
+s = socket.socket(socket.AF_UNIX); s.settimeout(20); s.connect(sys.argv[1]); f = s.makefile("rw")
+json.loads(f.readline())
+def call(c):
+    f.write(json.dumps(c) + "\n"); f.flush()
+    while True:
+        r = json.loads(f.readline())
+        if "return" in r or "error" in r: return r
+call({"execute": "qmp_capabilities"})
+out = [call(c) for c in json.loads(base64.b64decode(sys.argv[2]))]
+png = ""
+if sys.argv[3:]:
+    png = base64.b64encode(open(sys.argv[3], "rb").read()).decode()
+print(json.dumps({"out": out, "png": png}))
+"""
+
+
+def qmp(mid: str, name: str, commands: list[dict[str, Any]], read_file: str = "") -> dict[str, Any]:
+    payload = base64.b64encode(json.dumps(commands).encode()).decode()
+    raw = _run(mid, f"docker exec -i {_name(name)} python3 - {QMP_SOCK} {payload} {read_file}", _QMP_CLIENT.encode())
+    res = json.loads(raw)
+    for item in res["out"]:
+        if "error" in item:
+            raise RuntimeError(item["error"].get("desc", "Maskinen afviste handlingen"))
+    return res
+
+
+def screenshot(mid: str, name: str) -> bytes:
+    tmp = "/run/aihub-screen.png"
+    res = qmp(mid, name, [{"execute": "screendump", "arguments": {"filename": tmp, "format": "png"}}], tmp)
+    return base64.b64decode(res["png"])
+
+
+def click(mid: str, name: str, x: int, y: int, button: str = "left", double: bool = False) -> None:
+    if button not in ("left", "right", "middle"):
+        raise ValueError("Ukendt museknap")
+    width, height = struct.unpack(">II", screenshot(mid, name)[16:24])
+    if not (0 <= x < width and 0 <= y < height):
+        raise ValueError(f"Punktet ligger uden for skærmen ({width}x{height})")
+    move = [{"type": "abs", "data": {"axis": a, "value": int(v * 32767 / (size - 1))}} for a, v, size in (("x", x, width), ("y", y, height))]
+    events = [move]
+    for _ in range(2 if double else 1):
+        events += [[{"type": "btn", "data": {"down": down, "button": button}}] for down in (True, False)]
+    qmp(mid, name, [{"execute": "input-send-event", "arguments": {"events": e}} for e in events])
+
+
+def press(mid: str, name: str, combo: str) -> None:
+    """Tryk en tast eller kombination, f.eks. `ret`, `ctrl-alt-delete` eller `meta_l-r`."""
+    keys = combo.split("-")
+    if not keys or not all(re.fullmatch(r"[a-z0-9_]{1,20}", k) for k in keys):
+        raise ValueError("Ugyldig tast")
+    qmp(mid, name, [{"execute": "send-key", "arguments": {"keys": [{"type": "qcode", "data": k} for k in keys]}}])
+
+
+def run_visible(mid: str, name: str, command: str, keep_focus: bool = False, task: str = "aihub-synlig") -> None:
+    """Starter et program på maskinens skrivebord, så det kan ses og klikkes på.
+
+    `keep_focus`: PowerShells eget skjulte vindue må ikke tage markøren fra det vindue, der er i brug (Windows).
+    """
+    vm = _vm(mid, name)
+    if vm["family"] == "windows":
+        enc = base64.b64encode(command.encode("utf-16-le")).decode()
+        program, first = ("conhost.exe", "--headless powershell.exe ") if keep_focus else ("powershell.exe", "")
+        script = (f"$a = New-ScheduledTaskAction -Execute '{program}' -Argument '{first}-NoProfile -WindowStyle Hidden -EncodedCommand {enc}'; "
+                  f"$p = New-ScheduledTaskPrincipal -UserId '{vm['user']}' -LogonType Interactive -RunLevel Highest; "
+                  f"Register-ScheduledTask -Force -TaskName {task} -Action $a -Principal $p | Out-Null; Start-ScheduledTask {task}")
+    else:
+        script = f"DISPLAY=:0 XAUTHORITY=/run/user/$(id -u)/gdm/Xauthority nohup setsid bash -lc {shlex.quote(command)} >/tmp/aihub-synlig.log 2>&1 &"
+    res = guest_exec(mid, name, script, vm=vm)
+    if res["code"]:
+        raise RuntimeError(res["output"][-400:])
+
+
+_TTY_TYPE = """import fcntl, sys, termios
+tty = open("/dev/" + open("/sys/class/tty/tty0/active").read().strip(), "wb", buffering=0)
+for b in sys.stdin.buffer.read(): fcntl.ioctl(tty, termios.TIOCSTI, bytes([b]))"""
+
+
+# SendKeys taber tegn som ^ og ~ på et dansk tastatur. Her sendes hvert tegn, som det er.
+_WIN_TYPE = """using System; using System.Runtime.InteropServices;
+public static class AiHubTekst {
+  [StructLayout(LayoutKind.Sequential)] struct Key { public ushort vk, scan; public uint flags, time; public IntPtr extra; public long fill; }
+  [StructLayout(LayoutKind.Sequential)] struct Input { public uint type; public Key key; }
+  [DllImport("user32.dll")] static extern uint SendInput(uint n, Input[] list, int size);
+  public static void Skriv(string text) {
+    foreach (char c in text) {
+      bool named = c == '\\n' || c == '\\t';
+      var down = new Input { type = 1, key = new Key { vk = (ushort)(named ? (c == '\\n' ? 13 : 9) : 0), scan = (ushort)(named ? 0 : c), flags = named ? 0u : 4u } };
+      var up = down; up.key.flags |= 2;
+      SendInput(2, new[] { down, up }, Marshal.SizeOf(typeof(Input)));
+      System.Threading.Thread.Sleep(15);
+    }
+  }
+}"""
+
+
+def type_text(mid: str, name: str, text: str) -> None:
+    """Skriver på skærmen. Teksten kan være en kode, så den sendes uden om alle kommandolinjer."""
+    vm = _vm(mid, name)
+    if vm["state"] != "running" or not text:
+        raise ValueError("Start maskinen først" if text else "Skriv en tekst")
+    task = f"aihub-tekst-{secrets.token_hex(4)}"
+    wait = 90 + len(text) // 20
+    if vm["family"] == "windows":
+        # Det hele sendes som en fil: en kommandolinje på Windows er for kort til koden, og teksten skal ikke stå i den.
+        save = f"[IO.File]::WriteAllText(\"$env:USERPROFILE\\.{task}\", [Console]::In.ReadToEnd())"
+        show = f"$f = \"$env:USERPROFILE\\.{task}\"; try {{ Invoke-Expression ([IO.File]::ReadAllText($f)) }} finally {{ Remove-Item $f }}"
+        finish = (f"$f = \"$env:USERPROFILE\\.{task}\"; for ($i = 0; $i -lt {wait * 5} -and (Test-Path $f); $i++) {{ Start-Sleep -Milliseconds 200 }}; "
+                  f"Unregister-ScheduledTask {task} -Confirm:$false -ErrorAction SilentlyContinue; if (Test-Path $f) {{ Remove-Item $f; exit 1 }}")
+        code = base64.b64encode(text.replace("\r", "").encode()).decode()
+        data = f"Add-Type @'\n{_WIN_TYPE}\n'@\n[AiHubTekst]::Skriv([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{code}')))".encode()
+    elif not vm.get("desktop"):
+        res = guest_exec(mid, name, f"sudo python3 -c {shlex.quote(_TTY_TYPE)}", vm=vm, data=text.encode())
+        if res["code"]:
+            raise RuntimeError(res["output"][-400:])
+        return
+    else:
+        save = f"umask 077; cat > ~/.{task}"
+        show = f"command -v xdotool >/dev/null || sudo apt-get install -y -q xdotool; xdotool type --delay 20 --file ~/.{task}; rm -f ~/.{task}"
+        finish = f"i=0; while [ -e ~/.{task} ] && [ $i -lt {wait * 5} ]; do sleep 0.2; i=$((i+1)); done; [ ! -e ~/.{task} ] || {{ rm -f ~/.{task}; exit 1; }}"
+        data = text.encode()
+    res = guest_exec(mid, name, save, vm=vm, data=data)
+    if res["code"]:
+        raise RuntimeError(res["output"][-400:])
+    run_visible(mid, name, show, keep_focus=True, task=task)
+    # Vent, til det er skrevet, så det næste tryk ikke kommer midt i teksten.
+    if guest_exec(mid, name, finish, vm=vm, timeout=wait + 30)["code"]:
+        raise RuntimeError("Teksten blev ikke skrevet. Er der logget ind på skærmen?")
+
+
+# --- USB ---
+
+def usb_devices(mid: str) -> list[dict[str, Any]]:
+    script = ("for d in /sys/bus/usb/devices/*; do [ -f $d/idVendor ] || continue; [ \"$(cat $d/bDeviceClass)\" = 09 ] && continue; "
+              "drv=$(for i in $d/*:*/driver; do [ -e $i ] && basename $(readlink -f $i); done | sort -u | tr '\\n' ' '); "
+              "printf '%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' \"${d##*/}\" \"$(cat $d/idVendor)\" \"$(cat $d/idProduct)\" \"$(cat $d/manufacturer 2>/dev/null)\" "
+              "\"$(cat $d/product 2>/dev/null)\" \"$drv\" \"$(readlink -f $d | grep -c vhci)\"; done")
+    items = []
+    for line in _run(mid, script, host=True).decode("utf-8", "replace").splitlines():
+        port, vid, pid, maker, product, drivers, remote = line.split("\t")
+        items.append({"port": port, "vendor": vid, "product": pid, "name": " ".join(x for x in (maker, product) if x) or f"USB {vid}:{pid}",
+                      "drivers": drivers.split(), "remote": remote != "0"})
+    return items
+
+
+def usb_attached(mid: str, name: str) -> list[str]:
+    out = qmp(mid, name, [{"execute": "qom-list", "arguments": {"path": "/machine/peripheral"}}])["out"][0]["return"]
+    return [i["name"].removeprefix("aihubusb").replace("_", ".") for i in out if i["name"].startswith("aihubusb")]
+
+
+def usb_connect(mid: str, name: str, port: str, on: bool, force: bool = False) -> None:
+    if not re.fullmatch(r"\d+-\d+(\.\d+)*", port):
+        raise ValueError("Ugyldig USB-port")
+    _vm(mid, name)
+    dev_id = "aihubusb" + port.replace(".", "_")
+    if not on:
+        qmp(mid, name, [{"execute": "device_del", "arguments": {"id": dev_id}}])
+        return
+    dev = next((d for d in usb_devices(mid) if d["port"] == port), None)
+    if not dev:
+        raise ValueError("USB-enheden er ikke tilsluttet")
+    if dev["drivers"] and not dev["remote"] and not force:
+        raise ValueError(f"{dev['name']} bruges af serveren ({', '.join(dev['drivers'])}). Den holder op med at virke dér, mens testmaskinen har den.")
+    bus, hostport = port.split("-", 1)
+    qmp(mid, name, [{"execute": "device_add", "arguments": {"driver": "usb-host", "id": dev_id, "hostbus": int(bus), "hostport": hostport}}])
+
+
+def _usbip(mid: str, command: str) -> str:
+    build = f"docker image inspect {USBIP_IMAGE} >/dev/null 2>&1 || printf 'FROM debian:stable-slim\\nRUN apt-get update && apt-get install -y --no-install-recommends usbip && rm -rf /var/lib/apt/lists/*\\n' | docker build -q -t {USBIP_IMAGE} - >/dev/null"
+    _run(mid, "modprobe vhci-hcd", host=True)
+    return _run(mid, f"{build}; docker run --rm --privileged --net host {USBIP_IMAGE} {command}", timeout=180).decode("utf-8", "replace")
+
+
+def _address(address: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,120}", address or ""):
+        raise ValueError("Ugyldig adresse")
+    return address
+
+
+def remote_usb(mid: str, address: str) -> list[dict[str, str]]:
+    """USB-enheder, som en pc deler med USB/IP (usbipd på Windows)."""
+    out = _usbip(mid, f"usbip list -r {_address(address)}")
+    return [{"busid": m.group(1), "name": m.group(2).strip()} for m in re.finditer(r"^\s*(\d+-[\d.]+)\s*:\s*(.+)$", out, re.M)]
+
+
+def remote_usb_attach(mid: str, address: str, busid: str) -> dict[str, Any]:
+    if not re.fullmatch(r"\d+-\d+(\.\d+)*", busid):
+        raise ValueError("Ugyldig enhed")
+    before = {d["port"] for d in usb_devices(mid)}
+    _usbip(mid, f"usbip attach -r {_address(address)} -b {busid}")
+    for _ in range(20):
+        new = [d for d in usb_devices(mid) if d["remote"] and d["port"] not in before]
+        if new:
+            return new[0]
+        time.sleep(0.5)
+    raise RuntimeError("Enheden blev delt, men dukkede ikke op på serveren")
+
+
+# --- Til agenterne ---
+
+SKILL_ID = "testmaskine"
+
+
+def sync_agent_skill() -> None:
+    """Skillen findes kun, når der er en maskine med Docker at køre testmaskiner på."""
+    prompt = """Du kan afprøve ting på rigtige Windows- og Linux-maskiner i stedet for på brugerens pc. Brug kommandoen `testmaskine` i hubben:
+
+- `testmaskine list` viser maskinerne, og om de er klar.
+- `testmaskine exec <navn> "<kommando>"` kører PowerShell på Windows og bash på Linux.
+- `testmaskine put <navn> <lokal fil> <mål>` og `testmaskine get <navn> <fil> <lokal mappe>` kopierer.
+- `testmaskine open <navn> "<program>"` starter et program synligt på skrivebordet.
+- `testmaskine screenshot <navn> <fil.png>` tager et skærmbillede. Se på det, før du klikker.
+- `testmaskine click <navn> <x> <y> [left|right] [double]`, `testmaskine type <navn> "<tekst>"` og `testmaskine key <navn> <tast>` (f.eks. `ret`, `alt-f4`).
+- `testmaskine start|stop|save|reset <navn>`. `save` gemmer den nuværende tilstand som ren, `reset` går tilbage til den.
+
+Regler:
+- Spørg brugeren, før du bruger `save` eller `reset`: `save` overskriver den gemte tilstand, og `reset` sletter alt nyt på maskinen.
+- Opret og slet maskiner sker i hubben under Maskiner. Gør det kun, når brugeren beder om det.
+- Læg aldrig brugerens adgangskoder eller nøgler på en testmaskine."""
+    description = "Brug når noget skal afprøves på Windows eller Linux, f.eks. en app, en installation eller en USB-enhed."
+    mm.sync_skill(SKILL_ID, "Testmaskiner", description, prompt if any(m.get("docker") for m in mm._load()) else "")
+
+
+def _all_vms(probe: bool) -> list[dict[str, Any]]:
+    """Testmaskinerne på alle servere. En server, der er slukket, må ikke spærre for de andre."""
+    found = []
+    for m in mm._load():
+        if m.get("docker"):
+            try:
+                found += list_vms(m["id"], probe=probe, wait=20)
+            except RuntimeError as exc:
+                print(f"{m['name']}: {exc}", file=sys.stderr)
+    return found
+
+
+def _find(name: str) -> tuple[str, str]:
+    for vm in _all_vms(probe=False):
+        if name in (vm["name"], vm.get("title"), vm["name"].removeprefix(PREFIX)):
+            return vm["host"], vm["name"]
+    raise ValueError(f"Fandt ikke testmaskinen {name}")
+
+
+def main(argv: list[str]) -> int:
+    if not argv or argv[0] in ("-h", "--help"):
+        print("testmaskine list | exec | put | get | open | screenshot | click | type | key | start | stop | save | reset")
+        return 0
+    cmd, *rest = argv
+    if cmd == "list":
+        for vm in _all_vms(probe=True):
+            print(f"{vm['name']}\t{vm.get('title')}\t{vm.get('system_name', '')}\t{vm['state']}\t{'klar' if vm['ready'] else 'ikke klar'}")
+        return 0
+    mid, name = _find(rest[0])
+    args = rest[1:]
+    if cmd == "exec":
+        res = guest_exec(mid, name, args[0], timeout=int(args[1]) if len(args) > 1 else 600)
+        print(res["output"], end="")
+        return res["code"]
+    if cmd in ("put", "get"):
+        guest_copy(mid, name, args[0], args[1], fetch=cmd == "get")
+    elif cmd == "open":
+        run_visible(mid, name, args[0])
+    elif cmd == "screenshot":
+        Path(args[0]).write_bytes(screenshot(mid, name))
+    elif cmd == "click":
+        click(mid, name, int(args[0]), int(args[1]), "right" if "right" in args else "left", "double" in args)
+    elif cmd == "type":
+        type_text(mid, name, args[0])
+    elif cmd == "key":
+        press(mid, name, args[0])
+    elif cmd in ("start", "stop", "save", "reset"):
+        vm_action(mid, name, cmd)
+    else:
+        raise ValueError(f"Ukendt kommando: {cmd}")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (RuntimeError, ValueError, KeyError, IndexError, OSError) as exc:
+        print(f"Fejl: {exc}", file=sys.stderr)
+        sys.exit(1)

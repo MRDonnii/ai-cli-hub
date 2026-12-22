@@ -1,0 +1,3 @@
+#!/bin/sh
+# Testmaskinerne fra siden Maskiner, til brug for agenterne. -P: en mappe ved navn "app" i den aktuelle mappe må ikke komme i vejen.
+PYTHONPATH=/opt/ai-cli-hub exec /opt/ai-cli-hub/venv/bin/python -P -m app.vms "$@"

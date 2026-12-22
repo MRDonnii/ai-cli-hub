@@ -143,11 +143,11 @@
       const res = await api(`/api/files/list?cwd=${encodeURIComponent(cwd)}&subpath=${encodeURIComponent(subpath)}`);
       let html = '';
       if (res.subpath) {
-        html += `<div class="git-file-row" onclick="window.__fbOpenDir('${esc(res.parent)}')"><span>⬆️</span><span>.. (${esc(res.subpath)})</span></div>`;
+        html += `<div class="git-file-row" data-rel="${esc(res.parent)}" onclick="window.__fbOpenDir(this.dataset.rel)"><span>⬆️</span><span>.. (${esc(res.subpath)})</span></div>`;
       }
       html += (res.entries || []).map((e) => e.is_dir
-        ? `<div class="git-file-row" onclick="window.__fbOpenDir('${esc(e.rel)}')"><span>📁</span><span>${esc(e.name)}</span></div>`
-        : `<div class="git-file-row" onclick="window.__fbOpenFile('${esc(e.rel)}')"><span>📄</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(e.name)}</span></div>`
+        ? `<div class="git-file-row" data-rel="${esc(e.rel)}" onclick="window.__fbOpenDir(this.dataset.rel)"><span>📁</span><span>${esc(e.name)}</span></div>`
+        : `<div class="git-file-row" data-rel="${esc(e.rel)}" onclick="window.__fbOpenFile(this.dataset.rel)"><span>📄</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(e.name)}</span></div>`
       ).join('');
       box.innerHTML = html || '<div class="muted">Tom mappe</div>';
     } catch (err) {

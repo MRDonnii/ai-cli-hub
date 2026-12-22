@@ -84,25 +84,25 @@ async def get_cli_status(force_refresh: bool = False) -> list[dict[str, Any]]:
 
     claude_ver = None
     if claude_bin:
-        rc, out = _run_quick([claude_bin, "--version"])
+        rc, out = await asyncio.to_thread(_run_quick, [claude_bin, "--version"])
         if rc == 0 and out:
             claude_ver = out.splitlines()[0].split()[0]
 
     codex_ver = None
     if codex_bin:
-        rc, out = _run_quick([codex_bin, "--version"])
+        rc, out = await asyncio.to_thread(_run_quick, [codex_bin, "--version"])
         if rc == 0 and out:
             codex_ver = out.splitlines()[0].split()[-1]
 
     agy_ver = None
     if agy_bin:
-        rc, out = _run_quick([agy_bin, "--version"])
+        rc, out = await asyncio.to_thread(_run_quick, [agy_bin, "--version"])
         if rc == 0 and out:
             agy_ver = out.splitlines()[0].strip()
 
     gh_ver = None
     if gh_bin:
-        rc, out = _run_quick([gh_bin, "--version"])
+        rc, out = await asyncio.to_thread(_run_quick, [gh_bin, "--version"])
         if rc == 0 and out:
             parts = out.splitlines()[0].split()
             gh_ver = parts[2] if len(parts) >= 3 else out.splitlines()[0]

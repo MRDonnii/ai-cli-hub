@@ -577,3 +577,4 @@ html.electron-mac .sidebar-top {
   .oauth-row { flex-direction: column; }
   .view { padding: 12px; }
 }
+.rc-error { font-size: 12px; color: #fca5a5; overflow-wrap: anywhere; }

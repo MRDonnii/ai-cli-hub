@@ -4,6 +4,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import subprocess
 import time
 from pathlib import Path
@@ -131,7 +132,7 @@ def create_session(
     preset_info = CLI_PRESETS.get(preset, CLI_PRESETS["bash"])
     shell_cmd = custom_cmd if custom_cmd else preset_info["cmd"]
     # Hold shell åben hvis CLI afslutter, så brugeren ser evt. fejl/resultat
-    wrapped = f'bash -lc {json.dumps(shell_cmd + "; echo; echo \"[Session afsluttet — tryk Enter for shell eller luk fanen]\"; exec bash -l")}'
+    wrapped = "bash -lc " + shlex.quote(f'{shell_cmd}; echo; echo "[Session afsluttet — tryk Enter for shell eller luk fanen]"; exec bash -l')
 
     proc = subprocess.run(
         ["tmux", "new-session", "-d", "-s", tmux_name, "-c", str(target_dir), wrapped],

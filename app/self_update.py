@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -13,7 +14,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-APP_VERSION = "4.10.1"
+APP_VERSION = "4.10.3"
 
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
 STATUS_FILE = DATA_DIR / "self_update.json"
@@ -24,7 +25,8 @@ DOCKER_HOST_SSH = os.environ.get("AI_HUB_DOCKER_SSH", "")
 HOST_SRC_DIR = os.environ.get("AI_HUB_HOST_SRC_DIR", "")
 CONTAINER_SRC_DIR = Path(os.environ.get("AI_HUB_CONTAINER_SRC_DIR", "/opt/ai-cli-hub-src"))
 CONTAINER_NAME = os.environ.get("AI_HUB_CONTAINER_NAME", "AI-CLI-Hub")
-IMAGE_NAME = os.environ.get("AI_HUB_IMAGE_NAME", "ai-cli-hub:latest")
+NEW_IMAGE = os.environ.get("AI_HUB_IMAGE_NAME", "ai-cli-hub:latest")
+_STARTED_AT = time.time()
 
 _RELEASE_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _RELEASE_TTL = 300
@@ -70,6 +72,25 @@ def _write_status(data: dict[str, Any]) -> None:
     tmp = STATUS_FILE.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
     tmp.replace(STATUS_FILE)
+
+
+def _current_job() -> dict[str, Any]:
+    """Status på opdateringen. En genstart er først færdig, når det er en ny proces, der svarer."""
+    job = _read_status()
+    if job.get("status") != "restarting":
+        return job
+    since = float(job.get("updated_at") or 0)
+    if since < _STARTED_AT:
+        if job.get("new_version") in (None, APP_VERSION):
+            job.update(status="done", phase=f"Opdateret og kører nu v{APP_VERSION}")
+        else:
+            job.update(status="error", phase=f"v{job['new_version']} startede ikke, så hubben gik tilbage til v{APP_VERSION}")
+    elif time.time() - since > 300:
+        job.update(status="error", phase=f"Genstarten kom ikke i gang. Hubben kører stadig v{APP_VERSION}")
+    else:
+        return job
+    _write_status(job)
+    return job
 
 
 def _detect_local_src_version() -> str | None:
@@ -170,11 +191,7 @@ def check_hub_update(force_refresh: bool = False, channel: str = "beta") -> dict
 
     github_newer = lat_t > cur_t
     local_newer = loc_t > cur_t
-    job = _read_status()
-    if job.get("status") == "restarting" and (time.time() - float(job.get("updated_at") or 0)) < 180:
-        job["status"] = "done"
-        job["phase"] = f"Opdateret og kører nu v{APP_VERSION}"
-        _write_status(job)
+    job = _current_job()
 
     return {
         "current_version": APP_VERSION,
@@ -199,11 +216,7 @@ def check_hub_update(force_refresh: bool = False, channel: str = "beta") -> dict
 
 
 def get_update_job_status() -> dict[str, Any]:
-    job = _read_status()
-    if job.get("status") == "restarting" and (time.time() - float(job.get("updated_at") or 0)) < 180:
-        job["status"] = "done"
-        job["phase"] = f"Opdateret og kører nu v{APP_VERSION}"
-        _write_status(job)
+    job = _current_job()
     return {"current_version": APP_VERSION, "active_agents": _get_active_agents(), "job": job}
 
 
@@ -250,6 +263,26 @@ def _apply_github_tarball_to_src(tarball_url: str, log_lines: list[str]) -> None
             updated_count += 1
 
         log_lines.append(f"✓ Opdaterede {updated_count} kildefiler fra GitHub-release")
+        # Dockerfile og hjælpeprogrammer hører til udgivelsen. docker-compose.yml og .env er dine egne og røres ikke.
+        for name in ("Dockerfile", *(f"bin/{p.name}" for p in (roots[0] / "bin").glob("*"))):
+            if (roots[0] / name).is_file():
+                (CONTAINER_SRC_DIR / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(roots[0] / name, CONTAINER_SRC_DIR / name)
+        _add_requirements(roots[0] / "requirements.txt", log_lines)
+
+
+def _add_requirements(new_file: Path, log_lines: list[str]) -> None:
+    """Nye Python-pakker i udgivelsen skal med, ellers kan den nye kode ikke starte. Egne linjer bliver stående."""
+    own_file = CONTAINER_SRC_DIR / "requirements.txt"
+    if not new_file.is_file() or not own_file.is_file():
+        return
+    name = lambda line: re.split(r"[\[<>=!~; ]", line.strip(), maxsplit=1)[0].lower().replace("_", "-")
+    own = own_file.read_text(encoding="utf-8")
+    have = {name(line) for line in own.splitlines()}
+    missing = [line.strip() for line in new_file.read_text(encoding="utf-8").splitlines() if name(line) and not line.lstrip().startswith("#") and name(line) not in have]
+    if missing:
+        own_file.write_text(own.rstrip("\n") + "\n" + "\n".join(missing) + "\n", encoding="utf-8")
+        log_lines.append(f"✓ Nye pakker: {', '.join(missing)}")
 
 
 async def _run_self_update_worker(source: str, channel: str, restart_policy: str = "wait") -> None:
@@ -258,12 +291,13 @@ async def _run_self_update_worker(source: str, channel: str, restart_policy: str
     _CANCEL_WAITING = False
     log_lines: list[str] = []
 
-    def _save(status: str, phase: str) -> None:
+    def _save(status: str, phase: str, **extra: Any) -> None:
         _write_status({
             "status": status,
             "phase": phase,
             "log": "\n".join(log_lines[-80:]),
             "started_at": started_at,
+            **extra,
         })
 
     started_at = int(time.time())
@@ -274,7 +308,7 @@ async def _run_self_update_worker(source: str, channel: str, restart_policy: str
         info = await asyncio.to_thread(check_hub_update, True, channel)
         if not info["can_self_update"]:
             raise RuntimeError(
-                "Automatisk selv-opdatering kræver host-adgang. Kør i stedet: docker compose pull && docker compose up -d"
+                "Automatisk selv-opdatering kræver host-adgang. Kør i stedet: git pull && docker compose up -d --build"
             )
 
         rel = await asyncio.to_thread(_fetch_latest_github_release, channel, True)
@@ -288,8 +322,8 @@ async def _run_self_update_worker(source: str, channel: str, restart_policy: str
             log_lines.append(f"[{time.strftime('%H:%M:%S')}] Bygger direkte fra lokal kildekode ({HOST_SRC_DIR})...")
 
         _save("running", "Bygger nyt Docker-image...")
-        log_lines.append(f"[{time.strftime('%H:%M:%S')}] Bygger {IMAGE_NAME} på værten...")
-        build_cmd = f"docker build -t {shlex.quote(IMAGE_NAME)} {shlex.quote(HOST_SRC_DIR)}"
+        log_lines.append(f"[{time.strftime('%H:%M:%S')}] Bygger {NEW_IMAGE} på værten...")
+        build_cmd = f"docker build -t {shlex.quote(NEW_IMAGE)} {shlex.quote(HOST_SRC_DIR)}"
         proc = await asyncio.create_subprocess_exec(
             "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", DOCKER_HOST_SSH, build_cmd,
             stdout=asyncio.subprocess.PIPE,
@@ -328,13 +362,14 @@ async def _run_self_update_worker(source: str, channel: str, restart_policy: str
                     log_lines.append(f"[{time.strftime('%H:%M:%S')}] ✓ Alle agenter er færdige — genstarter sikkert nu!")
 
         log_lines.append(f"[{time.strftime('%H:%M:%S')}] ✓ Docker-image bygget! Genstarter {CONTAINER_NAME}...")
-        _save("restarting", "Genstarter AI CLI Hub (tager ~5 sekunder)...")
+        new_version = await asyncio.to_thread(_detect_local_src_version)
+        _save("restarting", "Genstarter AI CLI Hub (tager under et minut)...", new_version=new_version)
 
         recreate_cmd = os.environ.get(
             "AI_HUB_RECREATE_CMD",
-            f"docker compose -f {shlex.quote(HOST_SRC_DIR)}/docker-compose.yml up -d --force-recreate",
+            f"docker compose -f {shlex.quote(HOST_SRC_DIR)}/docker-compose.yml up -d --build --force-recreate",
         )
-        rollout_script = f"nohup bash -c 'sleep 2 && {recreate_cmd}' >/dev/null 2>&1 < /dev/null &"
+        rollout_script = f"nohup bash -c {shlex.quote('sleep 2; ' + recreate_cmd)} >/dev/null 2>&1 </dev/null &"
         rproc = await asyncio.create_subprocess_exec(
             "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", DOCKER_HOST_SSH, rollout_script,
             stdout=asyncio.subprocess.PIPE,

@@ -16,6 +16,7 @@
     mere: '<circle cx="5.5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="18.5" cy="12" r="1"/>',
     mikrofon: '<rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v2.5"/>',
     panel: '<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M14.5 4.5v15"/>',
+    ned: '<path d="M12 5v14M6 13l6 6 6-6"/>',
     dashboard: '<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>',
     history: '<path d="M4 12a8 8 0 1 0 2.5-5.8L4 8.5"/><path d="M4 4v4.5h4.5M12 8v4.5l3 1.8"/>',
     usage: '<path d="M5 19v-6M12 19V5M19 19v-9"/>',
@@ -83,7 +84,7 @@
   function closeMenus() {
     menus.forEach(({ trigger, panel }) => { panel.classList.add('hidden'); trigger.setAttribute('aria-expanded', 'false'); });
   }
-  document.addEventListener('click', (e) => {
+  document.addEventListener('pointerdown', (e) => {
     if (!menus.some(({ trigger, panel }) => trigger.contains(e.target) || panel.contains(e.target))) closeMenus();
   });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenus(); });
@@ -122,10 +123,11 @@
     main.append(newBtn, navItem('skills', 'Skills'), navItem('mcp', 'Værktøjer'), navItem('schedules', 'Planlagt'));
 
     const listHead = el('div', 'sh-list-head', el('span', '', 'Projekter'));
-    const filterBtn = btn('sh-icon', 'Find og filtrér samtaler', 'filter');
+    const filterBtn = btn('sh-icon', 'Søg i samtaler', 'filter');
     listHead.append(filterBtn, iconize($('chat-new-proj-btn'), 'ny', 'Nyt projekt'));
     const filterBar = document.querySelector('.chat-filter-bar');
     filterBar.classList.add('hidden');
+    const pills = $('chat-prov-pills'); // altid synlig: hvis samtaler listen viser
     $('chat-search-input').placeholder = 'Søg i samtaler';
     const sortBtn = $('chat-autosort-btn');
     sortBtn.className = 'sh-text-btn';
@@ -138,7 +140,6 @@
       // Et skjult filter må ikke blive ved med at skjule samtaler.
       $('chat-search-input').value = '';
       $('chat-search-input').dispatchEvent(new Event('input', { bubbles: true }));
-      document.querySelector('.prov-pill[data-prov="all"]').click();
     });
 
     const account = el('button', 'sh-account');
@@ -160,7 +161,7 @@
     foot.replaceChildren(accMenu, account);
     menu(account, accMenu);
 
-    sidebar.querySelector('.nav').replaceChildren(tabs, main, listHead, filterBar, $('chat-thread-list'));
+    sidebar.querySelector('.nav').replaceChildren(tabs, main, listHead, pills, filterBar, $('chat-thread-list'));
     $('chat-sidebar').remove();
 
     // --- Samtalens top ---
@@ -182,7 +183,8 @@
     const shell = document.querySelector('.composer-shell');
     const row = shell.querySelector('.chat-input-row');
     const input = $('chat-input');
-    input.placeholder = 'Skriv din opgave, eller / for skills';
+    const phone = matchMedia('(max-width:820px)');
+    input.placeholder = phone.matches ? 'Skriv din opgave' : 'Skriv din opgave, eller / for skills';
     window.__agentPlaceholder = input.placeholder;
     const plus = btn('sh-icon', 'Tilføj', 'ny');
     const plusMenu = el('div', '');
@@ -202,14 +204,21 @@
     [...selects.mode.options].forEach((o) => { o.textContent = { auto: 'Arbejder selv', 'accept-edits': 'Må rette filer', plan: 'Kun plan', manual: 'Spørger først' }[o.value] || o.textContent; });
 
     $('chat-send-now-btn').textContent = 'Send nu';
-    const tools = el('div', 'sh-tools', plusWrap, surfaceSwitch, selects.mode, el('span', 'sh-space'), selects.provider, selects.model, selects.effort);
+    const space = el('span', 'sh-space');
+    const chip = btn('sh-chip', 'Vælg', null);
+    chip.title = 'Vælg model, projekt og tilladelser';
+    const choices = el('div', 'sh-choices');
+    const chipWrap = el('div', 'sh-pop sh-chip-wrap', chip, choices);
+    menu(chip, choices);
+    const tools = el('div', 'sh-tools', plusWrap, chipWrap, space);
     const voice = iconize($('chat-voice-btn'), 'mikrofon', 'Tal i stedet for at skrive');
     window.__voiceIcon = voice.innerHTML;
     tools.append(voice, $('chat-send-now-btn'), $('chat-send-btn'), $('chat-stop-btn'));
     row.querySelectorAll('button').forEach((b) => b.remove());
     shell.append(tools);
-    const place = el('div', 'sh-place', svg('mappe'), selects['project-sel'], selects.cwd);
+    const place = el('div', 'sh-place', svg('mappe'));
     shell.after(place);
+    buildComposer({ shell, input, phone, plusWrap, space, chip, choices, place, selects, surfaceSwitch, labels });
 
     // Forslag på en tom samtale
     const starters = el('div', 'sh-starters');
@@ -245,6 +254,110 @@
     });
     $('topbar-title').before(btn('sh-icon sh-open-side', 'Vis sidebjælke', 'side', toggleSide));
     document.querySelector('.main').addEventListener('click', () => sidebar.classList.remove('open'), true);
+  }
+
+  // Skrivefeltet. Er der plads, står alle valg på linjen. Er der ikke, ligger de bag én knap med modellens navn.
+  // På telefonen er feltet kun én linje, til man skriver, og det glider væk, mens man læser længere oppe.
+  function buildComposer({ shell, input, phone, plusWrap, space, chip, choices, place, selects, surfaceSwitch, labels }) {
+    const chatMain = $('chat-main');
+    const wrap = document.querySelector('.chat-composer-wrap');
+    const box = $('chat-messages');
+    const rows = Object.fromEntries(Object.entries(labels).map(([k, label]) => [k, el('label', `sh-choice sh-choice-${k}`, el('span', '', label))]));
+    const done = btn('btn btn-primary sh-choices-done', 'Færdig');
+    choices.append(...['provider', 'model', 'effort', 'mode', 'project-sel', 'cwd'].map((k) => rows[k]), done);
+    surfaceSwitch.setAttribute('data-bliv', ''); // et skift mellem Chat og Agent lukker ikke valgene
+
+    let narrow = null;
+    function placeChoices() {
+      const next = phone.matches || shell.clientWidth < 720;
+      if (next === narrow) return;
+      narrow = next;
+      closeMenus();
+      chatMain.classList.toggle('sh-narrow', narrow);
+      if (narrow) {
+        choices.prepend(surfaceSwitch);
+        Object.entries(rows).forEach(([k, row]) => row.append(selects[k]));
+      } else {
+        plusWrap.after(surfaceSwitch, selects.mode);
+        space.after(selects.provider, selects.model, selects.effort);
+        place.append(selects['project-sel'], selects.cwd);
+      }
+    }
+
+    const short = (s) => (s.selectedOptions[0]?.textContent || '').replace(/^Claude (?=.)/, '').trim();
+    function syncChip() {
+      const parts = [short(selects.model) || short(selects.provider)];
+      if (root.classList.contains('chat-surface')) parts.push('Chat');
+      else if (!selects.effort.disabled) parts.push(short(selects.effort));
+      chip.firstChild.textContent = parts.filter(Boolean).join(' · ') || 'Vælg';
+    }
+    const chipWatch = new MutationObserver(syncChip);
+    [selects.provider, selects.model, selects.effort].forEach((s) => {
+      chipWatch.observe(s, { childList: true });
+      s.addEventListener('change', syncChip);
+    });
+    chipWatch.observe(root, { attributes: true, attributeFilter: ['class'] });
+
+    // Åbent felt: man skriver, der ligger noget i det, eller valgene er fremme.
+    let held = false;
+    const bars = ['chat-att-bar', 'chat-queue-bar'].map($).filter(Boolean);
+    function syncOpen() {
+      const open = held || Boolean(input.value) || !choices.classList.contains('hidden')
+        || bars.some((b) => !b.classList.contains('hidden') && b.childElementCount) || Boolean($('chat-skill-bar')?.querySelector('.active'));
+      wrap.classList.toggle('sh-open', open);
+      syncAway();
+    }
+    wrap.addEventListener('focusin', () => { held = true; syncOpen(); });
+    // Et tryk på en knap i feltet kan flytte fokus et øjeblik. Først når det er helt væk, bliver feltet lille igen.
+    wrap.addEventListener('focusout', () => setTimeout(() => {
+      if (!wrap.contains(document.activeElement)) { held = false; syncOpen(); }
+    }, 200));
+    input.addEventListener('input', syncOpen);
+    const openWatch = new MutationObserver(syncOpen);
+    [...bars, $('chat-skill-bar'), choices].filter(Boolean).forEach((n) => openWatch.observe(n, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] }));
+    openWatch.observe(box, { childList: true }); // en anden samtale kan have en kladde
+    chip.addEventListener('click', () => { if (phone.matches) input.blur(); });
+
+    const down = btn('sh-icon sh-down', 'Til det nyeste svar', 'ned', () => { box.scrollTop = box.scrollHeight; });
+    chatMain.append(down);
+    let away = false;
+    function syncAway() {
+      const left = box.scrollHeight - box.scrollTop - box.clientHeight;
+      const next = phone.matches && !wrap.classList.contains('sh-open') && left > (away ? 60 : 160);
+      if (next === away) return;
+      away = next;
+      chatMain.classList.toggle('sh-away', away);
+    }
+    // Står man ved det nyeste, bliver man der, også når telefonen vendes. Browseren flytter selv lidt på teksten,
+    // når størrelsen skifter. Det er ikke en, der ruller.
+    let atNewest = true;
+    let size = '';
+    const sizeNow = () => `${box.clientWidth}x${box.clientHeight}`;
+    box.addEventListener('scroll', () => {
+      if (sizeNow() !== size) return;
+      atNewest = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+      syncAway();
+    }, { passive: true });
+    new ResizeObserver(() => {
+      size = sizeNow();
+      if (atNewest) box.scrollTop = box.scrollHeight;
+      syncAway();
+    }).observe(box);
+
+    let sizing = 0;
+    new ResizeObserver(() => {
+      cancelAnimationFrame(sizing);
+      sizing = requestAnimationFrame(() => {
+        placeChoices();
+        const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+        chatMain.style.setProperty('--composer-h', `${wrap.offsetHeight}px`);
+        if (atEnd) box.scrollTop = box.scrollHeight;
+        syncAway();
+      });
+    }).observe(wrap);
+    placeChoices();
+    syncChip();
+    syncOpen();
   }
 
   function addLookSetting() {

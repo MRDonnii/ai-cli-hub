@@ -44,6 +44,16 @@ RUN mkdir -p /etc/apt/keyrings \
     && apt-get update && apt-get install -y --no-install-recommends nodejs \
     && rm -rf /var/lib/apt/lists/*
 
+# Tailscale (remote access) and the Docker client (Machines) are part of the hub. Neither runs until you turn it on.
+# tini reaps dead processes, so a stopped agent can always start again.
+RUN curl -fsSL https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg -o /usr/share/keyrings/tailscale-archive-keyring.gpg \
+    && echo "deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] https://pkgs.tailscale.com/stable/ubuntu noble main" > /etc/apt/sources.list.d/tailscale.list \
+    && curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc \
+    && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable" > /etc/apt/sources.list.d/docker.list \
+    && apt-get update && apt-get install -y --no-install-recommends tailscale docker-ce-cli sshpass tini \
+    && install -d -o 1000 -g 1000 /var/run/tailscale \
+    && rm -rf /var/lib/apt/lists/*
+
 # uv (Python package/MCP runner)
 RUN curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh
 
@@ -62,11 +72,14 @@ RUN python3 -m venv /opt/ai-cli-hub/venv \
     && /opt/ai-cli-hub/venv/bin/pip install --no-cache-dir -r /opt/ai-cli-hub/requirements.txt
 
 COPY app /opt/ai-cli-hub/app
+COPY --chmod=0755 bin/ /usr/local/bin/
 RUN mkdir -p /opt/ai-cli-hub/app/static/vendor \
     && curl -fsSL https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js -o /opt/ai-cli-hub/app/static/vendor/xterm.js \
     && curl -fsSL https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css -o /opt/ai-cli-hub/app/static/vendor/xterm.css \
     && curl -fsSL https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.js -o /opt/ai-cli-hub/app/static/vendor/addon-fit.js \
     && curl -fsSL https://cdn.jsdelivr.net/npm/@xterm/addon-web-links@0.11.0/lib/addon-web-links.js -o /opt/ai-cli-hub/app/static/vendor/addon-web-links.js \
+    && mkdir -p /opt/ai-cli-hub/app/static/vendor/novnc \
+    && curl -fsSL https://registry.npmjs.org/@novnc/novnc/-/novnc-1.7.0.tgz | tar xz -C /opt/ai-cli-hub/app/static/vendor/novnc --strip-components=1 package/core package/vendor package/LICENSE.txt \
     && mkdir -p /data /data/logs /workspace \
     && chown -R aihub:aihub /opt/ai-cli-hub /data /workspace
 
@@ -79,11 +92,14 @@ ENV HOME=/home/aihub \
     AI_HUB_DATA_DIR=/data \
     AI_HUB_PORT=8560
 
+LABEL dk.aihub.tailscale=builtin
+
 EXPOSE 8560 4400
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD curl -fsS http://127.0.0.1:8560/api/health || exit 1
 
+ENTRYPOINT ["/usr/bin/tini", "-s", "--"]
 CMD ["/opt/ai-cli-hub/venv/bin/uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8560", "--no-proxy-headers", "--timeout-graceful-shutdown", "3"]
 
 # Agenterne skal nå at lukke pænt: brug mindst 25 sekunder ved stop (docker run --stop-timeout 25).

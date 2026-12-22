@@ -4,15 +4,15 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
   <title>AI CLI Hub</title>
-  <link rel="manifest" href="/static/manifest.json?v=4101" crossorigin="use-credentials" />
-  <link rel="apple-touch-icon" sizes="180x180" href="/static/icon-180.png?v=4101" />
-  <link rel="icon" type="image/png" sizes="192x192" href="/static/icon-192.png?v=4101" />
+  <link rel="manifest" href="/static/manifest.json?v=4103" crossorigin="use-credentials" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/static/icon-180.png?v=4103" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/static/icon-192.png?v=4103" />
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg" />
   <meta name="theme-color" content="#0b0f17" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <link rel="stylesheet" href="/static/bundle.css?v=4101" />
-  <link rel="stylesheet" href="/static/shell.css?v=4101" />
+  <link rel="stylesheet" href="/static/bundle.css?v=4103" />
+  <link rel="stylesheet" href="/static/shell.css?v=4103" />
 </head>
 <body>
   <div id="boot-splash" style="position:fixed;inset:0;display:grid;place-items:center;background:#0b0f17;color:#94a3b8;font:14px system-ui,sans-serif;z-index:999;">
@@ -90,8 +90,8 @@
         </button>
 
         <div class="nav-section">System</div>
-        <button class="nav-item" data-view="machines" title="Maskiner &amp; Docker">
-          <span class="nav-ic">🖥️</span><span>Maskiner &amp; Docker</span>
+        <button class="nav-item" data-view="machines" title="Maskiner">
+          <span class="nav-ic">🖥️</span><span>Maskiner</span>
         </button>
         <button class="nav-item" data-view="remote" title="Remote Control">
           <span class="nav-ic">📡</span><span>Remote Control</span>
@@ -540,6 +540,13 @@
 
         <div class="panel">
           <div class="panel-head">
+            <h2>Ollama (dine egne modeller)</h2>
+          </div>
+          <div id="ol-box" class="form-stack"></div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
             <div>
               <h2>OAuth Callback-bro (til browser-login på localhost)</h2>
               <p class="muted">Hvis et CLI-login sender din browser til <code>http://localhost:XXXXX/...</code> som fejler på din telefon/PC, så kopiér den fulde URL fra adresselinjen og indsæt den her — så leverer AI-Hub koden direkte til CLI'en på Server.</p>
@@ -602,22 +609,37 @@
       </section>
 
       <!-- VIEW: MACHINES -->
-      <section class="view" id="view-machines">
-        <div class="panel">
+      <section class="view mach" id="view-machines">
+        <div id="mach-status" class="muted" role="status">Henter maskiner …</div>
+        <div id="mach-empty" class="panel hidden"></div>
+        <div id="mach-vm-panel" class="panel hidden">
           <div class="panel-head">
-            <h2>Maskiner</h2>
-            <button class="btn btn-ghost btn-sm" id="mach-refresh">Opdatér</button>
+            <h2>Testmaskiner</h2>
+            <button type="button" class="btn btn-primary btn-sm" id="mach-vm-new">Ny testmaskine</button>
           </div>
-          <div id="mach-list" class="list-stack"></div>
+          <div id="mach-vm-hint"></div>
+          <div id="mach-vms" class="mach-grid"></div>
         </div>
-        <div class="panel">
+        <div id="mach-own-panel" class="panel hidden">
           <div class="panel-head">
-            <h2 id="mach-cont-title">Containere</h2>
-            <input id="mach-search" class="input input-sm" type="search" placeholder="Søg container..." aria-label="Søg container" />
+            <h2>Dine maskiner</h2>
+            <div class="btn-row">
+              <button type="button" class="btn btn-ghost btn-sm hidden" id="mach-local">Brug denne server</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="mach-add">Tilføj maskine</button>
+            </div>
           </div>
-          <div id="mach-msg" class="muted"></div>
+          <div id="mach-list" class="mach-grid"></div>
+        </div>
+        <div id="mach-cont-panel" class="panel hidden">
+          <div class="panel-head">
+            <h2 id="mach-cont-title" tabindex="-1">Containere</h2>
+            <div class="mach-cont-tools">
+              <input id="mach-search" class="input" type="search" placeholder="Søg container" aria-label="Søg container" />
+              <button type="button" class="btn btn-ghost btn-sm" id="mach-cont-close">Luk</button>
+            </div>
+          </div>
+          <div id="mach-cont-msg" class="muted" role="status"></div>
           <div id="mach-containers" class="list-stack"></div>
-          <pre id="mach-logs" class="hidden" style="max-height:420px;overflow:auto;white-space:pre-wrap;font-size:12px"></pre>
         </div>
       </section>
 
@@ -647,10 +669,9 @@
 
         <div class="panel">
           <div class="panel-head">
-            <h2>Tailscale &amp; SSO</h2>
-            <button class="btn btn-ghost btn-sm" id="ts-refresh-btn">Opdatér</button>
+            <h2>Adgang udefra og automatisk login (Tailscale)</h2>
           </div>
-          <div id="ts-status-box" class="muted">Tjekker Tailscale-status...</div>
+          <div id="ts-box" class="form-stack"></div>
         </div>
 
         <div class="panel">
@@ -876,7 +897,7 @@
   <script src="/static/vendor/xterm.js" defer></script>
   <script src="/static/vendor/addon-fit.js" defer></script>
   <script src="/static/vendor/addon-web-links.js" defer></script>
-  <script src="/static/bundle.js?v=4101" defer></script>
-  <script src="/static/shell.js?v=4101" defer></script>
+  <script src="/static/bundle.js?v=4103" defer></script>
+  <script src="/static/shell.js?v=4103" defer></script>
 </body>
 </html>

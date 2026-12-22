@@ -7,10 +7,15 @@ import re
 import secrets
 import shutil
 import subprocess
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 from typing import Any, AsyncGenerator
 
+from app import ollama_manager
+from app.ollama_chat import OllamaError
 from app.skills_manager import resolve_skills_for_prompt
 
 HOME = Path(os.environ.get("HOME", "/home/aihub"))
@@ -113,16 +118,21 @@ def delete_chat_project(project_id: str) -> bool:
     if CHATS_DIR.exists():
         for f in CHATS_DIR.glob("*.json"):
             try:
-                c = json.loads(f.read_text(encoding="utf-8"))
-                if c.get("project_id") == project_id:
-                    c["project_id"] = ""
-                    _save_chat(c)
+                with CHAT_LOCK:
+                    c = json.loads(f.read_text(encoding="utf-8"))
+                    if c.get("project_id") == project_id:
+                        c["project_id"] = ""
+                        c["project_manual"] = True  # brugerens valg, så synkroniseringen ikke lægger den et nyt sted
+                        _save_chat(c)
             except Exception:
                 continue
     return True
 
 _MODELS_CACHE: tuple[float, dict[str, Any]] | None = None
 _MODELS_TTL = 600
+_MODELS_FILE = DATA_DIR / "models.json"  # de sidst hentede lister, så siden aldrig venter på dem
+_MODELS_LOCK = threading.Lock()
+_MODELS_THREAD: threading.Thread | None = None
 _RUNNING_PROCS: dict[str, asyncio.subprocess.Process] = {}
 _ACTIVE_RUNS: dict[str, dict[str, Any]] = {}
 _RUN_TASKS: dict[str, asyncio.Task[Any]] = {}
@@ -226,9 +236,92 @@ def _find_bin(name: str) -> str:
 _EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
 
 
-def _discover_codex_models() -> list[dict[str, Any]]:
-    cache_file = HOME / ".codex" / "models_cache.json"
-    cfg_file = HOME / ".codex" / "config.toml"
+_LOGIN_FILES = {
+    "claude-primary": HOME / ".claude" / ".credentials.json",
+    "claude-secondary": HOME / ".claude-secondary" / ".credentials.json",
+    "codex": HOME / ".codex" / "auth.json",
+    "codex-2": HOME / ".codex-secondary" / "auth.json",
+    "agy": HOME / ".gemini" / "antigravity-cli" / "antigravity-oauth-token",
+}
+
+
+def provider_connected(pid: str) -> bool:
+    if pid == "ollama":
+        return ollama_manager.connected()
+    try:
+        return _LOGIN_FILES[pid].stat().st_size > 10
+    except (KeyError, OSError):
+        return False
+
+
+def _claude_env(account: str, env: dict[str, str]) -> dict[str, str]:
+    for k in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CONFIG_DIR"):
+        env.pop(k, None)
+    if account == "claude-secondary":
+        env["CLAUDE_CONFIG_DIR"] = str(HOME / ".claude-secondary")
+    return env
+
+
+_CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"]
+# Bruges kun, til Claude selv har oplyst sine modeller.
+_CLAUDE_KNOWN = (
+    ("claude-opus-5-6", "Opus 5.6", _CLAUDE_EFFORTS),
+    ("claude-fable-5-2", "Fable 5.2", _CLAUDE_EFFORTS),
+    ("claude-sonnet-5-6", "Sonnet 5.6", _CLAUDE_EFFORTS),
+    ("claude-haiku-5-5", "Haiku 5.5", _CLAUDE_EFFORTS),
+    ("claude-opus-5-5", "Opus 5.5", _CLAUDE_EFFORTS),
+    ("claude-sonnet-5-5", "Sonnet 5.5", _CLAUDE_EFFORTS),
+    ("claude-fable-5-1", "Fable 5.1", _CLAUDE_EFFORTS),
+    ("claude-haiku-4-5", "Haiku 4.5", []),
+    ("claude-sonnet-5", "Sonnet 5", _CLAUDE_EFFORTS),
+    ("claude-opus-5", "Opus 5", _CLAUDE_EFFORTS),
+    ("claude-fable-5", "Fable 5", _CLAUDE_EFFORTS),
+    ("claude-opus-4-8", "Opus 4.8", _CLAUDE_EFFORTS),
+    ("claude-opus-4-7", "Opus 4.7", _CLAUDE_EFFORTS),
+    ("claude-opus-4-6", "Opus 4.6", ["low", "medium", "high", "max"]),
+)
+
+
+def _claude_entry(mid: str, name: str, efforts: list[str]) -> dict[str, Any]:
+    return {
+        "id": mid,
+        "label": name if name.startswith("Claude") else f"Claude {name}",
+        "efforts": list(efforts),
+        "default_effort": "medium" if "medium" in efforts else (efforts[0] if efforts else ""),
+    }
+
+
+def _ask_claude_models(account: str) -> list[dict[str, Any]]:
+    """Spørger Claude selv, hvilke modeller kontoen kan bruge. Der sendes ingen besked, så det koster ikke noget."""
+    ask = {"type": "control_request", "request_id": "modeller", "request": {"subtype": "initialize"}}
+    proc = subprocess.run(
+        [
+            _find_bin("claude"), "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+            "--no-session-persistence", "--safe-mode", "--setting-sources=", "--strict-mcp-config",
+        ],
+        input=json.dumps(ask) + "\n", capture_output=True, text=True, timeout=20,
+        cwd=str(DATA_DIR), env=_claude_env(account, os.environ.copy()),
+    )
+    found: dict[str, dict[str, Any]] = {}
+    for line in proc.stdout.splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if ev.get("type") != "control_response":
+            continue
+        for m in ((ev.get("response") or {}).get("response") or {}).get("models") or []:
+            mid = re.sub(r"-20\d{6}$", "", str(m.get("resolvedModel") or ""))
+            if m.get("value") == "default" or not mid.startswith("claude-") or not m.get("displayName"):
+                continue
+            efforts = [str(e) for e in m.get("supportedEffortLevels") or []] if m.get("supportsEffort") else []
+            found.setdefault(mid, _claude_entry(mid, str(m["displayName"]), efforts))
+    return list(found.values())
+
+
+def _discover_codex_models(home: Path) -> list[dict[str, Any]]:
+    cache_file = home / "models_cache.json"
+    cfg_file = home / "config.toml"
     configured_default: str | None = None
     if cfg_file.exists():
         try:
@@ -332,53 +425,52 @@ def _group_agy_raw_models(raw_pairs: list[tuple[str, str]]) -> list[dict[str, An
     return result
 
 
-def _discover_agy_models() -> list[dict[str, Any]]:
-    agy_bin = _find_bin("agy")
+def _ask_agy_models() -> list[dict[str, Any]]:
     raw_pairs: list[tuple[str, str]] = []
-    try:
-        proc = subprocess.run([agy_bin, "models"], capture_output=True, text=True, timeout=12)
-        if proc.returncode == 0:
-            for line in proc.stdout.splitlines():
-                line = line.strip()
-                if not line or line.startswith("Fetching"):
+    proc = subprocess.run([_find_bin("agy"), "models"], capture_output=True, text=True, timeout=20)
+    if proc.returncode == 0:
+        for line in proc.stdout.splitlines():
+            line = line.strip()
+            if not line or line.startswith("Fetching"):
+                continue
+            if "\t" in line:
+                mid, label = line.split("\t", 1)
+            else:
+                parts = re.split(r"\s{2,}", line, maxsplit=1)
+                if len(parts) != 2:
                     continue
-                if "\t" in line:
-                    mid, label = line.split("\t", 1)
-                else:
-                    parts = re.split(r"\s{2,}", line, maxsplit=1)
-                    if len(parts) != 2:
-                        continue
-                    mid, label = parts
-                raw_pairs.append((mid.strip(), label.strip()))
-    except Exception:
-        pass
-    if not raw_pairs:
-        raw_pairs = [
-            ("gemini-4-neon-low", "Gemini Neon (Low)"),
-            ("gemini-4-neon-medium", "Gemini Neon (Medium)"),
-            ("gemini-4-neon-high", "Gemini Neon (High)"),
-            ("gemini-4-neon-xhigh", "Gemini Neon (XHigh)"),
-            ("gemini-4-carbon-low", "Gemini Carbon (Low)"),
-            ("gemini-4-carbon-medium", "Gemini Carbon (Medium)"),
-            ("gemini-4-carbon-high", "Gemini Carbon (High)"),
-            ("gemini-helium-low", "Gemini Helium (Low)"),
-            ("gemini-helium-medium", "Gemini Helium (Medium)"),
-            ("gemini-helium-high", "Gemini Helium (High)"),
-            ("gemini-helium-xhigh", "Gemini Helium (XHigh)"),
-            ("gemini-4-hydrogen-low", "Gemini Hydrogen (Low)"),
-            ("gemini-4-hydrogen-medium", "Gemini Hydrogen (Medium)"),
-            ("gemini-4-hydrogen-high", "Gemini Hydrogen (High)"),
-            ("gemini-4-hydrogen-xhigh", "Gemini Hydrogen (XHigh)"),
-            ("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"),
-            ("gemini-pro-orchestrator", "Orchestrator (Carbon)"),
-            ("claude-opus-5-5-low", "Claude Opus 5.5 (Low)"),
-            ("claude-opus-5-5-medium", "Claude Opus 5.5 (Medium)"),
-            ("claude-opus-5-5-high", "Claude Opus 5.5 (High)"),
-            ("claude-sonnet-5-5-low", "Claude Sonnet 5.5 (Low)"),
-            ("claude-sonnet-5-5-medium", "Claude Sonnet 5.5 (Medium)"),
-            ("claude-sonnet-5-5-high", "Claude Sonnet 5.5 (High)"),
-        ]
+                mid, label = parts
+            raw_pairs.append((mid.strip(), label.strip()))
     return _group_agy_raw_models(raw_pairs)
+
+
+def _known_agy_models() -> list[dict[str, Any]]:
+    """Bruges kun, til Antigravity selv har oplyst sine modeller."""
+    return _group_agy_raw_models([
+        ("gemini-4-neon-low", "Gemini Neon (Low)"),
+        ("gemini-4-neon-medium", "Gemini Neon (Medium)"),
+        ("gemini-4-neon-high", "Gemini Neon (High)"),
+        ("gemini-4-neon-xhigh", "Gemini Neon (XHigh)"),
+        ("gemini-4-carbon-low", "Gemini Carbon (Low)"),
+        ("gemini-4-carbon-medium", "Gemini Carbon (Medium)"),
+        ("gemini-4-carbon-high", "Gemini Carbon (High)"),
+        ("gemini-helium-low", "Gemini Helium (Low)"),
+        ("gemini-helium-medium", "Gemini Helium (Medium)"),
+        ("gemini-helium-high", "Gemini Helium (High)"),
+        ("gemini-helium-xhigh", "Gemini Helium (XHigh)"),
+        ("gemini-4-hydrogen-low", "Gemini Hydrogen (Low)"),
+        ("gemini-4-hydrogen-medium", "Gemini Hydrogen (Medium)"),
+        ("gemini-4-hydrogen-high", "Gemini Hydrogen (High)"),
+        ("gemini-4-hydrogen-xhigh", "Gemini Hydrogen (XHigh)"),
+        ("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"),
+        ("gemini-pro-orchestrator", "Orchestrator (Carbon)"),
+        ("claude-opus-5-5-low", "Claude Opus 5.5 (Low)"),
+        ("claude-opus-5-5-medium", "Claude Opus 5.5 (Medium)"),
+        ("claude-opus-5-5-high", "Claude Opus 5.5 (High)"),
+        ("claude-sonnet-5-5-low", "Claude Sonnet 5.5 (Low)"),
+        ("claude-sonnet-5-5-medium", "Claude Sonnet 5.5 (Medium)"),
+        ("claude-sonnet-5-5-high", "Claude Sonnet 5.5 (High)"),
+    ])
 
 
 def _pick_closest_agy_effort(variants: dict[str, str], requested: str) -> str:
@@ -436,34 +528,92 @@ def _resolve_agy_cli_target(model_id: str | None, effort: str | None) -> tuple[s
     return raw_model, raw_effort, raw_model, (raw_effort or None)
 
 
-def get_model_catalog(force_refresh: bool = False) -> dict[str, Any]:
-    global _MODELS_CACHE
-    now = time.time()
-    if not force_refresh and _MODELS_CACHE and (now - _MODELS_CACHE[0] < _MODELS_TTL):
-        return _MODELS_CACHE[1]
+def _found_models() -> dict[str, Any]:
+    try:
+        data = json.loads(_MODELS_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
 
-    claude_models = [
-        {
-            "id": "claude-opus-5-6",
-            "label": "Claude Opus 5.6",
-            "efforts": ["low", "medium", "high", "xhigh", "max"],
-            "default_effort": "medium",
-        },
-        {
-            "id": "claude-sonnet-5-5",
-            "label": "Claude Sonnet 5.5",
-            "efforts": ["low", "medium", "high", "xhigh", "max"],
-            "default_effort": "medium",
-        },
-        {
-            "id": "claude-haiku-4-5",
-            "label": "Claude Haiku 4.5",
-            "efforts": ["low", "medium", "high"],
-            "default_effort": "medium",
-        },
-    ]
-    codex_models = _discover_codex_models()
-    agy_models = _discover_agy_models()
+
+def _refresh_catalog() -> None:
+    """Spørger værktøjerne selv, hvilke modeller de har. Tager nogle sekunder og kører derfor i en tråd."""
+    global _MODELS_CACHE
+    with _MODELS_LOCK:
+        found = _found_models()
+        jobs: dict[str, Any] = {a: partial(_ask_claude_models, a) for a in ("claude-primary", "claude-secondary") if provider_connected(a)}
+        if provider_connected("agy"):
+            jobs["agy"] = _ask_agy_models
+        if provider_connected("ollama"):
+            jobs["ollama"] = ollama_manager.refresh_models  # gemmer selv sin liste
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for key, job in [(k, pool.submit(j)) for k, j in jobs.items()]:
+                try:
+                    models = job.result()
+                except Exception:
+                    continue  # den gamle liste bruges, til det lykkes igen
+                if models and key != "ollama":
+                    found[key] = models
+        try:
+            tmp = _MODELS_FILE.with_suffix(".tmp")
+            tmp.write_text(json.dumps(found, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(_MODELS_FILE)
+        except OSError:
+            pass
+        _MODELS_CACHE = (time.time(), _build_catalog(found))
+
+
+def rebuild_catalog() -> None:
+    """Efter et skift i, hvad der er koblet på. Henter ikke noget nyt."""
+    global _MODELS_CACHE
+    _MODELS_CACHE = (_MODELS_CACHE[0] if _MODELS_CACHE else 0, _build_catalog(_found_models()))
+
+
+def get_model_catalog(force_refresh: bool = False) -> dict[str, Any]:
+    """Svarer straks med den sidst kendte liste og henter en ny i baggrunden, når den er blevet gammel."""
+    global _MODELS_THREAD
+    if force_refresh:
+        _refresh_catalog()
+    elif not _MODELS_CACHE:
+        rebuild_catalog()
+    running = _MODELS_THREAD is not None and _MODELS_THREAD.is_alive()
+    if not running and time.time() - _MODELS_CACHE[0] > _MODELS_TTL:
+        _MODELS_THREAD = threading.Thread(target=_refresh_catalog, daemon=True)
+        _MODELS_THREAD.start()
+        running = True
+    return {**_MODELS_CACHE[1], "refreshing": running}
+
+
+def _first(models: list[dict[str, Any]], part: str) -> str:
+    """Den nyeste model i en familie. Listerne har de nyeste øverst."""
+    return next((m["id"] for m in models if part in m["id"]), models[0]["id"] if models else "")
+
+
+def _provider(pid: str) -> dict[str, Any]:
+    return next((p for p in get_model_catalog()["providers"] if p["id"] == pid), {})
+
+
+def _fit_effort(pid: str, model: str, effort: str) -> str:
+    """Grundighed, som modellen kan bruge. Tom, hvis den ikke har sådan et valg."""
+    prov = _provider(pid)
+    entry = next((m for m in prov.get("models") or [] if m["id"] == model), None)
+    if not entry:
+        return effort
+    allowed = entry["efforts"]
+    if not allowed or effort in allowed:
+        return effort if allowed else ""
+    if effort not in _EFFORT_ORDER:
+        return entry["default_effort"]
+    at = _EFFORT_ORDER.index(effort)
+    return min(allowed, key=lambda e: abs(_EFFORT_ORDER.index(e) - at) if e in _EFFORT_ORDER else 99)
+
+
+def _build_catalog(found: dict[str, Any]) -> dict[str, Any]:
+    known = [_claude_entry(*m) for m in _CLAUDE_KNOWN]
+    claude_models = {a: found.get(a) or found.get("claude-primary") or known for a in ("claude-primary", "claude-secondary")}
+    codex_models = _discover_codex_models(HOME / ".codex")
+    codex2_models = _discover_codex_models(HOME / ".codex-secondary")
+    agy_models = found.get("agy") or _known_agy_models()
 
     catalog = {
         "providers": [
@@ -486,20 +636,20 @@ def get_model_catalog(force_refresh: bool = False) -> dict[str, Any]:
                 "name": "Claude (Primary)",
                 "vendor": "Anthropic",
                 "color": "#d97757",
-                "default_model": "claude-sonnet-5-5",
+                "default_model": _first(claude_models["claude-primary"], "sonnet"),
                 "efforts": ["low", "medium", "high", "max"],
                 "default_effort": "medium",
-                "models": claude_models,
+                "models": claude_models["claude-primary"],
             },
             {
                 "id": "claude-secondary",
                 "name": "Claude (Secondary)",
                 "vendor": "Anthropic",
                 "color": "#c084fc",
-                "default_model": "claude-sonnet-5-5",
+                "default_model": _first(claude_models["claude-secondary"], "sonnet"),
                 "efforts": ["low", "medium", "high", "max"],
                 "default_effort": "medium",
-                "models": claude_models,
+                "models": claude_models["claude-secondary"],
             },
             {
                 "id": "codex",
@@ -516,10 +666,10 @@ def get_model_catalog(force_refresh: bool = False) -> dict[str, Any]:
                 "name": "Codex / GPT (Secondary)",
                 "vendor": "OpenAI",
                 "color": "#14b8a6",
-                "default_model": codex_models[0]["id"] if codex_models else "gpt-6.3-astra",
+                "default_model": codex2_models[0]["id"] if codex2_models else "gpt-6.3-astra",
                 "efforts": ["low", "medium", "high", "xhigh"],
                 "default_effort": "medium",
-                "models": codex_models,
+                "models": codex2_models,
             },
             {
                 "id": "agy",
@@ -534,10 +684,13 @@ def get_model_catalog(force_refresh: bool = False) -> dict[str, Any]:
         ]
     }
     for prov in catalog["providers"]:
-        prov["chat_name"] = {"claude-primary": "Claude", "claude-secondary": "Claude (Secondary)", "codex": "ChatGPT", "codex-2": "ChatGPT (Konto 2)", "agy": "Gemini"}.get(prov["id"], prov["name"])
+        prov["connected"] = prov["id"] == "auto" or provider_connected(prov["id"])
+        prov["chat_name"] = {"claude-primary": "Claude", "claude-secondary": "Claude (Secondary)", "codex": "ChatGPT", "codex-2": "ChatGPT (Secondary)", "agy": "Gemini"}.get(prov["id"], prov["name"])
         # Antigravity har også agent-modeller og Claude. De hører ikke til i Gemini-chatten.
         prov["chat_models"] = [m["id"] for m in prov["models"] if prov["id"] != "agy" or (m["id"].startswith("gemini") and "orchestrator" not in m["id"])]
-    _MODELS_CACHE = (now, catalog)
+    local = ollama_manager.catalog_entry()
+    if local:
+        catalog["providers"].append({**local, "connected": True})
     return catalog
 
 
@@ -560,6 +713,21 @@ def load_chat(chat_id: str) -> dict[str, Any] | None:
     if not p.exists():
         return None
     return json.loads(p.read_text(encoding="utf-8"))
+
+
+# Holdes kun, mens en samtale læses, ændres og gemmes, så to ændringer på samme tid ikke fortryder hinanden.
+CHAT_LOCK = threading.RLock()
+
+
+def save_changes(chat_id: str, changes: dict[str, Any]) -> dict[str, Any] | None:
+    """Gemmer kun de nævnte felter. Alt det, brugeren har ændret i mellemtiden (navn, projekt, model), bliver stående."""
+    with CHAT_LOCK:
+        chat = load_chat(chat_id)
+        if chat is None:
+            return None  # slettet imens, og så skal den ikke komme igen
+        chat.update(changes)
+        _save_chat(chat)
+        return chat
 
 
 # Listen hentes hvert halvandet sekund, så uændrede filer læses ikke igen.
@@ -642,31 +810,32 @@ def update_chat_settings(
     project_id: str | None = None,
     surface: str | None = None,
 ) -> dict[str, Any]:
-    chat = load_chat(chat_id)
-    if not chat:
-        raise ValueError("Chat findes ikke")
-    if title is not None and title.strip():
-        chat["title"] = title.strip()
-        chat["custom_title"] = True
-    if cwd is not None and Path(cwd).is_dir():
-        chat["cwd"] = cwd
-    if provider is not None:
-        chat["provider"] = provider
-    if model is not None:
-        chat["model"] = model
-    if effort is not None:
-        chat["effort"] = effort
-    if mode is not None and mode in ("auto", "accept-edits", "plan", "manual"):
-        chat["mode"] = mode
-    if surface in ("agent", "chat"):
-        chat["surface"] = surface
-    if project_id is not None:
-        if project_id != (chat.get("project_id") or ""):
-            chat["project_manual"] = True
-        chat["project_id"] = project_id
-    chat["updated_at"] = int(time.time())
-    _save_chat(chat)
-    return chat
+    with CHAT_LOCK:
+        chat = load_chat(chat_id)
+        if not chat:
+            raise ValueError("Chat findes ikke")
+        if title is not None and title.strip():
+            chat["title"] = title.strip()
+            chat["custom_title"] = True
+        if cwd is not None and Path(cwd).is_dir():
+            chat["cwd"] = cwd
+        if provider is not None:
+            chat["provider"] = provider
+        if model is not None:
+            chat["model"] = model
+        if effort is not None:
+            chat["effort"] = effort
+        if mode is not None and mode in ("auto", "accept-edits", "plan", "manual"):
+            chat["mode"] = mode
+        if surface in ("agent", "chat"):
+            chat["surface"] = surface
+        if project_id is not None:
+            if project_id != (chat.get("project_id") or ""):
+                chat["project_manual"] = True
+            chat["project_id"] = project_id
+        chat["updated_at"] = int(time.time())
+        _save_chat(chat)
+        return chat
 
 
 def delete_chat(chat_id: str) -> bool:
@@ -679,7 +848,8 @@ def delete_chat(chat_id: str) -> bool:
             sources.hide("uids", list(_chat_owned_uids(json.loads(p.read_text(encoding="utf-8")))))
         except Exception:
             pass
-        p.unlink()
+        with CHAT_LOCK:
+            p.unlink(missing_ok=True)
         return True
     return False
 
@@ -718,6 +888,15 @@ def cancel_chat(chat_id: str) -> bool:
     if task and not task.done():
         task.cancel()
         stopped = True
+    return stopped
+
+
+async def cancel_and_wait(chat_id: str) -> bool:
+    """Stopper svaret og venter, til det halve svar er gemt, så siden kan hente det med det samme."""
+    task = _RUN_TASKS.get(chat_id)
+    stopped = cancel_chat(chat_id)
+    if task and not task.done():
+        await asyncio.wait({task}, timeout=5)
     return stopped
 
 
@@ -799,6 +978,9 @@ def _compose_final_prompt(
     return "\n\n".join(parts)
 
 
+_MAX_ARG = 120_000
+
+
 async def stream_chat_turn(
     chat_id: str,
     raw_prompt: str,
@@ -810,15 +992,39 @@ async def stream_chat_turn(
     skill_ids: list[str] | None = None,
     attachments: list[dict[str, Any]] | None = None,
     surface: str | None = None,
+    message_id: str | None = None,
 ) -> AsyncGenerator[str, None]:
     """Kører én tur mod valgt CLI+model+mode, streamer SSE-events og gemmer historik + resume-ID."""
+    usage: dict[str, Any] = {}
+    ollama_alias = ""
+    saved = load_chat(chat_id) or {}
+    if (provider or saved.get("provider")) == "auto":
+        from app.usage_manager import get_usage_overview
+        try:
+            usage = await get_usage_overview(force_refresh=False)
+        except Exception:
+            pass
+    elif (provider or saved.get("provider")) == "ollama":
+        model = (model if model is not None else saved.get("model")) or _provider("ollama").get("default_model") or ""
+        if (surface if surface in ("agent", "chat") else saved.get("surface", "agent")) != "chat":
+            try:
+                ollama_alias = await asyncio.to_thread(ollama_manager.prepare_agent, model)
+            except OllamaError as exc:
+                yield f"data: {json.dumps({'type': 'error', 'code': 'refused', 'message': str(exc)})}\n\n"
+                return
+
+    # Herfra ventes der ikke på noget, før svaret er sat i gang. Så kan to beskeder ikke starte hver sit svar på samme tid.
     chat = load_chat(chat_id)
     if not chat:
         yield f"data: {json.dumps({'type': 'error', 'message': 'Chat findes ikke'})}\n\n"
         return
-
-    if chat_id in _RUNNING_PROCS:
-        yield f"data: {json.dumps({'type': 'error', 'message': 'Der kører allerede et svar i denne chat'})}\n\n"
+    received = chat.get("received_ids") or []
+    if message_id and message_id in received:
+        # Browseren mistede forbindelsen og sendte igen. Beskeden er modtaget, og svaret kommer med synkroniseringen.
+        yield f"data: {json.dumps({'type': 'received'})}\n\n"
+        return
+    if chat_id in _RUNNING_PROCS or chat_id in _ACTIVE_RUNS:
+        yield f"data: {json.dumps({'type': 'error', 'code': 'busy', 'message': 'Der kører allerede et svar i denne chat'})}\n\n"
         return
 
     active_provider = provider or chat.get("provider", "claude-primary")
@@ -834,12 +1040,7 @@ async def stream_chat_turn(
     # Smart Auto-Router: vælger bedste udbyder & model ud fra opgavetype og live kvote!
     routed_note = ""
     if active_provider == "auto":
-        from app.usage_manager import get_usage_overview
-        try:
-            u = await get_usage_overview(force_refresh=False)
-            subs = {s["chat_provider"]: s for s in u.get("subscriptions", []) if s.get("status") == "ok" and s.get("windows")}
-        except Exception:
-            subs = {}
+        subs = {s["chat_provider"]: s for s in usage.get("subscriptions", []) if s.get("status") == "ok" and s.get("windows")}
         def _free(pid: str) -> float:
             s = subs.get(pid)
             if not s:
@@ -847,19 +1048,22 @@ async def stream_chat_turn(
             return 100.0 - max(w["used_percent"] for w in s["windows"])
 
         is_heavy = (active_model == "best") or len(raw_prompt) > 280 or any(k in raw_prompt.lower() for k in ("arkitektur", "refactor", "debug", "fejl", "byg", "implement"))
-        if active_model == "fast" or not is_heavy:
-            # Hurtig opgave: vælg den med mest fri kvote
-            ranked = sorted([("codex", "gpt-6.3-astra", "medium"), ("agy", "gemini-4-carbon", "medium"), ("claude-primary", "claude-haiku-4-5", "medium")], key=lambda x: _free(x[0]), reverse=True)
-            active_provider, active_model, active_effort = ranked[0]
-        else:
-            ranked = sorted([("claude-primary", "claude-opus-5-6", "high"), ("codex", "gpt-6.3-astra", "high"), ("agy", "gemini-4-neon", "high")], key=lambda x: _free(x[0]), reverse=True)
-            active_provider, active_model, active_effort = ranked[0]
+        quick = active_model == "fast" or not is_heavy
+        # Kun det, der er logget ind på. Den med mest fri kvote vinder.
+        families = [("codex", ""), ("agy", "carbon"), ("claude-primary", "haiku")] if quick else [("claude-primary", "opus"), ("codex", ""), ("agy", "neon")]
+        ranked = sorted([f for f in families if provider_connected(f[0])] or families, key=lambda x: _free(x[0]), reverse=True)
+        active_provider, family = ranked[0]
+        entry = _provider(active_provider)
+        active_model = _first(entry["models"], family) if family else entry["default_model"]
+        active_effort = "medium" if quick else "high"
         routed_note = f"Auto-Router valgte {active_provider} / {active_model}"
 
     agy_cli_model: str | None = None
     agy_cli_effort: str | None = None
     if active_provider == "agy":
         active_model, active_effort, agy_cli_model, agy_cli_effort = _resolve_agy_cli_target(active_model, active_effort)
+    else:
+        active_effort = _fit_effort(active_provider, active_model, active_effort)
 
     # Indsæt evt. projekt-instruktioner hvis chatten hører til et projekt
     proj_instr = ""
@@ -882,10 +1086,20 @@ async def stream_chat_turn(
     existing_session_id = chat.get(sessions_key, {}).get(active_provider)
     switched_surface = chat.get("last_surface", "agent") != active_surface
     switched_provider = bool(chat["messages"]) and (prev_provider != active_provider or switched_surface or not existing_session_id)
+    if active_provider == "ollama" and is_chat:
+        switched_provider = False  # hele samtalen sendes med hver gang
 
     final_prompt = _compose_final_prompt(chat, cleaned_text, applied_skills, atts, switched_provider)
     if proj_instr:
         final_prompt = proj_instr + "\n\n" + final_prompt
+
+    stdin_data: bytes | None = None
+    if active_provider == "ollama" and is_chat:
+        try:
+            stdin_data = ollama_manager.chat_request(chat, final_prompt, active_model, active_effort, atts, UPLOADS_DIR / chat_id)
+        except OllamaError as exc:
+            yield f"data: {json.dumps({'type': 'error', 'code': 'refused', 'message': str(exc)})}\n\n"
+            return
 
     # Gem brugerbesked straks
     now = int(time.time())
@@ -910,9 +1124,11 @@ async def stream_chat_turn(
     chat["surface"] = active_surface
     chat["cwd"] = active_cwd
     chat["updated_at"] = now
+    if message_id:
+        chat["received_ids"] = [*received, message_id][-50:]
     _save_chat(chat)
 
-    yield f"data: {json.dumps({'type': 'start', 'provider': active_provider, 'model': active_model, 'effort': active_effort, 'mode': active_mode, 'surface': active_surface, 'switched_provider': switched_provider, 'skills': user_msg['skills']})}\n\n"
+    start_event = f"data: {json.dumps({'type': 'start', 'provider': active_provider, 'model': active_model, 'effort': active_effort, 'mode': active_mode, 'surface': active_surface, 'switched_provider': switched_provider, 'skills': user_msg['skills']})}\n\n"
 
     # Byg kommando + miljø for den valgte CLI og arbejdstilstand (auto / accept-edits / plan / manual)
     env = os.environ.copy()
@@ -920,16 +1136,10 @@ async def stream_chat_turn(
     cmd: list[str] = []
 
     if active_provider in ("claude-primary", "claude-secondary"):
-        for k in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
-            env.pop(k, None)
-        if active_provider == "claude-secondary":
-            env["CLAUDE_CONFIG_DIR"] = str(HOME / ".claude-secondary")
-        else:
-            env.pop("CLAUDE_CONFIG_DIR", None)
+        _claude_env(active_provider, env)
         cmd = [] if is_chat else [
             _find_bin("claude"),
             "-p",
-            final_prompt,
             "--output-format",
             "stream-json",
             "--verbose",
@@ -951,10 +1161,17 @@ async def stream_chat_turn(
             cmd.extend(["--model", active_model])
         if active_effort:
             cmd.extend(["--effort", active_effort])
+        cmd.extend(["--", final_prompt])  # "--", så en besked må begynde med en bindestreg
 
-    elif active_provider in ("codex", "codex-2"):
+    elif active_provider == "ollama" and is_chat:
+        cmd = ollama_manager.chat_command()
+        env["PYTHONPATH"] = str(Path(__file__).resolve().parent.parent)
+
+    elif active_provider in ("codex", "codex-2", "ollama"):
         if active_provider == "codex-2":
             env["CODEX_HOME"] = str(HOME / ".codex-secondary")
+        elif active_provider == "ollama":
+            env["CODEX_HOME"] = str(ollama_manager.CODEX_HOME)
         else:
             env.pop("CODEX_HOME", None)
         codex_bin = _find_bin("codex")
@@ -983,14 +1200,16 @@ async def stream_chat_turn(
                 "-C",
                 active_cwd,
             ]
-        if active_model:
+        if active_provider == "ollama":
+            cmd.extend(ollama_manager.agent_flags(ollama_alias))
+        elif active_model:
             cmd.extend(["-m", active_model])
         if active_effort:
             cmd.extend(["-c", f"model_reasoning_effort={active_effort}"])
         for a in atts:
             if re.search(r"\.(png|jpe?g|webp|gif)$", a.get("name", ""), re.I):
                 cmd.extend(["-i", a["path"]])
-        cmd.append(final_prompt)
+        cmd.extend(["--", final_prompt])  # ellers tager -i beskeden som endnu et billede
 
     elif active_provider == "agy":
         cmd = [
@@ -1016,7 +1235,9 @@ async def stream_chat_turn(
         yield f"data: {json.dumps({'type': 'error', 'message': f'Ukendt udbyder: {active_provider}'})}\n\n"
         return
 
-    if is_chat:
+    if is_chat and active_provider == "ollama":
+        run_cwd = str(DATA_DIR)
+    elif is_chat:
         # Erstatter agent-kommandoen helt. Miljøet (konto) er sat ovenfor.
         from app.chat_mode import build_command
 
@@ -1038,6 +1259,16 @@ async def stream_chat_turn(
             return
     else:
         run_cwd = active_cwd
+
+    # Linux tager højst 128 KB i ét argument. Længere beskeder går en anden vej ind.
+    if len(cmd) > 1 and cmd[-2] == "--" and len(cmd[-1].encode()) > _MAX_ARG:
+        stdin_data = cmd[-1].encode()
+        cmd = cmd[:-2] if active_provider.startswith("claude") else [*cmd[:-1], "-"]
+    elif active_provider == "agy" and len(cmd[2].encode()) > _MAX_ARG:
+        note = UPLOADS_DIR / chat_id / f"besked-{user_msg['id']}.txt"
+        note.parent.mkdir(parents=True, exist_ok=True)
+        note.write_text(cmd[2], encoding="utf-8")
+        cmd[2] = f"Brugerens besked er for lang til at stå her. Læs hele filen {note}, og svar på den, som om den stod her."
 
     t0 = time.time()
     used_model = agy_cli_model or active_model
@@ -1148,7 +1379,7 @@ async def stream_chat_turn(
         ps = chat.setdefault(sessions_key, {})
         if ps.get(active_provider) != sid:
             ps[active_provider] = sid
-            _save_chat(chat)
+            save_changes(chat_id, {"owned_uids": chat["owned_uids"], sessions_key: ps})
 
     async def _execute_turn_bg() -> None:
         nonlocal used_model
@@ -1160,17 +1391,59 @@ async def stream_chat_turn(
         stderr_lines: list[str] = []
         proc: asyncio.subprocess.Process | None = None
 
+        def _save_answer() -> tuple[dict[str, Any], dict[str, Any]]:
+            _finish_open_steps(close_phases=True)
+            asst_msg = {
+                "id": secrets.token_hex(4),
+                "role": "assistant",
+                "content": full_text.strip(),
+                "provider": active_provider,
+                "model": used_model,
+                "effort": active_effort,
+                "surface": active_surface,
+                "tools": tools_log,
+                "steps": run_state["tasks"],
+                "phases": run_state["phases"],
+                "thinking": "".join(thinking_parts).strip()[:4000],
+                "duration_ms": int((time.time() - t0) * 1000),
+                "usage": usage_info,
+                "created_at": int(time.time()),
+            }
+            chat["messages"].append(asst_msg)
+            chat["last_provider"] = active_provider
+            chat["last_surface"] = active_surface
+            if new_session_id:
+                chat.setdefault(sessions_key, {})[active_provider] = new_session_id
+            chat["updated_at"] = int(time.time())
+            keys = ("messages", "last_provider", "last_surface", "updated_at", "owned_uids", sessions_key)
+            with CHAT_LOCK:
+                # Beskeder, der er kommet til imens (fx fra et hold af agenter), skal blive stående.
+                have = {m.get("id") for m in chat["messages"]}
+                chat["messages"][-1:-1] = [m for m in (load_chat(chat_id) or {}).get("messages", []) if m.get("id") and m["id"] not in have]
+                return asst_msg, save_changes(chat_id, {k: chat[k] for k in keys if k in chat}) or chat
+
         try:
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
                 cwd=run_cwd,
                 env=env,
-                stdin=asyncio.subprocess.DEVNULL,
+                stdin=asyncio.subprocess.DEVNULL if stdin_data is None else asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 limit=4 * 1024 * 1024,
             )
             _RUNNING_PROCS[chat_id] = proc
+
+            async def _write_stdin() -> None:
+                assert proc is not None and proc.stdin is not None
+                try:
+                    proc.stdin.write(stdin_data or b"")
+                    await proc.stdin.drain()
+                    proc.stdin.close()
+                except (BrokenPipeError, ConnectionResetError):
+                    pass  # programmet stoppede selv og siger hvorfor
+
+            stdin_task = None if stdin_data is None else asyncio.create_task(_write_stdin())
 
             async def _read_stderr() -> None:
                 assert proc is not None and proc.stderr is not None
@@ -1246,8 +1519,30 @@ async def stream_chat_turn(
                         if ev.get("total_cost_usd") is not None:
                             usage_info["cost_usd"] = round(float(ev["total_cost_usd"]), 4)
 
+                # --- OLLAMA CHAT (app/ollama_chat.py) ---
+                elif active_provider == "ollama" and is_chat:
+                    etype = ev.get("type")
+                    if etype == "status":
+                        run_state["status"] = ev["text"]
+                        _broadcast({"type": "phases", "phases": run_state["phases"], "status": ev["text"]})
+                    elif etype == "thinking":
+                        thinking_parts.append(ev["text"])
+                        run_state["thinking"] = "".join(thinking_parts)[-4000:]
+                        run_state["status"] = "Tænker..."
+                        _broadcast({"type": "thinking", "text": ev["text"]})
+                    elif etype == "delta":
+                        if not full_text:
+                            _push_run_task("Skriver svar til dig", "Skriver svar...", icon="✍️", name="Svar")
+                        full_text += ev["text"]
+                        run_state["partial_text"] = full_text[-12000:]
+                        _broadcast({"type": "delta", "text": ev["text"]})
+                    elif etype == "result":
+                        usage_info = ev.get("usage") or {}
+                        if ev.get("cut"):
+                            full_text += "\n\n*Svaret stoppede her, fordi modellen ikke kan huske mere. Vælg en længere hukommelse under Konti og login.*"
+
                 # --- CODEX EXEC --JSON PARSER ---
-                elif active_provider in ("codex", "codex-2"):
+                elif active_provider in ("codex", "codex-2", "ollama"):
                     etype = ev.get("type")
                     if etype == "thread.started":
                         new_session_id = ev.get("thread_id") or new_session_id
@@ -1328,9 +1623,17 @@ async def stream_chat_turn(
 
             await proc.wait()
             await stderr_task
+            if stdin_task:
+                await stdin_task
             rc = proc.returncode or 0
 
-            if not full_text and rc != 0:
+            if active_provider == "ollama" and is_chat and rc > 0:
+                # Beskeden er skrevet til mennesker, så den vises, som den er. Et stop fra brugeren er negativt.
+                note_txt = f"⚠️ {''.join(stderr_lines).strip() or 'Ollama svarede ikke.'}"
+                note_txt = f"\n\n{note_txt}" if full_text else note_txt
+                full_text += note_txt
+                _broadcast({"type": "delta", "text": note_txt})
+            elif not full_text and rc != 0:
                 err_txt = "".join(stderr_lines)[-1500:].strip() or f"CLI afsluttede med kode {rc}"
                 full_text = f"⚠️ Fejl fra {active_provider}:\n```\n{err_txt}\n```"
                 _broadcast({"type": "delta", "text": full_text})
@@ -1339,42 +1642,26 @@ async def stream_chat_turn(
                 full_text = "Der kom intet svar. Skulle der bruges en fil eller et system, så skift til Agent under skrivefeltet."
                 _broadcast({"type": "delta", "text": full_text})
 
-            _finish_open_steps(close_phases=True)
-            duration_ms = int((time.time() - t0) * 1000)
-            asst_msg = {
-                "id": secrets.token_hex(4),
-                "role": "assistant",
-                "content": full_text.strip(),
-                "provider": active_provider,
-                "model": used_model,
-                "effort": active_effort,
-                "surface": active_surface,
-                "tools": tools_log,
-                "steps": run_state["tasks"],
-                "phases": run_state["phases"],
-                "thinking": "".join(thinking_parts).strip()[:4000],
-                "duration_ms": duration_ms,
-                "usage": usage_info,
-                "created_at": int(time.time()),
-            }
-            chat["messages"].append(asst_msg)
-            chat["last_provider"] = active_provider
-            chat["last_surface"] = active_surface
-            if new_session_id:
-                chat.setdefault(sessions_key, {})[active_provider] = new_session_id
-            chat["updated_at"] = int(time.time())
-            _save_chat(chat)
-
-            _broadcast({"type": "done", "message": asst_msg, "title": chat["title"]})
+            asst_msg, saved = _save_answer()
+            _broadcast({"type": "done", "message": asst_msg, "title": saved["title"]})
         except asyncio.CancelledError:
             if proc and proc.returncode is None:
                 try:
                     proc.terminate()
                 except Exception:
                     pass
+            if full_text:  # det, der nåede at komme, må ikke gå tabt
+                full_text += "\n\n*Stoppet.*"
+                _save_answer()
             raise
         except Exception as exc:
-            _broadcast({"type": "error", "message": str(exc)})
+            message = str(exc)
+            if isinstance(exc, FileNotFoundError):  # ellers står der kun "No such file or directory"
+                if not os.path.isdir(run_cwd):
+                    message = f"Mappen {run_cwd} findes ikke. Vælg en anden mappe, og send igen."
+                elif not shutil.which(cmd[0], path=env.get("PATH")):
+                    message = f"Programmet {os.path.basename(cmd[0])} er ikke installeret i hubben. Det skal installeres, før denne agent kan bruges."
+            _broadcast({"type": "error", "message": message})
         finally:
             _RUNNING_PROCS.pop(chat_id, None)
             _ACTIVE_RUNS.pop(chat_id, None)
@@ -1385,6 +1672,7 @@ async def stream_chat_turn(
     _RUN_TASKS[chat_id] = asyncio.create_task(_execute_turn_bg())
 
     try:
+        yield start_event
         while True:
             chunk = await sub_q.get()
             if chunk is None:
@@ -1397,6 +1685,13 @@ async def stream_chat_turn(
         subs = _RUN_SUBSCRIBERS.get(chat_id)
         if subs and sub_q in subs:
             subs.remove(sub_q)
+
+
+def _append_message(chat_id: str, message: dict[str, Any]) -> None:
+    with CHAT_LOCK:
+        chat = load_chat(chat_id)
+        if chat:
+            save_changes(chat_id, {"messages": [*chat["messages"], message], "updated_at": int(time.time())})
 
 
 async def stream_team_turn(
@@ -1488,11 +1783,7 @@ async def stream_team_turn(
             elif st == "done":
                 done_count += 1
                 collected.append(payload)
-                c_now = load_chat(chat_id)
-                if c_now:
-                    c_now["messages"].append(payload)
-                    c_now["updated_at"] = int(time.time())
-                    _save_chat(c_now)
+                _append_message(chat_id, payload)
                 yield f"data: {json.dumps({'type': 'agent_done', 'index': idx, 'message': payload})}\n\n"
         await asyncio.gather(*tasks, return_exceptions=True)
     else:
@@ -1514,11 +1805,7 @@ async def stream_team_turn(
             raw_txt = msg.get("content", "")
             prior_summary += f"\n--- {role} ---\n{raw_txt[:2200]}\n"
             msg["content"] = f"### 👥 Trin {idx + 1}: {role} ({msg.get('provider')}/{msg.get('model') or 'default'})\n\n{raw_txt}"
-            c_now = load_chat(chat_id)
-            if c_now:
-                c_now["messages"].append(msg)
-                c_now["updated_at"] = int(time.time())
-                _save_chat(c_now)
+            _append_message(chat_id, msg)
             yield f"data: {json.dumps({'type': 'agent_done', 'index': idx, 'message': msg})}\n\n"
 
     yield f"data: {json.dumps({'type': 'team_done'})}\n\n"

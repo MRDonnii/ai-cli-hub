@@ -36,7 +36,10 @@
 .shell .chat-filter-bar { flex:none; padding:4px 4px 8px; border:0; display:flex; flex-direction:column; gap:8px; }
 .sh-text-btn { align-self:flex-start; background:none; border:0; padding:4px 6px; color:var(--muted); font-size:13px; cursor:pointer; text-decoration:underline; text-underline-offset:3px; }
 .sh-text-btn:hover { color:var(--text); }
-.shell .prov-pill.active { background:#36373b; color:var(--text); border-color:transparent; }
+.shell .chat-prov-pills { flex:none; flex-wrap:wrap; gap:4px; padding:4px 4px 8px; }
+.shell .prov-pill { flex:0 0 auto; min-height:28px; padding:0 10px; border-color:transparent; background:transparent; font-size:12.5px; font-weight:500; color:var(--muted); }
+.shell .prov-pill:hover { background:rgba(255,255,255,.07); color:var(--text); }
+.shell .prov-pill.active { background:#36373b; color:var(--text); }
 
 .shell .chat-thread-list { padding:0 0 12px; gap:2px; scrollbar-width:thin; scrollbar-color:#3a3b40 transparent; }
 .shell .proj-group { border:0; padding:0; margin:0 0 6px; background:none; }
@@ -101,12 +104,40 @@
 .shell .chat-composer-wrap { padding:0 24px 14px; background:var(--bg); }
 .shell .composer-shell { background:var(--panel); border:1px solid #434449; border-radius:18px; padding:12px 12px 8px; box-shadow:0 4px 18px rgba(0,0,0,.18); }
 .shell .composer-shell:focus-within { border-color:#66686f; }
-.shell .chat-textarea { padding:4px 6px 8px; font-size:15px; min-height:32px; }
+.shell .chat-textarea { padding:4px 6px 8px; font-size:15px; min-height:32px; field-sizing:content; }
 .shell .chat-skill-bar { margin:0; }
 .shell .chat-skill-bar > .muted, .shell .skill-chip:not(.active) { display:none; }
 .shell .chat-skill-bar:has(.active) { margin-bottom:8px; }
 .sh-tools { display:flex; align-items:center; gap:4px; min-width:0; }
-.sh-space { flex:1; }
+.sh-tools > * { flex:none; }
+.sh-tools > .sh-space { flex:1; }
+.sh-tools > .sh-select { flex:0 1 auto; min-width:0; }
+.shell #chat-send-now-btn { white-space:nowrap; }
+/* Mens der svares, og feltet er tomt, er der ikke noget at sende */
+.shell .composer-shell:has(#chat-stop-btn:not(.hidden)):has(#chat-input:placeholder-shown) :is(#chat-send-btn, #chat-send-now-btn) { display:none; }
+/* Valgene bag knappen med modellens navn, når der ikke er plads til dem på linjen */
+.sh-chip-wrap { display:none; min-width:0; }
+.sh-narrow .sh-tools > .sh-chip-wrap { display:inline-flex; flex:0 1 auto; }
+.sh-chip { min-width:0; max-width:100%; height:34px; padding:0 12px; display:inline-flex; align-items:center; border:0; border-radius:9px; background:rgba(255,255,255,.07); color:var(--text); font-size:13px; cursor:pointer; }
+.sh-chip span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.sh-chip:hover, .sh-chip[aria-expanded="true"] { background:rgba(255,255,255,.13); }
+.sh-choices { width:330px; padding:10px; }
+/* Måles ud fra hele skrivefeltet, så det også passer ved siden af en åben skuffe */
+@media (min-width:821px) {
+  .shell .sh-narrow .composer-shell { position:relative; }
+  .sh-narrow .sh-tools > .sh-chip-wrap { position:static; }
+  .sh-narrow .sh-tools .sh-choices { left:8px; bottom:52px; max-width:calc(100% - 16px); }
+  .sh-narrow:has(.chat-empty) .sh-tools .sh-choices { bottom:auto; top:calc(100% - 4px); } /* i en tom samtale er der bedst plads nedad */
+}
+.sh-choices .surface-switch { display:flex; margin-bottom:6px; }
+.sh-choices .surface-switch button { flex:1; }
+.sh-choice { display:flex; align-items:center; gap:10px; min-height:40px; padding:0 6px; }
+.sh-choice > span { flex:0 0 92px; font-size:13px; color:var(--muted); }
+.sh-choice .sh-select { flex:1; min-width:0; max-width:none; height:36px; background:rgba(255,255,255,.05); color:var(--text); field-sizing:fixed; }
+.chat-surface .sh-choice-mode, .chat-surface .sh-choice-cwd { display:none; }
+.sh-choices-done { display:none; }
+.sh-narrow .sh-place { display:none; }
+.sh-down { display:none; }
 .sh-tools .sh-menu { left:0; bottom:calc(100% + 8px); }
 .sh-select { appearance:none; -webkit-appearance:none; height:32px; max-width:170px; padding:0 9px; border:0; border-radius:8px; background:transparent; color:var(--muted); font-size:13px; text-overflow:ellipsis; cursor:pointer; field-sizing:content; }
 .sh-select:hover { background:rgba(255,255,255,.07); color:var(--text); }
@@ -155,17 +186,38 @@
   .sh-title strong { max-width:100%; }
   .sh-title span { font-size:12px; }
   .shell .chat-messages { padding:10px 16px 20px; }
-  .shell .chat-composer-wrap { padding:0 10px max(10px,env(safe-area-inset-bottom)); }
-  .sh-tools { flex-wrap:wrap; }
-  .sh-tools .sh-space { display:none; }
-  .sh-tools .sh-select { order:-1; max-width:34%; flex:0 1 auto; }
-  .sh-tools .sh-effort { max-width:26%; }
-  .sh-tools .sh-mode { order:0; max-width:none; flex:1; }
-  .sh-tools .sh-provider { flex:1 1 30%; }
+  /* Skrivefeltet ligger oven på samtalen, så teksten ikke hopper, når det glider væk */
+  .shell .chat-main:not(:has(.chat-empty)) .chat-messages { padding-bottom:calc(var(--composer-h, 70px) + 14px); }
+  .shell .chat-composer-wrap { padding:0 8px max(8px,env(safe-area-inset-bottom)); }
+  .shell .chat-main:not(:has(.chat-empty)) .chat-composer-wrap { position:absolute; inset:auto 0 0; z-index:15; background:none; transition:transform .22s ease, opacity .22s ease; }
+  .shell .chat-main:not(:has(.chat-empty)) .chat-composer-wrap:has(.sh-menu:not(.hidden), .sh-choices:not(.hidden), .slash-menu:not(.hidden)) { z-index:25; } /* over toplinjen */
+  .shell .chat-main:not(:has(.chat-empty)) .chat-composer-wrap::before { content:""; position:absolute; inset:-18px 0 0; z-index:-1; background:linear-gradient(transparent, var(--bg) 26px); pointer-events:none; }
+  .shell .chat-main.sh-away:not(:has(.chat-empty)) .chat-composer-wrap { transform:translateY(105%); opacity:0; pointer-events:none; }
+  .shell .composer-shell { padding:8px 8px 6px; }
+  .sh-chip { height:42px; }
+  /* Én linje, til man skriver */
+  .shell .chat-composer-wrap:not(.sh-open) .composer-shell { display:grid; grid-template-columns:auto minmax(0,1fr) auto auto auto; align-items:center; padding:4px; }
+  .shell .chat-composer-wrap:not(.sh-open) :is(.chat-input-row, .sh-tools) { display:contents; }
+  .shell .chat-composer-wrap:not(.sh-open) :is(.chat-skill-bar, .chat-att-bar) { display:none; }
+  .shell .chat-composer-wrap:not(.sh-open) .chat-textarea { order:1; width:100%; min-width:0; height:42px; min-height:42px; padding:9px 4px; overflow:hidden; white-space:nowrap; }
+  .shell .chat-composer-wrap:not(.sh-open) .sh-tools > .icon-btn, .shell .chat-composer-wrap:not(.sh-open) .sh-tools > button { order:2; }
+  .shell .chat-composer-wrap:not(.sh-open) .sh-tools > :is(.sh-chip-wrap, .sh-space) { display:none; }
+  .shell .chat-composer-wrap:not(.sh-open) .sh-tools .sh-icon { justify-self:center; }
+  /* Valgene som et ark nederst på skærmen */
+  .sh-tools .sh-choices { position:fixed; inset:auto 8px max(8px,env(safe-area-inset-bottom)); width:auto; max-height:80dvh; overflow:auto; z-index:80; padding:14px; border-radius:18px; box-shadow:0 0 0 100vmax rgba(0,0,0,.5); }
+  .sh-choice { min-height:52px; }
+  .sh-choice > span { font-size:15px; }
+  .sh-choice .sh-select { height:44px; font-size:16px; }
+  .shell .sh-choices-done { display:flex; justify-content:center; width:100%; min-height:46px; margin-top:10px; font-size:16px; }
+  .shell .sh-away .sh-down { display:inline-flex; position:absolute; z-index:16; right:14px; bottom:max(16px,env(safe-area-inset-bottom)); width:46px; height:46px; border-radius:50%; background:var(--panel-2); color:var(--text); box-shadow:0 4px 16px rgba(0,0,0,.45); }
+  /* En prik på pilen, mens der stadig svares */
+  .sh-away:has(#chat-stop-btn:not(.hidden)) .sh-down::after { content:""; position:absolute; top:2px; right:2px; width:10px; height:10px; border-radius:50%; background:#7ab8ff; }
   .shell .chat-empty h2 { font-size:25px; }
   .shell .topbar { padding:env(safe-area-inset-top) 8px 0; height:calc(52px + env(safe-area-inset-top)); }
   .shell .chat-textarea, .shell .input { font-size:16px; }
 }
+/* Smal telefon midt i et svar: modellens navn er vigtigere end mikrofonen */
+@media (max-width:420px) { .shell .composer-shell:has(#chat-stop-btn:not(.hidden)):has(#chat-input:not(:placeholder-shown)) #chat-voice-btn { display:none; } }
 @media (prefers-reduced-motion:reduce) { .shell * { transition:none !important; animation:none !important; } }
 
 /* Rester af det gamle blå udseende */
@@ -190,12 +242,9 @@
 .shell .sub-card { background:var(--panel); box-shadow:none; }
 .sh-place > svg { flex:none; }
 .sh-place .sh-select { min-width:0; }
-@media (max-width:820px) { .sh-place { max-width:100%; } .sh-place .sh-cwd { flex:1 1 0; direction:ltr; field-sizing:fixed; } }
 .shell .md-body > :last-child { margin-bottom:0; }
 .shell .ag-wf-done { background:transparent; border:0; padding:0; margin-bottom:12px; }
 .shell .ag-wf-done > summary { color:var(--muted); font-weight:400; font-size:13px; }
 .shell .ag-wf-done[open] > summary { color:var(--text); }
 .shell .live-act-head .pulse-dot { background:#d6d7db; animation:sh-wait 1.4s ease-in-out infinite; }
 .shell .live-activity-card.stopped .pulse-dot { background:var(--muted); animation:none; }
-/* På smalle skærme får valgene deres egen linje over knapperne */
-@media (max-width:820px) { .sh-tools .sh-space { display:block; order:-1; flex:0 0 100%; height:0; margin-top:-4px; } .sh-tools .sh-select:not(.sh-mode) { order:-2; } }

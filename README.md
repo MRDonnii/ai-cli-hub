@@ -37,22 +37,58 @@ docker compose up -d --build
 
 Open `http://localhost:8560` in your browser and log in with the credentials from `.env`.
 
-Inside the container (via **Terminal** or `docker exec`), install whichever CLIs you use into `~/.local/bin` (persistent via `./home:/home/aihub`), then authenticate them in **Accounts & Login**.
+Then open **Accounts & Login** to sign in to the CLIs you use. If a CLI is missing, install it into `~/.local/bin` from **Terminal** (it is kept in `./home`).
+
+**Update:** `git pull && docker compose up -d --build`
+
+### Without Compose (e.g. Unraid)
+
+```bash
+docker build -t ai-cli-hub .
+docker run -d --name ai-cli-hub --hostname ai-cli-hub \
+  --restart unless-stopped --stop-timeout 25 \
+  --env-file .env -p 8560:8560 -p 4400:4400 \
+  -v "$PWD/data:/data" -v "$PWD/home:/home/aihub" -v "$PWD/workspace:/mnt/ai-workspace" \
+  ai-cli-hub
+```
+
+Keep `--stop-timeout 25` (Unraid: put it in **Extra Parameters**). Docker otherwise kills the container after 10 seconds, before the agents have signed off, and Claude may then refuse to start them again for a while. `--init` is not needed: the image has its own `tini`.
 
 ## Machines & Docker
 
-List your servers in `/data/machines.json` and the hub shows their status, their Docker containers, logs, start/stop/restart and a terminal. Every agent gets the same list as a shared skill.
+Open **Machines** (*Maskiner*) and add a computer with its address, user and password. The hub creates its own SSH key, puts it on the machine and then no longer needs the password. You then see status, Docker containers and logs, and get a terminal. Every agent in the hub can use the machines you add, so only add those they may control.
 
-```json
-[{"id": "server", "name": "Server", "ssh": "root@192.0.2.10", "docker": true, "appdata": "/mnt/appdata"}]
+**This server and test machines.** From the same page you can create Windows and Linux test machines and see their screen. They need a Linux server with Docker and hardware virtualization (`/dev/kvm`). Either add the server over SSH as above, or give the hub access to its own server:
+
+```bash
+echo 'AI_HUB_DOCKER_SOCK=/var/run/docker.sock' >> .env && docker compose up -d
 ```
 
-Access uses the SSH key in the hub's home folder. The host key must already be in `known_hosts`.
+With `docker run`, add `-v /var/run/docker.sock:/var/run/docker.sock`. This gives the hub, and the agents in it, full control of that server.
+
+## Tailscale
+
+Tailscale is built into the hub; no second container is needed. Turn it on under **Settings** (*Indstillinger*) and follow the link. The hub then gets its own HTTPS address in your tailnet, and you are signed in automatically from your own devices. Other people must be added on the same page.
+
+To connect without clicking, set these in `.env`:
+
+| Variable | Meaning |
+| --- | --- |
+| `TS_AUTHKEY` | Auth key from the Tailscale admin console |
+| `TS_HOSTNAME` | Name in the tailnet (default `ai-cli-hub`) |
+| `TS_EXTRA_ARGS` | Extra arguments for `tailscale up` |
+| `AI_HUB_TAILSCALE_ALLOW` | Tailscale logins that are signed in automatically |
+| `AI_HUB_TAILSCALE_SSO=false` | Always ask for a password |
+
+If you previously used Unraid's own Tailscale switch on the container, turn it off, so only one of them runs.
+
+## Ollama
+
+Connect your own Ollama under **Accounts & Login** (or set `AI_HUB_OLLAMA_URL`). Its models can then be chosen in chat, and models that support tools can also work as agents. For agents, the hub creates a `<model>-aihub` variant with a longer context in your Ollama. It shares the model's files, and *Disconnect* removes it again.
 
 ## Reverse Proxy & SSO
 
-> **Security fix in 4.7.0:** earlier versions trusted `X-Forwarded-For` from anyone, so a client on the same network could bypass login. Update, and do not start uvicorn with `--forwarded-allow-ips '*'`. The proxy secret is now required for proxy login. Set `AI_HUB_TAILSCALE_ALLOW` to the Tailscale logins that may sign in automatically, or `AI_HUB_TAILSCALE_SSO=false` to turn that off.
-
+> Do not start uvicorn with `--forwarded-allow-ips '*'`: a client on the same network could then bypass login. The proxy secret is required for proxy login.
 
 AI CLI Hub supports trusted reverse-proxy authentication (e.g. Caddy, Authelia, Authentik, Nginx) via:
 - `AI_HUB_TRUSTED_PROXY_HEADER` (e.g. `X-Remote-User`)

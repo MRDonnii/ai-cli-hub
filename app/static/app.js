@@ -47,10 +47,14 @@
 
   function showLogin() {
     hideSplash();
+    state.user = null; // stopper de løbende opdateringer, til der er logget ind igen
+    if (!$('login-screen').classList.contains('hidden')) return; // flyt ikke markøren, mens der skrives
     $('app-shell').classList.add('hidden');
     $('login-screen').classList.remove('hidden');
     $('login-pass').focus();
   }
+
+  window.__showLogin = showLogin;
 
   function showApp(username) {
     hideSplash();
@@ -77,7 +81,7 @@
     accounts: 'Konti & Login',
     updates: 'CLI-opdateringer',
     projects: 'Projekter',
-    machines: 'Maskiner & Docker',
+    machines: 'Maskiner',
     settings: 'Indstillinger',
   };
 
@@ -99,47 +103,15 @@
       loadRemote();
     } else if (name === 'accounts') {
       loadAccounts();
+      window.__loadOllama?.();
     } else if (name === 'updates') {
       loadClis(false);
     } else if (name === 'projects') {
       renderProjects();
     } else if (name === 'settings') {
-      loadTailscaleStatus();
+      window.__loadTailscale?.();
     }
   }
-
-  async function loadTailscaleStatus() {
-    const box = $('ts-status-box');
-    if (!box) return;
-    try {
-      const ts = await api('/api/tailscale/status');
-      if (!ts.enabled) {
-        box.innerHTML = '<span class="badge badge-muted">Ikke aktiveret i containeren</span>';
-        return;
-      }
-      if (ts.auth_url) {
-        box.innerHTML = `
-          <div style="display:flex;flex-direction:column;gap:8px;">
-            <div><span class="badge badge-warn">Afventer godkendelse i Tailscale</span></div>
-            <a class="btn btn-primary btn-sm" style="align-self:flex-start;" href="${esc(ts.auth_url)}" target="_blank" rel="noopener">🔗 Godkend AI CLI Hub i Tailscale</a>
-          </div>
-        `;
-      } else if (ts.backend_state === 'Running') {
-        box.innerHTML = `
-          <div style="display:flex;flex-direction:column;gap:6px;">
-            <div><span class="badge badge-ok">● Forbundet via Tailscale</span> <strong>${esc(ts.hostname || '')}</strong></div>
-            ${ts.https_url ? `<div>HTTPS + SSO: <a href="${esc(ts.https_url)}" target="_blank" rel="noopener" style="color:#60a5fa;">${esc(ts.https_url)}</a></div>` : ''}
-            <div class="muted">IP: ${esc((ts.tailscale_ips || []).join(', '))} · Automatisk Tailscale-SSO aktiv</div>
-          </div>
-        `;
-      } else {
-        box.innerHTML = `<span class="badge badge-muted">${esc(ts.backend_state || ts.status || 'Starter...')}</span> ${esc(ts.detail || '')}`;
-      }
-    } catch (err) {
-      box.textContent = `Fejl: ${err.message}`;
-    }
-  }
-  $('ts-refresh-btn')?.addEventListener('click', loadTailscaleStatus);
 
   // --- Data Loaders ---
   async function refreshAll() {
@@ -213,10 +185,10 @@
           <div class="muted">${esc(p.path)}</div>
         </div>
         <div class="btn-row">
-          <button class="btn btn-ghost btn-sm" onclick="window.__openProj('claude-primary', '${esc(p.path)}')">Claude</button>
-          <button class="btn btn-ghost btn-sm" onclick="window.__openProj('codex', '${esc(p.path)}')">Codex</button>
-          <button class="btn btn-ghost btn-sm" onclick="window.__openProj('agy', '${esc(p.path)}')">Antigravity</button>
-          <button class="btn btn-ghost btn-sm" onclick="window.__openProj('bash', '${esc(p.path)}')">Shell</button>
+          <button class="btn btn-ghost btn-sm" data-path="${esc(p.path)}" onclick="window.__openProj('claude-primary', this.dataset.path)">Claude</button>
+          <button class="btn btn-ghost btn-sm" data-path="${esc(p.path)}" onclick="window.__openProj('codex', this.dataset.path)">Codex</button>
+          <button class="btn btn-ghost btn-sm" data-path="${esc(p.path)}" onclick="window.__openProj('agy', this.dataset.path)">Antigravity</button>
+          <button class="btn btn-ghost btn-sm" data-path="${esc(p.path)}" onclick="window.__openProj('bash', this.dataset.path)">Shell</button>
         </div>
       </div>
     `).join('') || '<div class="muted">Ingen projekter fundet.</div>';
@@ -297,6 +269,8 @@
   }
 
   function disconnectTerminal() {
+    clearTimeout(state.termRetry);
+    state.termConnect = null;
     if (state.ws) {
       try { state.ws.close(); } catch {}
       state.ws = null;
@@ -349,21 +323,46 @@
     state.fitAddon = fitAddon;
 
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${location.host}/ws/terminal/${sid}`);
-    state.ws = ws;
-
-    ws.onopen = () => {
-      fitTerminal();
-      term.focus();
-    };
-    ws.onmessage = (ev) => term.write(ev.data);
-    ws.onclose = () => {
-      term.write('\r\n\x1b[33m[Forbindelse lukket — klik på fanen for at genoprette]\x1b[0m\r\n');
-    };
+    let tries = 0;
+    const note = (txt) => term.write(`\r\n\x1b[33m[${txt}]\x1b[0m\r\n`);
+    function connect() {
+      clearTimeout(state.termRetry);
+      const ws = new WebSocket(`${proto}//${location.host}/ws/terminal/${sid}`);
+      state.ws = ws;
+      ws.onopen = () => {
+        if (tries) term.reset();
+        tries = 0;
+        fitTerminal();
+        term.focus();
+      };
+      ws.onmessage = (ev) => term.write(ev.data);
+      ws.onclose = async () => {
+        if (state.term !== term || state.ws !== ws) return;
+        // Er terminalen selv afsluttet, skal der ikke prøves igen.
+        const list = await api('/api/sessions').catch(() => null);
+        if (state.term !== term || state.ws !== ws) return;
+        if (list && !(list.sessions || []).some((s) => s.id === sid)) {
+          note('Terminalen er afsluttet');
+          return;
+        }
+        if (!tries) note('Forbindelsen røg. Prøver igen af sig selv …');
+        tries += 1;
+        state.termRetry = setTimeout(connect, Math.min(1000 * 2 ** (tries - 1), 10000));
+      };
+    }
+    state.termConnect = connect;
+    connect();
     term.onData((data) => {
-      if (ws.readyState === WebSocket.OPEN) ws.send(data);
+      if (state.ws?.readyState === WebSocket.OPEN) state.ws.send(data);
     });
   }
+
+  // Tilbage fra dvale eller på nettet igen: forbind med det samme i stedet for at vente på næste forsøg.
+  const wakeTerminal = () => {
+    if (!document.hidden && state.termConnect && state.ws?.readyState === WebSocket.CLOSED) state.termConnect();
+  };
+  window.addEventListener('online', wakeTerminal);
+  document.addEventListener('visibilitychange', wakeTerminal);
 
   window.addEventListener('resize', () => {
     if (state.view === 'terminal') fitTerminal();
@@ -442,7 +441,7 @@
       html += `<pre class="log-pre" style="max-height:110px;opacity:0.9;">${esc(info.release_notes)}</pre>`;
     }
     if (!info.can_self_update) {
-      html += `<div class="muted" style="font-size:12px;">Automatisk 1-klik opdatering er kun aktiv når host-adgang er konfigureret. Opdatér manuelt med: <code>docker compose pull && docker compose up -d</code></div>`;
+      html += `<div class="muted" style="font-size:12px;">Automatisk 1-klik opdatering er kun aktiv når host-adgang er konfigureret. Opdatér manuelt med: <code>git pull && docker compose up -d --build</code></div>`;
     }
     if (job.phase || job.log) {
       const stBadge = job.status === 'error' ? 'badge-err' : job.status === 'done' ? 'badge-ok' : 'badge-warn';
@@ -579,10 +578,9 @@
         return;
       }
     } catch {}
-    const msg = source === 'local'
-      ? 'Genbyg og genstart AI CLI Hub fra lokal kildekode? (Tager ca. 5-10 sek., alle chats og terminaler bevares)'
-      : 'Opdatér og genstart AI CLI Hub nu? (Tager backup først og genstarter på ca. 5-15 sek.)';
-    if (!confirm(msg)) return;
+    const { sessions = [] } = await api('/api/sessions').catch(() => ({}));
+    const open = sessions.length ? `De ${sessions.length} åbne terminaler bliver lukket.` : 'Åbne terminaler bliver lukket.';
+    if (!confirm(`${source === 'local' ? 'Genbyg' : 'Opdatér'} og genstart hubben nu?\n\nAlle samtaler bliver gemt. ${open} Remote Control-agenterne stopper kort og starter igen af sig selv.`)) return;
     await executeHubUpdate(source, 'ask');
   }
 
@@ -698,6 +696,14 @@
     const upCount = state.rc.filter((r) => r.running).length;
     if ($('nav-rc-count')) $('nav-rc-count').textContent = upCount;
 
+    const rcNote = (r) => {
+      if (r.running) return '';
+      if (r.stopped) return '<div class="muted">Du har selv stoppet den. Den starter igen, når du trykker Start.</div>';
+      const clock = r.next_try * 1000 > Date.now() + 30000
+        ? `kl. ${new Date(r.next_try * 1000).toLocaleTimeString('da-DK', { hour: '2-digit', minute: '2-digit' })}` : 'om lidt';
+      const retry = r.autostart && r.attempts ? `<div class="muted">Prøver selv igen ${clock} (${r.attempts} ${r.attempts === 1 ? 'forsøg' : 'forsøg indtil nu'}).</div>` : '';
+      return (r.error ? `<div class="rc-error">Sidste besked fra agenten: ${esc(r.error)}</div>` : '') + retry;
+    };
     $('rc-list').innerHTML = state.rc.map((r) => `
       <div class="card">
         <div class="card-top">
@@ -705,17 +711,19 @@
             <div class="card-title">${esc(r.name)}</div>
             <div class="muted">${esc(r.cwd)}</div>
           </div>
-          <span class="badge ${r.running ? 'badge-ok' : 'badge-muted'}">
-            ${r.running ? 'Kører' : 'Stoppet'}
+          <span class="badge ${!r.running ? 'badge-muted' : (r.connection === 'lost' || r.connection === 'waiting') ? 'badge-warn' : 'badge-ok'}">
+            ${!r.running ? 'Stoppet' : r.connection === 'lost' ? 'Forbinder …' : r.connection === 'waiting' ? 'Venter på dit svar' : 'Kører'}
           </span>
         </div>
+        ${rcNote(r)}
         ${r.remote_url ? `<div><a href="${esc(r.remote_url)}" target="_blank" rel="noopener" style="color:#60a5fa;word-break:break-all;font-size:12px;">${esc(r.remote_url)}</a></div>` : ''}
         <div class="btn-row">
           ${r.running
             ? `<button class="btn btn-danger btn-sm" onclick="window.__rcStop('${esc(r.id)}')">Stop</button>`
             : `<button class="btn btn-ok btn-sm" onclick="window.__rcStart('${esc(r.id)}')">Start</button>`
           }
-          <button class="btn btn-ghost btn-sm" onclick="window.__rcLogs('${esc(r.id)}', '${esc(r.name)}')">Logs</button>
+          ${r.running && r.connection === 'waiting' ? `<button class="btn btn-ok btn-sm" onclick="window.__rcOpen('${esc(r.id)}')">Svar</button>` : ''}
+          <button class="btn btn-ghost btn-sm" data-name="${esc(r.name)}" onclick="window.__rcLogs('${esc(r.id)}', this.dataset.name)">Logs</button>
           <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--muted);margin-left:auto;cursor:pointer;">
             <input type="checkbox" ${r.autostart ? 'checked' : ''} onchange="window.__rcAuto('${esc(r.id)}', this.checked)" />
             Autostart
@@ -725,6 +733,11 @@
     `).join('');
   }
 
+  // Åbner agentens egen skærm, fx når Claude spørger, om mappen er i orden.
+  window.__rcOpen = async (id) => {
+    const data = await api(`/api/rc/${id}/terminal`, { method: 'POST' });
+    await window.__openTerminalSession(data.session.id);
+  };
   window.__rcStart = async (id) => { await api(`/api/rc/${id}/start`, { method: 'POST' }); loadRemote(); };
   window.__rcStop = async (id) => { await api(`/api/rc/${id}/stop`, { method: 'POST' }); loadRemote(); };
   window.__rcAuto = async (id, enabled) => {
@@ -936,5 +949,6 @@
       loadSystem();
       loadSessions();
     }
+    if (state.user && state.view === 'remote' && !document.hidden) loadRemote().catch(() => {});
   }, 15000);
 })();

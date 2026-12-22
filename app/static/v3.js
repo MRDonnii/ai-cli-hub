@@ -49,7 +49,7 @@
         body.innerHTML = '<div class="muted">✓ Rent arbejdstræ (ingen ændringer).</div>';
       } else {
         body.innerHTML = st.files.map((f) => `
-          <div class="git-file-row" onclick="window.__loadGitDiff('${esc(f.path)}')">
+          <div class="git-file-row" data-path="${esc(f.path)}" onclick="window.__loadGitDiff(this.dataset.path)">
             <span class="badge badge-warn">${esc(f.status)}</span>
             <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(f.path)}</span>
           </div>
@@ -213,6 +213,13 @@
         </div>
       </div>
     `).join('') || '<div class="muted">Ingen planlagte agent-opgaver endnu. Opret en herover (f.eks. daglig morgen-tjek).</div>';
+    // Vælg mellem dem, der er logget ind, også egne Ollama-modeller.
+    const prov = $('st-prov'), names = (window.__chatState?.catalog?.providers || []).filter((p) => p.id !== 'auto' && p.connected !== false);
+    if (prov && names.length) {
+      const chosen = prov.value;
+      prov.innerHTML = names.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
+      if (names.some((p) => p.id === chosen)) prov.value = chosen;
+    }
   }
 
   window.__runSched = async (id, btn) => {
