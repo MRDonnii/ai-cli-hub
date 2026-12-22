@@ -318,8 +318,10 @@
     openWatch.observe(box, { childList: true }); // en anden samtale kan have en kladde
     chip.addEventListener('click', () => { if (phone.matches) input.blur(); });
 
-    // Appens højde. På iPhone fra hjemmeskærmen regner Safari højden uden statuslinjen, selv om siden går helt op
-    // bag den, så der ellers bliver et tomt felt nederst. Med tastaturet fremme følges det synlige udsnit.
+    // Appens højde. Åbnet fra hjemmeskærmen starter iPhone med en side, der mangler statuslinjens højde, og alt
+    // nedenunder bliver ikke tegnet. Appen må derfor aldrig være højere end den højde, iPhone selv oplyser. Siden er
+    // gjort lige så høj som skærmen i shell.css, så iPhone retter højden. Til det sker, bruges det tomme stykke som
+    // luft under skrivefeltet (--short). Med tastaturet fremme følges det synlige udsnit.
     const page = document.documentElement;
     function fitApp() {
       const vv = window.visualViewport;
@@ -328,14 +330,31 @@
         return;
       }
       const upright = window.innerHeight >= window.innerWidth;
-      const full = navigator.standalone && upright ? Math.max(screen.height, window.innerHeight) : window.innerHeight;
+      const full = window.innerHeight;
+      const short = navigator.standalone && upright ? Math.max(0, screen.height - full) : 0;
       const typing = document.activeElement?.matches?.('textarea, input, [contenteditable="true"]');
       const keyboard = !!typing && full - vv.height > 150;
       page.classList.toggle('kbd', keyboard);
       page.style.setProperty('--app-h', `${Math.round(keyboard ? vv.height : full)}px`);
       page.style.setProperty('--app-top', `${Math.round(keyboard ? vv.offsetTop : 0)}px`);
+      page.style.setProperty('--short', `${short < 100 ? short : 0}px`);
       if (!keyboard && (window.scrollX || window.scrollY)) window.scrollTo(0, 0);
     }
+    // iPhone retter højden lidt efter åbningen og siger det ikke altid
+    const fitSoon = () => { for (const ms of [0, 300, 800, 1500, 3000]) setTimeout(fitApp, ms); };
+    window.addEventListener('pageshow', fitSoon);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) fitSoon(); });
+    fitSoon();
+    // Målene sendes til hubben, så en forkert højde på en rigtig telefon kan ses og rettes
+    if (navigator.standalone) setTimeout(() => {
+      const probe = document.createElement('div'); probe.style.cssText = 'position:absolute;visibility:hidden;width:0'; document.body.append(probe);
+      const px = (h) => { probe.style.height = h; return Math.round(probe.getBoundingClientRect().height); };
+      const r = (el) => Math.round(el?.getBoundingClientRect().bottom || 0);
+      const m = { inner: innerHeight, screen: screen.height, width: innerWidth, visible: Math.round(visualViewport?.height || 0), vh: px('100vh'), dvh: px('100dvh'), lvh: px('100lvh'),
+        top: px('env(safe-area-inset-top)'), bottom: px('env(safe-area-inset-bottom)'), page: page.clientHeight, app: r(document.querySelector('.app-shell')), field: r(document.querySelector('.composer-shell')) };
+      probe.remove();
+      fetch('/api/display', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(m) }).catch(() => {});
+    }, 4000);
     for (const [target, ev] of [[window, 'resize'], [window, 'orientationchange'], [window.visualViewport, 'resize'], [window.visualViewport, 'scroll'], [document, 'focusin'], [document, 'focusout'], [phone, 'change']]) {
       target?.addEventListener(ev, () => requestAnimationFrame(fitApp));
     }

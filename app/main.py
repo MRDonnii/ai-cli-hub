@@ -990,6 +990,19 @@ async def api_app_sync_set(body: AppSyncBody, _user: str = Depends(get_current_u
     return claude_live.overview()
 
 
+@app.post("/api/display")
+async def api_display(body: dict[str, int], request: Request, _user: str = Depends(get_current_user)):
+    """Skærmens mål fra en telefon (kun tal), så en forkert højde kan findes."""
+    path = downloads.DATA_DIR / "display.json"
+    try:
+        rows = json.loads(path.read_text())
+    except (OSError, ValueError):
+        rows = []
+    row = {k[:12]: v for k, v in list(body.items())[:16]}
+    path.write_text(json.dumps([*rows[-19:], row | {"at": int(time.time()), "version": APP_VERSION}]))
+    return {"ok": True}
+
+
 @app.put("/api/chat-projects/reorder")
 async def api_chat_projects_reorder(body: ChatProjectReorderBody, _user: str = Depends(get_current_user)):
     return {"projects": reorder_chat_projects(body.order)}

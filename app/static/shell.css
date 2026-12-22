@@ -177,7 +177,7 @@
 .shell .git-drawer { background:var(--bg-2); border-left:1px solid #2a2b2e; }
 
 @media (max-width:820px) {
-  .shell .sidebar, .shell .sidebar.collapsed { width:min(320px,86vw); padding:max(10px,env(safe-area-inset-top)) 10px max(8px,env(safe-area-inset-bottom)); visibility:visible; }
+  .shell .sidebar, .shell .sidebar.collapsed { width:min(320px,86vw); padding:max(10px,env(safe-area-inset-top)) 10px max(8px,calc(env(safe-area-inset-bottom) - var(--short, 0px))); visibility:visible; }
   .sh-open-side { display:inline-flex; }
   .sh-icon, .shell .composer-send { width:42px; height:42px; min-width:42px; }
   .shell .sh-row, .shell .nav-item, .shell .sh-menu .nav-item, .shell .sh-main-nav .nav-item, .shell .chat-thread-item, .shell .proj-group-head { min-height:42px; }
@@ -188,7 +188,7 @@
   .shell .chat-messages { padding:10px 16px 20px; }
   /* Skrivefeltet ligger fast i bunden, oven på samtalen */
   .shell .chat-main:not(:has(.chat-empty)) .chat-messages { padding-bottom:calc(var(--composer-h, 70px) + 14px); }
-  .shell .chat-composer-wrap { padding:0 8px max(8px,env(safe-area-inset-bottom)); }
+  .shell .chat-composer-wrap { padding:0 8px max(8px,calc(env(safe-area-inset-bottom) - var(--short, 0px))); }
   .shell .chat-main:not(:has(.chat-empty)) .chat-composer-wrap { position:absolute; inset:auto 0 0; z-index:15; background:none; }
   .shell .chat-main:not(:has(.chat-empty)) .chat-composer-wrap:has(.sh-menu:not(.hidden), .sh-choices:not(.hidden), .slash-menu:not(.hidden)) { z-index:25; } /* over toplinjen */
   .shell .chat-main:not(:has(.chat-empty)) .chat-composer-wrap::before { content:""; position:absolute; inset:-18px 0 0; z-index:-1; background:linear-gradient(transparent, var(--bg) 26px); pointer-events:none; }
@@ -203,7 +203,7 @@
   .shell .chat-composer-wrap:not(.sh-open) .sh-tools > :is(.sh-chip-wrap, .sh-space) { display:none; }
   .shell .chat-composer-wrap:not(.sh-open) .sh-tools .sh-icon { justify-self:center; }
   /* Valgene som et ark nederst på skærmen */
-  .sh-tools .sh-choices { position:fixed; inset:auto 8px max(8px,env(safe-area-inset-bottom)); width:auto; max-height:80dvh; overflow:auto; z-index:80; padding:14px; border-radius:18px; box-shadow:0 0 0 100vmax rgba(0,0,0,.5); }
+  .sh-tools .sh-choices { position:fixed; inset:auto 8px max(8px,calc(env(safe-area-inset-bottom) - var(--short, 0px))); width:auto; max-height:80dvh; overflow:auto; z-index:80; padding:14px; border-radius:18px; box-shadow:0 0 0 100vmax rgba(0,0,0,.5); }
   .sh-choice { min-height:52px; }
   .sh-choice > span { font-size:15px; }
   .sh-choice .sh-select { height:44px; font-size:16px; }
@@ -216,6 +216,8 @@
   .shell .chat-textarea, .shell .input { font-size:16px; }
   /* Siden selv kan ikke rulles eller trækkes. Kun samtalen ruller, så skrivefeltet står stille. */
   html.shell, html.shell body { overflow:hidden; overscroll-behavior:none; }
+  /* Fra hjemmeskærmen på iPhone er 100dvh for kort ved åbning. 100vh er hele skærmen og får iPhone til at rette sig. */
+  @media (display-mode:standalone), (display-mode:fullscreen) { html.shell, html.shell body { height:100vh; min-height:100vh; } }
   .shell .app-shell { position:fixed; left:0; right:0; top:var(--app-top, 0px); height:var(--app-h, 100dvh); }
   .shell .app-shell .sidebar { height:var(--app-h, 100dvh); bottom:auto; }
   .shell .app-shell .main { height:var(--app-h, 100dvh); }
