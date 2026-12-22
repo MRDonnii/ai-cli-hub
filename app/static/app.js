@@ -241,7 +241,7 @@
   async function loadSessions() {
     const data = await api('/api/sessions');
     state.sessions = data.sessions || [];
-    $('nav-sess-count').textContent = state.sessions.length;
+    if ($('nav-sess-count')) $('nav-sess-count').textContent = state.sessions.length;
     renderDashboardSessions();
     renderTerminalTabs();
   }
@@ -696,7 +696,7 @@
     const data = await api('/api/rc');
     state.rc = data.services || [];
     const upCount = state.rc.filter((r) => r.running).length;
-    $('nav-rc-count').textContent = upCount;
+    if ($('nav-rc-count')) $('nav-rc-count').textContent = upCount;
 
     $('rc-list').innerHTML = state.rc.map((r) => `
       <div class="card">
@@ -847,6 +847,26 @@
   });
 
   $('rc-refresh-btn').onclick = loadRemote;
+  document.querySelectorAll('[data-rc-restart]').forEach((btn) => {
+    btn.onclick = async () => {
+      if (!confirm('Genstart alle Remote Control-agenter, der kører nu? Det, de er i gang med, bliver afbrudt.')) return;
+      const label = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = 'Genstarter…';
+      try {
+        const r = await api('/api/rc/restart-all', { method: 'POST' });
+        const lines = [];
+        if (r.restarted.length) lines.push(`Genstartet: ${r.restarted.join(', ')}`);
+        if (r.failed.length) lines.push(`Kunne ikke startes igen: ${r.failed.join(', ')}`);
+        alert(lines.join('\n') || 'Der kører ingen agenter lige nu.');
+      } catch (err) {
+        alert(`Agenterne kunne ikke genstartes: ${err.message || err}`);
+      }
+      btn.disabled = false;
+      btn.textContent = label;
+      loadRemote();
+    };
+  });
   $('acc-refresh-btn').onclick = loadAccounts;
   $('hub-upd-check-btn')?.addEventListener('click', () => loadHubUpdate(true));
   $('hub-upd-channel')?.addEventListener('change', () => loadHubUpdate(true));

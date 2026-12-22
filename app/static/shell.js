@@ -171,6 +171,7 @@
     const asRow = (id, label) => { const b = $(id); b.className = 'sh-row'; b.textContent = label; b.removeAttribute('title'); return b; };
     moreMenu.append(asRow('chat-quota-btn', 'Forbrug lige nu'), asRow('chat-open-term-btn', 'Åbn mappen i terminal'), asRow('chat-export-btn', 'Gem samtalen som fil'));
     const selects = Object.fromEntries(['project-sel', 'provider', 'model', 'effort', 'mode', 'cwd'].map((k) => [k, $(`chat-${k}`)]));
+    const surfaceSwitch = $('chat-surface');
     const teamBtn = asRow('chat-team-btn', 'Flere agenter på opgaven');
     const cmpBtn = asRow('chat-compare-btn', 'Sammenlign to agenter');
     const moreWrap = el('div', 'sh-pop', moreBtn, moreMenu);
@@ -182,6 +183,7 @@
     const row = shell.querySelector('.chat-input-row');
     const input = $('chat-input');
     input.placeholder = 'Skriv din opgave, eller / for skills';
+    window.__agentPlaceholder = input.placeholder;
     const plus = btn('sh-icon', 'Tilføj', 'ny');
     const plusMenu = el('div', '');
     const slash = btn('sh-row', 'Brug en skill', null, () => {
@@ -200,7 +202,7 @@
     [...selects.mode.options].forEach((o) => { o.textContent = { auto: 'Arbejder selv', 'accept-edits': 'Må rette filer', plan: 'Kun plan', manual: 'Spørger først' }[o.value] || o.textContent; });
 
     $('chat-send-now-btn').textContent = 'Send nu';
-    const tools = el('div', 'sh-tools', plusWrap, selects.mode, el('span', 'sh-space'), selects.provider, selects.model, selects.effort);
+    const tools = el('div', 'sh-tools', plusWrap, surfaceSwitch, selects.mode, el('span', 'sh-space'), selects.provider, selects.model, selects.effort);
     const voice = iconize($('chat-voice-btn'), 'mikrofon', 'Tal i stedet for at skrive');
     window.__voiceIcon = voice.innerHTML;
     tools.append(voice, $('chat-send-now-btn'), $('chat-send-btn'), $('chat-stop-btn'));

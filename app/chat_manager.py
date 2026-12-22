@@ -105,6 +105,9 @@ def delete_chat_project(project_id: str) -> bool:
     new_items = [p for p in items if p["id"] != project_id]
     if len(new_items) == len(items):
         return False
+    from app import sources
+
+    sources.hide("projects", [k for p in items if p["id"] == project_id for k in p.get("sources") or []])
     _save_chat_projects(new_items)
     # Flyt evt. chats i dette projekt til "uden projekt"
     if CHATS_DIR.exists():
@@ -530,6 +533,10 @@ def get_model_catalog(force_refresh: bool = False) -> dict[str, Any]:
             },
         ]
     }
+    for prov in catalog["providers"]:
+        prov["chat_name"] = {"claude-primary": "Claude", "claude-secondary": "Claude (Secondary)", "codex": "ChatGPT", "codex-2": "ChatGPT (Konto 2)", "agy": "Gemini"}.get(prov["id"], prov["name"])
+        # Antigravity har også agent-modeller og Claude. De hører ikke til i Gemini-chatten.
+        prov["chat_models"] = [m["id"] for m in prov["models"] if prov["id"] != "agy" or (m["id"].startswith("gemini") and "orchestrator" not in m["id"])]
     _MODELS_CACHE = (now, catalog)
     return catalog
 
@@ -543,7 +550,7 @@ def _chat_path(chat_id: str) -> Path:
 def _save_chat(chat: dict[str, Any]) -> None:
     CHATS_DIR.mkdir(parents=True, exist_ok=True)
     p = _chat_path(chat["id"])
-    tmp = p.with_suffix(".tmp")
+    tmp = p.with_name(f"{p.name}.{secrets.token_hex(4)}.tmp")
     tmp.write_text(json.dumps(chat, indent=2, ensure_ascii=False), encoding="utf-8")
     tmp.replace(p)
 
@@ -555,27 +562,38 @@ def load_chat(chat_id: str) -> dict[str, Any] | None:
     return json.loads(p.read_text(encoding="utf-8"))
 
 
+# Listen hentes hvert halvandet sekund, så uændrede filer læses ikke igen.
+_LIST_CACHE: dict[str, tuple[int, int, dict[str, Any]]] = {}
+
+
 def list_chats() -> list[dict[str, Any]]:
     CHATS_DIR.mkdir(parents=True, exist_ok=True)
     items: list[dict[str, Any]] = []
     for f in CHATS_DIR.glob("*.json"):
         try:
-            c = json.loads(f.read_text(encoding="utf-8"))
-            items.append({
-                "id": c["id"],
-                "title": c.get("title", "Ny opgave"),
-                "cwd": c.get("cwd", str(HOME / "projects")),
-                "provider": c.get("provider", "claude-primary"),
-                "model": c.get("model", ""),
-                "effort": c.get("effort", "medium"),
-                "mode": c.get("mode", "auto"),
-                "project_id": c.get("project_id", ""),
-                "message_count": len(c.get("messages", [])),
-                "updated_at": c.get("updated_at", c.get("created_at", 0)),
-                "running": (c["id"] in _RUNNING_PROCS) or (c["id"] in _ACTIVE_RUNS),
-            })
+            st = f.stat()
+            hit = _LIST_CACHE.get(f.name)
+            if not hit or hit[0] != st.st_mtime_ns or hit[1] != st.st_size:
+                c = json.loads(f.read_text(encoding="utf-8"))
+                hit = _LIST_CACHE[f.name] = (st.st_mtime_ns, st.st_size, {
+                    "id": c["id"],
+                    "title": c.get("title", "Ny opgave"),
+                    "cwd": c.get("cwd", str(HOME / "projects")),
+                    "provider": c.get("provider", "claude-primary"),
+                    "model": c.get("model", ""),
+                    "effort": c.get("effort", "medium"),
+                    "mode": c.get("mode", "auto"),
+                    "surface": c.get("surface", "agent"),
+                    "project_id": c.get("project_id", ""),
+                    "message_count": len(c.get("messages", [])),
+                    "updated_at": c.get("updated_at", c.get("created_at", 0)),
+                    "sync_hidden": bool(c.get("sync_hidden")),
+                })
         except Exception:
             continue
+        if hit[2]["sync_hidden"]:
+            continue
+        items.append({**hit[2], "running": (hit[2]["id"] in _RUNNING_PROCS) or (hit[2]["id"] in _ACTIVE_RUNS)})
     items.sort(key=lambda x: x["updated_at"], reverse=True)
     return items
 
@@ -588,6 +606,7 @@ def create_chat(
     effort: str = "medium",
     mode: str = "auto",
     project_id: str = "",
+    surface: str = "agent",
 ) -> dict[str, Any]:
     now = int(time.time())
     cid = secrets.token_hex(6)
@@ -600,6 +619,7 @@ def create_chat(
         "model": model or "",
         "effort": effort or "medium",
         "mode": mode or "auto",
+        "surface": "chat" if surface == "chat" else "agent",
         "project_id": project_id or "",
         "created_at": now,
         "updated_at": now,
@@ -620,6 +640,7 @@ def update_chat_settings(
     effort: str | None = None,
     mode: str | None = None,
     project_id: str | None = None,
+    surface: str | None = None,
 ) -> dict[str, Any]:
     chat = load_chat(chat_id)
     if not chat:
@@ -637,7 +658,11 @@ def update_chat_settings(
         chat["effort"] = effort
     if mode is not None and mode in ("auto", "accept-edits", "plan", "manual"):
         chat["mode"] = mode
+    if surface in ("agent", "chat"):
+        chat["surface"] = surface
     if project_id is not None:
+        if project_id != (chat.get("project_id") or ""):
+            chat["project_manual"] = True
         chat["project_id"] = project_id
     chat["updated_at"] = int(time.time())
     _save_chat(chat)
@@ -647,6 +672,13 @@ def update_chat_settings(
 def delete_chat(chat_id: str) -> bool:
     p = _chat_path(chat_id)
     if p.exists():
+        from app import sources
+        from app.history_manager import _chat_owned_uids
+
+        try:
+            sources.hide("uids", list(_chat_owned_uids(json.loads(p.read_text(encoding="utf-8")))))
+        except Exception:
+            pass
         p.unlink()
         return True
     return False
@@ -777,6 +809,7 @@ async def stream_chat_turn(
     cwd: str | None = None,
     skill_ids: list[str] | None = None,
     attachments: list[dict[str, Any]] | None = None,
+    surface: str | None = None,
 ) -> AsyncGenerator[str, None]:
     """Kører én tur mod valgt CLI+model+mode, streamer SSE-events og gemmer historik + resume-ID."""
     chat = load_chat(chat_id)
@@ -792,6 +825,10 @@ async def stream_chat_turn(
     active_model = model if model is not None else chat.get("model", "")
     active_effort = effort or chat.get("effort", "medium")
     active_mode = mode or chat.get("mode", "auto")
+    active_surface = surface if surface in ("agent", "chat") else chat.get("surface", "agent")
+    is_chat = active_surface == "chat"
+    # Chat og agent har hver deres samtale hos udbyderen, så agentens adgang aldrig følger med over i chatten.
+    sessions_key = "chat_sessions" if is_chat else "provider_sessions"
     active_cwd = cwd if (cwd and Path(cwd).is_dir()) else chat.get("cwd", str(HOME / "projects"))
 
     # Smart Auto-Router: vælger bedste udbyder & model ud fra opgavetype og live kvote!
@@ -842,8 +879,9 @@ async def stream_chat_turn(
 
     # Afgør om vi skiftede udbyder siden sidst (så sender vi handover-kontekst med!)
     prev_provider = chat.get("last_provider")
-    existing_session_id = chat.get("provider_sessions", {}).get(active_provider)
-    switched_provider = bool(chat["messages"]) and (prev_provider != active_provider or not existing_session_id)
+    existing_session_id = chat.get(sessions_key, {}).get(active_provider)
+    switched_surface = chat.get("last_surface", "agent") != active_surface
+    switched_provider = bool(chat["messages"]) and (prev_provider != active_provider or switched_surface or not existing_session_id)
 
     final_prompt = _compose_final_prompt(chat, cleaned_text, applied_skills, atts, switched_provider)
     if proj_instr:
@@ -861,6 +899,7 @@ async def stream_chat_turn(
         "model": active_model,
         "effort": active_effort,
         "mode": active_mode,
+        "surface": active_surface,
         "created_at": now,
     }
     chat["messages"].append(user_msg)
@@ -868,11 +907,12 @@ async def stream_chat_turn(
     chat["model"] = active_model
     chat["effort"] = active_effort
     chat["mode"] = active_mode
+    chat["surface"] = active_surface
     chat["cwd"] = active_cwd
     chat["updated_at"] = now
     _save_chat(chat)
 
-    yield f"data: {json.dumps({'type': 'start', 'provider': active_provider, 'model': active_model, 'effort': active_effort, 'mode': active_mode, 'switched_provider': switched_provider, 'skills': user_msg['skills']})}\n\n"
+    yield f"data: {json.dumps({'type': 'start', 'provider': active_provider, 'model': active_model, 'effort': active_effort, 'mode': active_mode, 'surface': active_surface, 'switched_provider': switched_provider, 'skills': user_msg['skills']})}\n\n"
 
     # Byg kommando + miljø for den valgte CLI og arbejdstilstand (auto / accept-edits / plan / manual)
     env = os.environ.copy()
@@ -886,7 +926,7 @@ async def stream_chat_turn(
             env["CLAUDE_CONFIG_DIR"] = str(HOME / ".claude-secondary")
         else:
             env.pop("CLAUDE_CONFIG_DIR", None)
-        cmd = [
+        cmd = [] if is_chat else [
             _find_bin("claude"),
             "-p",
             final_prompt,
@@ -895,7 +935,9 @@ async def stream_chat_turn(
             "--verbose",
             "--include-partial-messages",
         ]
-        if active_mode == "auto":
+        if is_chat:
+            pass
+        elif active_mode == "auto":
             cmd.append("--dangerously-skip-permissions")
         elif active_mode == "accept-edits":
             cmd.extend(["--permission-mode", "acceptEdits"])
@@ -974,6 +1016,29 @@ async def stream_chat_turn(
         yield f"data: {json.dumps({'type': 'error', 'message': f'Ukendt udbyder: {active_provider}'})}\n\n"
         return
 
+    if is_chat:
+        # Erstatter agent-kommandoen helt. Miljøet (konto) er sat ovenfor.
+        from app.chat_mode import build_command
+
+        run_cwd = str(UPLOADS_DIR / chat_id)
+        try:
+            cmd = build_command(
+                active_provider,
+                _find_bin({"claude": "claude", "codex": "codex", "agy": "agy"}[active_provider.split("-", 1)[0]]),
+                env,
+                final_prompt,
+                Path(run_cwd),
+                existing_session_id if not switched_provider else None,
+                agy_cli_model if active_provider == "agy" else active_model,
+                agy_cli_effort if active_provider == "agy" else active_effort,
+                atts,
+            )
+        except (OSError, ValueError, KeyError) as exc:
+            yield f"data: {json.dumps({'type': 'error', 'message': f'Chat kunne ikke startes: {exc}'})}\n\n"
+            return
+    else:
+        run_cwd = active_cwd
+
     t0 = time.time()
     used_model = agy_cli_model or active_model
 
@@ -982,13 +1047,14 @@ async def stream_chat_turn(
         "model": active_model,
         "effort": active_effort,
         "mode": active_mode,
+        "surface": active_surface,
         "started_at": t0,
-        "status": "Analyserer opgave...",
+        "status": "Tænker..." if is_chat else "Analyserer opgave...",
         "thinking": "",
         "phases": [{
             "key": "analyze",
             "icon": "🔎",
-            "title": "Analyserer opgave & kontekst",
+            "title": "Tænker" if is_chat else "Analyserer opgave & kontekst",
             "done": False,
             "started_at": t0,
             "duration_ms": None,
@@ -997,7 +1063,7 @@ async def stream_chat_turn(
         "tasks": [{
             "icon": "🧠",
             "name": "Start",
-            "label": "Analyserer opgave og kontekst...",
+            "label": "Tænker..." if is_chat else "Analyserer opgave og kontekst...",
             "detail": "",
             "done": False,
             "started_at": t0,
@@ -1075,7 +1141,11 @@ async def stream_chat_turn(
     def _persist_session_id(sid: str | None) -> None:
         if not sid:
             return
-        ps = chat.setdefault("provider_sessions", {})
+        # Husk alle sessioner, også dem der erstattes ved skift, så synk ikke henter dem ind som nye samtaler.
+        uid = f"{active_provider}:{sid}"
+        if uid not in chat.setdefault("owned_uids", []):
+            chat["owned_uids"].append(uid)
+        ps = chat.setdefault(sessions_key, {})
         if ps.get(active_provider) != sid:
             ps[active_provider] = sid
             _save_chat(chat)
@@ -1093,8 +1163,9 @@ async def stream_chat_turn(
         try:
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
-                cwd=active_cwd,
+                cwd=run_cwd,
                 env=env,
+                stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 limit=4 * 1024 * 1024,
@@ -1264,6 +1335,10 @@ async def stream_chat_turn(
                 full_text = f"⚠️ Fejl fra {active_provider}:\n```\n{err_txt}\n```"
                 _broadcast({"type": "delta", "text": full_text})
 
+            if is_chat and not full_text and rc == 0:
+                full_text = "Der kom intet svar. Skulle der bruges en fil eller et system, så skift til Agent under skrivefeltet."
+                _broadcast({"type": "delta", "text": full_text})
+
             _finish_open_steps(close_phases=True)
             duration_ms = int((time.time() - t0) * 1000)
             asst_msg = {
@@ -1273,6 +1348,7 @@ async def stream_chat_turn(
                 "provider": active_provider,
                 "model": used_model,
                 "effort": active_effort,
+                "surface": active_surface,
                 "tools": tools_log,
                 "steps": run_state["tasks"],
                 "phases": run_state["phases"],
@@ -1283,8 +1359,9 @@ async def stream_chat_turn(
             }
             chat["messages"].append(asst_msg)
             chat["last_provider"] = active_provider
+            chat["last_surface"] = active_surface
             if new_session_id:
-                chat.setdefault("provider_sessions", {})[active_provider] = new_session_id
+                chat.setdefault(sessions_key, {})[active_provider] = new_session_id
             chat["updated_at"] = int(time.time())
             _save_chat(chat)
 

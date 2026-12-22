@@ -31,7 +31,8 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
 
   desktop-tauri-mac:
-    runs-on: macos-latest
+    # Intel-maskinen bygger begge udgaver. GitHubs arm64-maskiner har ofte så lang kø, at jobbet opgives.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

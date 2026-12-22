@@ -169,6 +169,23 @@
     setTimeout(() => { btn.textContent = 'Kopiér'; }, 1200);
   };
 
+  // Chat = almindelig samtale uden adgang til filer og servere. Agent = arbejder i dine projekter.
+  let surface = 'agent';
+  const providerName = (p, sf = surface) => (sf === 'chat' && p?.chat_name) || p?.name;
+  function modelsFor(prov) {
+    return surface === 'chat' && prov.chat_models ? prov.models.filter((m) => prov.chat_models.includes(m.id)) : prov.models;
+  }
+  function showSurface(next) {
+    surface = next === 'chat' ? 'chat' : 'agent';
+    document.documentElement.classList.toggle('chat-surface', surface === 'chat');
+    document.querySelectorAll('#chat-surface button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.surface === surface)));
+    const inp = $('chat-input');
+    if (inp) {
+      inp.dataset.agentText = inp.dataset.agentText || inp.placeholder;
+      inp.placeholder = surface === 'chat' ? 'Skriv en besked' : (window.__agentPlaceholder || inp.dataset.agentText);
+    }
+  }
+
   function providerInfo(pid) {
     return chatState.catalog.providers.find((p) => p.id === pid) || chatState.catalog.providers[0];
   }
@@ -249,20 +266,21 @@
     if (!pSel || !mSel || !chatState.catalog.providers.length) return;
 
     pSel.innerHTML = chatState.catalog.providers.map((p) =>
-      `<option value="${esc(p.id)}">${esc(p.name)}</option>`
+      `<option value="${esc(p.id)}">${esc(providerName(p))}</option>`
     ).join('');
     const prov = providerInfo(selectedProvider || pSel.value);
     pSel.value = prov.id;
 
     const norm = normalizeSavedModelAndEffort(prov, selectedModel, selectedEffort);
 
-    mSel.innerHTML = prov.models.map((m) =>
+    const models = modelsFor(prov);
+    mSel.innerHTML = models.map((m) =>
       `<option value="${esc(m.id)}">${esc(m.label)}</option>`
     ).join('');
-    if (norm.model && prov.models.some((m) => m.id === norm.model)) {
+    if (norm.model && models.some((m) => m.id === norm.model)) {
       mSel.value = norm.model;
     } else {
-      mSel.value = prov.default_model || (prov.models[0]?.id || '');
+      mSel.value = models.some((m) => m.id === prov.default_model) ? prov.default_model : (models[0]?.id || '');
     }
 
     syncEffortSelector(prov, mSel.value, norm.effort);
@@ -328,6 +346,7 @@
   function renderThreadItem(c) {
     const p = providerInfo(c.provider);
     const tag = shortProvTag(c.provider);
+    if (c.surface === 'chat') tag.label = `${tag.label === 'Agy' ? 'Gemini' : tag.label} · chat`;
     const isUnread = chatState.unreadChatIds.has(c.id) && c.id !== chatState.activeChatId;
     const isRun = !!c.running || isChatBusy(c.id);
     const qLen = (chatState.queuesByChat[c.id] || []).length;
@@ -518,7 +537,7 @@
     const effort = $('chat-effort')?.value || 'medium';
     const mode = $('chat-mode')?.value || 'auto';
     const cwd = p?.cwd || $('chat-cwd')?.value || '/home/aihub/projects';
-    const id = await reuseOrCreateChat({ provider, model, effort, mode, cwd, project_id: projId });
+    const id = await reuseOrCreateChat({ provider, model, effort, mode, cwd, project_id: projId, surface });
     await loadChats();
     await window.__openChat(id);
     $('chat-input')?.focus();
@@ -551,6 +570,7 @@
           provider: data.active_run.provider,
           model: data.active_run.model,
           mode: data.active_run.mode || 'auto',
+          surface: data.active_run.surface,
           startedAt: (data.active_run.started_at || (Date.now() / 1000)) * 1000,
           status: data.active_run.status || 'Arbejder...',
           thinking: data.active_run.thinking || '',
@@ -569,6 +589,7 @@
       renderAttachments();
       hideSlashMenu();
     }
+    showSurface(data.chat.surface);
     populateModelSelectors(data.chat.provider, data.chat.model, data.chat.effort);
     populateChatProjects(data.chat.cwd);
     if ($('chat-mode')) $('chat-mode').value = data.chat.mode || 'auto';
@@ -621,7 +642,7 @@
     const mode = $('chat-mode')?.value || 'auto';
     const project_id = $('chat-project-sel')?.value || '';
     const cwd = $('chat-cwd')?.value || '/home/aihub/projects';
-    const id = await reuseOrCreateChat({ provider, model, effort, mode, project_id, cwd });
+    const id = await reuseOrCreateChat({ provider, model, effort, mode, project_id, cwd, surface });
     await loadChats();
     await window.__openChat(id);
     $('chat-input')?.focus();
@@ -704,7 +725,7 @@
     const metaParts = [];
     if (!isUser) {
       const effTag = (m.effort && !/-(low|medium|high|xhigh|max)$/i.test(m.model || '')) ? ` · ${esc(m.effort)}` : '';
-      metaParts.push(`<span class="badge badge-muted" style="border-left:3px solid ${esc(p?.color || '#60a5fa')}">${esc(p?.name || m.provider)} · ${esc(m.model || 'default')}${effTag}</span>`);
+      metaParts.push(`<span class="badge badge-muted" style="border-left:3px solid ${esc(p?.color || '#60a5fa')}">${esc(providerName(p, m.surface || 'agent') || m.provider)} · ${esc(m.model || 'default')}${effTag}</span>`);
       if (m.duration_ms) metaParts.push(`<span>${fmtDurationMs(m.duration_ms)}</span>`);
       if (m.usage?.output_tokens) metaParts.push(`<span>${m.usage.output_tokens} out tok</span>`);
     } else {
@@ -783,7 +804,7 @@
     return `
       <div class="msg-row assistant" id="live-run-row">
         <div class="msg-head">
-          <span class="badge badge-muted" style="border-left:3px solid ${esc(p?.color || '#60a5fa')}">${esc(p?.name || run.provider)} · ${esc(run.model || 'default')} · ${esc(run.mode || 'auto')}</span>
+          <span class="badge badge-muted" style="border-left:3px solid ${esc(p?.color || '#60a5fa')}">${esc(providerName(p, run.surface || 'agent') || run.provider)} · ${esc(run.model || 'default')} · ${esc(run.mode || 'auto')}</span>
         </div>
         <div class="msg-bubble">
           <div class="live-activity-card" id="live-act-card">
@@ -921,6 +942,7 @@
       model: $('chat-model').value,
       effort: $('chat-effort').value,
       mode: $('chat-mode')?.value || 'auto',
+      surface,
       cwd: $('chat-cwd').value,
       skill_ids: [...chatState.selectedSkillIds],
       attachments: [...chatState.attachments],
@@ -956,17 +978,18 @@
       runChatId = chatState.activeChatId;
     }
 
-    const { prompt, provider, model, effort, mode, cwd, skill_ids, attachments } = payload;
+    const { prompt, provider, model, effort, mode, cwd, skill_ids, attachments, surface: sf } = payload;
 
     const runObj = {
+      surface: sf,
       provider,
       model,
       mode,
       startedAt: Date.now(),
-      status: 'Analyserer opgave...',
+      status: sf === 'chat' ? 'Tænker...' : 'Analyserer opgave...',
       thinking: '',
-      phases: [{ key: 'analyze', icon: '🔎', title: 'Analyserer opgave & kontekst', done: false, items: [] }],
-      tasks: [{ icon: '🧠', name: 'Start', label: 'Analyserer opgave og kontekst...', detail: '', done: false }],
+      phases: [{ key: 'analyze', icon: '🔎', title: sf === 'chat' ? 'Tænker' : 'Analyserer opgave & kontekst', done: false, items: [] }],
+      tasks: [{ icon: '🧠', name: 'Start', label: sf === 'chat' ? 'Tænker...' : 'Analyserer opgave og kontekst...', detail: '', done: false }],
       text: '',
     };
     chatState.activeRuns[runChatId] = runObj;
@@ -1038,7 +1061,7 @@
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt, provider, model, effort, mode, cwd, skill_ids, attachments }),
+        body: JSON.stringify({ prompt, provider, model, effort, mode, surface: sf, cwd, skill_ids, attachments }),
         signal: ac.signal,
       });
 
@@ -1317,6 +1340,19 @@
   $('chat-send-btn')?.addEventListener('click', () => sendMessage(false));
   $('chat-send-now-btn')?.addEventListener('click', () => sendMessage(true));
   $('chat-stop-btn')?.addEventListener('click', stopMessage);
+
+  $('chat-surface')?.addEventListener('click', (e) => {
+    const next = e.target.closest('button')?.dataset.surface;
+    if (!next || next === surface) return;
+    showSurface(next);
+    populateModelSelectors($('chat-provider').value, $('chat-model').value, $('chat-effort').value);
+    const settings = { surface, provider: $('chat-provider').value, model: $('chat-model').value, effort: $('chat-effort').value };
+    if (chatState.activeChat) Object.assign(chatState.activeChat, settings);
+    if (chatState.activeChatId) {
+      api(`/api/chats/${chatState.activeChatId}`, { method: 'PATCH', body: JSON.stringify(settings) }).then(loadChats).catch(() => {});
+    }
+    $('chat-input')?.focus();
+  });
 
   $('chat-mode')?.addEventListener('change', () => {
     if (chatState.activeChatId) {
@@ -1962,6 +1998,7 @@
             provider: srvRun.provider,
             model: srvRun.model,
             mode: srvRun.mode || 'auto',
+            surface: srvRun.surface,
             startedAt: (srvRun.started_at || (Date.now() / 1000)) * 1000,
             status: srvRun.status || 'Arbejder...',
             thinking: srvRun.thinking || '',

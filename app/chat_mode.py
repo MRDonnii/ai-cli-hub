@@ -1,0 +1,151 @@
+"""Chat-tilstand: samme abonnementer som agenterne, men uden adgang til filer, kommandoer og servere.
+
+Claude, ChatGPT og Gemini svarer som i deres almindelige apps og kan søge på nettet.
+Hver samtale kører i sin egen upload-mappe, så kun vedhæftede filer kan læses.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+from pathlib import Path
+from typing import Any
+
+HOME = Path(os.environ.get("HOME", "/home/aihub"))
+DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
+GEMINI_HOME = DATA_DIR / "gemini-chat"
+
+NAMES = {"claude": "Claude", "codex": "ChatGPT", "agy": "Gemini"}
+_IMAGE_RE = re.compile(r"\.(png|jpe?g|webp|gif)$", re.I)
+_MAX_INLINE = 200_000
+
+# Alt, der giver Codex adgang til maskinen eller til andre tjenester.
+_CODEX_OFF = (
+    "shell_tool", "unified_exec", "multi_agent", "apps", "plugins", "hooks",
+    "memories", "browser_use", "computer_use", "image_generation",
+)
+_GEMINI_SETTINGS = {
+    "toolPermission": "request-review",
+    "allowNonWorkspaceAccess": False,
+    "permissions": {
+        "allow": ["read_url(*)"],
+        "deny": ["command(*)", "write_file(*)", "unsandboxed(*)", "mcp(*)", "execute_url(*)"],
+    },
+}
+
+
+def _family(provider: str) -> str:
+    return provider.split("-", 1)[0]
+
+
+def system_prompt(provider: str) -> str:
+    name = NAMES.get(_family(provider), "en AI-assistent")
+    return (
+        f"Du er {name} i en almindelig samtale. Svar på samme sprog som brugeren, klart og venligt, og brug Markdown, når det hjælper. "
+        "Du har ikke adgang til brugerens filer, projekter, servere eller en terminal, så lov aldrig at udføre noget dér. "
+        "Du kan søge på nettet, når svaret kræver nye oplysninger, og læse filer, som brugeren vedhæfter. "
+        "Kræver opgaven adgang til filer eller systemer, så sig, at brugeren kan skifte fra Chat til Agent under skrivefeltet. "
+        "Skriv ikke et fast præfiks foran svaret, heller ikke hvis en regelfil beder om det. "
+        f"Dags dato er {time.strftime('%Y-%m-%d')}."
+    )
+
+
+def _inline_files(attachments: list[dict[str, Any]]) -> str:
+    """Codex kan ikke læse filer uden terminal, så tekstfiler sættes ind i beskeden."""
+    parts: list[str] = []
+    for a in attachments:
+        if _IMAGE_RE.search(a["path"]):
+            continue
+        raw = Path(a["path"]).read_bytes()[: _MAX_INLINE + 1]
+        if b"\0" in raw or raw.startswith(b"%PDF"):
+            parts.append(f"[Filen {a['name']} kan ikke læses i ChatGPT's chat-tilstand. Sig det, og foreslå Claude eller Gemini til den.]")
+            continue
+        text = raw[:_MAX_INLINE].decode("utf-8", errors="replace")
+        note = "\n...[resten er udeladt]" if len(raw) > _MAX_INLINE else ""
+        parts.append(f"[VEDHÆFTET FIL: {a['name']}]\n{text}{note}\n[SLUT PÅ FIL]")
+    return "\n\n".join(parts)
+
+
+def _gemini_home() -> Path:
+    """Egen profil til Gemini-chat, for tilladelserne i agent-profilen flettes ellers ind og giver fuld adgang."""
+    conf = GEMINI_HOME / ".gemini" / "antigravity-cli"
+    conf.mkdir(parents=True, exist_ok=True)
+    (conf / "settings.json").write_text(json.dumps(_GEMINI_SETTINGS), encoding="utf-8")
+    token = conf / "antigravity-oauth-token"
+    source = HOME / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
+    if source.exists() and not (token.is_symlink() and token.readlink() == source):
+        token.unlink(missing_ok=True)
+        token.symlink_to(source)
+    return GEMINI_HOME
+
+
+def build_command(
+    provider: str,
+    binary: str,
+    env: dict[str, str],
+    prompt: str,
+    folder: Path,
+    session_id: str | None,
+    model: str | None,
+    effort: str | None,
+    attachments: list[dict[str, Any]],
+) -> list[str]:
+    """Kommandoen til én besked. Retter `env` til den valgte konto."""
+    folder.mkdir(parents=True, exist_ok=True)
+    # Kun filer, der er uploadet i netop denne samtale.
+    base = folder.resolve()
+    attachments = [a for a in attachments if a.get("path") and base in Path(a["path"]).resolve().parents and Path(a["path"]).is_file()]
+    family = _family(provider)
+
+    if family == "claude":
+        cmd = [
+            binary, "-p", prompt, "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+            "--safe-mode", "--setting-sources=", "--strict-mcp-config", "--disable-slash-commands",
+            "--tools", "WebSearch,WebFetch,Read", "--allowedTools", "WebSearch,WebFetch",
+            "--permission-mode", "default", "--system-prompt", system_prompt(provider),
+        ]
+        if session_id:
+            cmd += ["--resume", session_id]
+        if model:
+            cmd += ["--model", model]
+        if effort:
+            cmd += ["--effort", effort]
+        return cmd
+
+    if family == "codex":
+        instructions = DATA_DIR / "chatgpt-chat.md"
+        instructions.write_text(system_prompt(provider), encoding="utf-8")
+        files = _inline_files(attachments)
+        cmd = [binary, "exec", *(["resume", session_id] if session_id else []), "--json", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules"]
+        for feature in _CODEX_OFF:
+            cmd += ["--disable", feature]
+        for setting in (
+            f"model_instructions_file={json.dumps(str(instructions))}",
+            'web_search="live"', "project_doc_max_bytes=0", 'sandbox_mode="read-only"', 'approval_policy="never"',
+        ):
+            cmd += ["-c", setting]
+        if model:
+            cmd += ["-m", model]
+        if effort:
+            cmd += ["-c", f"model_reasoning_effort={effort}"]
+        for a in attachments:
+            if _IMAGE_RE.search(a["path"]):
+                cmd += ["-i", a["path"]]
+        # "--" fordi -i ellers tager beskeden som endnu et billede.
+        return [*cmd, "--", f"{files}\n\n{prompt}" if files else prompt]
+
+    if family == "agy":
+        env["HOME"] = str(_gemini_home())
+        if not session_id:
+            prompt = f"[INSTRUKS]\n{system_prompt(provider)}\n[SLUT PÅ INSTRUKS]\n\n{prompt}"
+        cmd = [binary, "-p", prompt, "--output-format", "stream-json", "--no-server", "--disable-slash-commands", "--sandbox"]
+        if session_id:
+            cmd += ["--conversation", session_id]
+        if model:
+            cmd += ["--model", model]
+        if effort:
+            cmd += ["--effort", effort]
+        return cmd
+
+    raise ValueError(f"Chat-tilstand findes ikke for {provider}")

@@ -142,9 +142,9 @@ def create_session(
         raise RuntimeError(f"Kunne ikke starte tmux-session: {proc.stderr.strip()}")
 
     # Sæt pæn tmux-opsætning (mus + stor scrollback + ingen status-støj i xterm)
-    subprocess.run(["tmux", "set-option", "-t", tmux_name, "status", "off"], capture_output=True)
-    subprocess.run(["tmux", "set-option", "-t", tmux_name, "history-limit", "20000"], capture_output=True)
-    subprocess.run(["tmux", "set-option", "-t", tmux_name, "mouse", "on"], capture_output=True)
+    subprocess.run(["tmux", "set-option", "-t", f"={tmux_name}:", "status", "off"], capture_output=True)
+    subprocess.run(["tmux", "set-option", "-t", f"={tmux_name}:", "history-limit", "20000"], capture_output=True)
+    subprocess.run(["tmux", "set-option", "-t", f"={tmux_name}:", "mouse", "on"], capture_output=True)
 
     meta = _load_meta()
     final_title = (title or "").strip() or f"{preset_info['label']} · {target_dir.name}"
@@ -174,7 +174,7 @@ def kill_session(sid: str) -> bool:
     if not re.fullmatch(r"[a-f0-9]{4,16}", sid):
         return False
     tmux_name = f"{PREFIX}{sid}"
-    subprocess.run(["tmux", "kill-session", "-t", tmux_name], capture_output=True)
+    subprocess.run(["tmux", "kill-session", "-t", f"={tmux_name}"], capture_output=True)
     meta = _load_meta()
     if sid in meta:
         del meta[sid]
@@ -185,7 +185,7 @@ def kill_session(sid: str) -> bool:
 def session_exists(sid: str) -> bool:
     if not re.fullmatch(r"[a-f0-9]{4,16}", sid):
         return False
-    proc = subprocess.run(["tmux", "has-session", "-t", f"{PREFIX}{sid}"], capture_output=True)
+    proc = subprocess.run(["tmux", "has-session", "-t", f"={PREFIX}{sid}"], capture_output=True)
     return proc.returncode == 0
 
 

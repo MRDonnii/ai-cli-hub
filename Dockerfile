@@ -84,4 +84,6 @@ EXPOSE 8560 4400
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD curl -fsS http://127.0.0.1:8560/api/health || exit 1
 
-CMD ["/opt/ai-cli-hub/venv/bin/uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8560", "--no-proxy-headers"]
+CMD ["/opt/ai-cli-hub/venv/bin/uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8560", "--no-proxy-headers", "--timeout-graceful-shutdown", "3"]
+
+# Agenterne skal nå at lukke pænt: brug mindst 25 sekunder ved stop (docker run --stop-timeout 25).

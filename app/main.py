@@ -17,7 +17,7 @@ from typing import Any
 
 import psutil
 from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -53,7 +53,7 @@ from app.chat_manager import (
     update_chat_settings,
     upsert_chat_project,
 )
-from app import machines_manager
+from app import downloads, machines_manager
 from app.companion_manager import (
     capture_companion_screenshot,
     handle_companion_message,
@@ -98,6 +98,9 @@ from app.rc_manager import (
     get_rc_logs,
     list_rc_services,
     set_rc_autostart,
+    shutdown_rc_services,
+    start_rc_watch,
+    restart_running_services,
     start_rc_service,
     stop_rc_service,
 )
@@ -132,7 +135,8 @@ async def _trim_logs_loop() -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     ensure_auth_initialized()
-    boot_autostart_services()
+    await asyncio.to_thread(boot_autostart_services)
+    start_rc_watch()
     start_scheduler()
     machines_manager.sync_agent_skill()
     start_history_sync_loop()
@@ -142,6 +146,7 @@ async def lifespan(_app: FastAPI):
     asyncio.create_task(get_usage_overview(force_refresh=False))
     asyncio.create_task(asyncio.to_thread(prewarm_whisper_model))
     yield
+    await asyncio.to_thread(shutdown_rc_services)
 
 
 app = FastAPI(title="AI CLI Hub", version=APP_VERSION, lifespan=lifespan)
@@ -179,6 +184,15 @@ async def static_bundle_js():
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
+# Telefoner leder også efter ikonet på disse faste adresser, når siden lægges på hjemmeskærmen.
+@app.get("/apple-touch-icon.png", include_in_schema=False)
+@app.get("/apple-touch-icon-precomposed.png", include_in_schema=False)
+@app.get("/apple-touch-icon-180x180.png", include_in_schema=False)
+@app.get("/favicon.ico", include_in_schema=False)
+async def touch_icon():
+    return FileResponse(STATIC_DIR / "icon-180.png", media_type="image/png")
+
+
 # --- Schemas ---
 
 class LoginBody(BaseModel):
@@ -214,6 +228,7 @@ class CreateChatBody(BaseModel):
     effort: str = "medium"
     mode: str = "auto"
     project_id: str = ""
+    surface: str = "agent"
 
 
 class UpdateChatBody(BaseModel):
@@ -224,6 +239,7 @@ class UpdateChatBody(BaseModel):
     effort: str | None = None
     mode: str | None = None
     project_id: str | None = None
+    surface: str | None = None
 
 
 class ChatMessageBody(BaseModel):
@@ -232,6 +248,7 @@ class ChatMessageBody(BaseModel):
     model: str | None = None
     effort: str | None = None
     mode: str | None = None
+    surface: str | None = None
     cwd: str | None = None
     skill_ids: list[str] = []
     attachments: list[dict[str, Any]] = []
@@ -577,20 +594,25 @@ async def api_delete_session(sid: str, _user: str = Depends(get_current_user)):
 
 @app.get("/api/rc")
 async def api_rc_list(_user: str = Depends(get_current_user)):
-    return {"services": list_rc_services()}
+    return {"services": await asyncio.to_thread(list_rc_services)}
+
+
+@app.post("/api/rc/restart-all")
+async def api_rc_restart_all(_user: str = Depends(get_current_user)):
+    return await asyncio.to_thread(restart_running_services)
 
 
 @app.post("/api/rc/{service_id}/start")
 async def api_rc_start(service_id: str, _user: str = Depends(get_current_user)):
     try:
-        return start_rc_service(service_id)
+        return await asyncio.to_thread(start_rc_service, service_id)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.post("/api/rc/{service_id}/stop")
 async def api_rc_stop(service_id: str, _user: str = Depends(get_current_user)):
-    return stop_rc_service(service_id)
+    return await asyncio.to_thread(stop_rc_service, service_id)
 
 
 @app.post("/api/rc/{service_id}/autostart")
@@ -617,7 +639,7 @@ async def api_chats_list(_user: str = Depends(get_current_user)):
 
 @app.post("/api/chats/auto-categorize")
 async def api_chats_auto_categorize(recategorize_all: bool = False, _user: str = Depends(get_current_user)):
-    return await asyncio.to_thread(auto_categorize_and_sync_all, 35, recategorize_all)
+    return await asyncio.to_thread(auto_categorize_and_sync_all, 300, recategorize_all)
 
 
 @app.post("/api/chats")
@@ -630,6 +652,7 @@ async def api_chats_create(body: CreateChatBody, _user: str = Depends(get_curren
         effort=body.effort,
         mode=body.mode,
         project_id=body.project_id,
+        surface=body.surface,
     )
     return {"chat": chat}
 
@@ -685,6 +708,7 @@ async def api_chats_patch(chat_id: str, body: UpdateChatBody, _user: str = Depen
             effort=body.effort,
             mode=body.mode,
             project_id=body.project_id,
+            surface=body.surface,
         )
         return {"chat": chat}
     except ValueError as exc:
@@ -764,6 +788,7 @@ async def api_chats_message(chat_id: str, body: ChatMessageBody, _user: str = De
         cwd=body.cwd,
         skill_ids=body.skill_ids,
         attachments=body.attachments,
+        surface=body.surface,
     )
     return StreamingResponse(
         gen,
@@ -838,24 +863,27 @@ async def api_history_import_recent(body: HistoryBulkBody, _user: str = Depends(
 
 # --- Desktop App Downloads (macOS & Windows) ---
 
+@app.get("/download/{platform_name}", include_in_schema=False)
+async def download_page(platform_name: str):
+    if platform_name not in downloads.PLATFORMS:
+        raise HTTPException(status_code=404, detail="Ukendt system")
+    return FileResponse(STATIC_DIR / "download.html", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/api/downloads/{platform_name}/status")
+async def api_download_status(platform_name: str, _user: str = Depends(get_current_user)):
+    try:
+        return await asyncio.to_thread(downloads.status, platform_name)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
 @app.get("/api/downloads/{platform_name}")
 async def api_download_desktop(platform_name: str, _user: str = Depends(get_current_user)):
-    rel_dir = Path(os.environ.get("AI_HUB_RELEASES_DIR", "/data/releases"))
-    all_files = [p for p in rel_dir.iterdir() if p.is_file() and p.suffix.lower() in (".dmg", ".zip", ".exe", ".msi")] if rel_dir.is_dir() else []
-    if platform_name in ("mac-arm64", "mac"):
-        matches = sorted([p for p in all_files if "arm64" in p.name.lower() and "mac" in p.name.lower()], key=lambda p: p.stat().st_mtime, reverse=True)
-        if not matches and platform_name == "mac":
-            matches = sorted([p for p in all_files if "mac" in p.name.lower()], key=lambda p: p.stat().st_mtime, reverse=True)
-    elif platform_name == "mac-x64":
-        matches = sorted([p for p in all_files if "mac" in p.name.lower() and "arm64" not in p.name.lower()], key=lambda p: p.stat().st_mtime, reverse=True)
-    elif platform_name == "windows":
-        matches = sorted([p for p in all_files if "win" in p.name.lower() and "arm64" not in p.name.lower()], key=lambda p: p.stat().st_mtime, reverse=True)
-    else:
-        raise HTTPException(status_code=404, detail="Ukendt platform")
-    if not matches:
-        raise HTTPException(status_code=404, detail="Installationspakke er ikke bygget endnu")
-    f = matches[0]
-    media = "application/x-apple-diskimage" if f.suffix.lower() == ".dmg" else ("application/octet-stream" if f.suffix.lower() == ".exe" else "application/zip")
+    f = await asyncio.to_thread(downloads.file_for, {"mac": "mac-arm64"}.get(platform_name, platform_name))
+    if not f:
+        return RedirectResponse(f"../../download/{platform_name}" if platform_name in downloads.PLATFORMS else "../../")
+    media = "application/x-apple-diskimage" if f.suffix.lower() == ".dmg" else "application/octet-stream"
     return FileResponse(f, filename=f.name, media_type=media)
 
 
@@ -1187,7 +1215,7 @@ async def ws_terminal(websocket: WebSocket, sid: str):
             os.dup2(slave_fd, 2)
             os.close(master_fd)
             os.close(slave_fd)
-            os.execvpe("tmux", ["tmux", "attach-session", "-t", tmux_name], env)
+            os.execvpe("tmux", ["tmux", "attach-session", "-t", f"={tmux_name}"], env)
         except Exception:
             os._exit(1)
 

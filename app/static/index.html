@@ -3,14 +3,16 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
-  <title>AI CLI Hub · Server</title>
-  <link rel="manifest" href="/static/manifest.json" />
+  <title>AI CLI Hub</title>
+  <link rel="manifest" href="/static/manifest.json?v=4101" crossorigin="use-credentials" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/static/icon-180.png?v=4101" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/static/icon-192.png?v=4101" />
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg" />
   <meta name="theme-color" content="#0b0f17" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <link rel="stylesheet" href="/static/bundle.css?v=453" />
-  <link rel="stylesheet" href="/static/shell.css?v=482" />
+  <link rel="stylesheet" href="/static/bundle.css?v=4101" />
+  <link rel="stylesheet" href="/static/shell.css?v=4101" />
 </head>
 <body>
   <div id="boot-splash" style="position:fixed;inset:0;display:grid;place-items:center;background:#0b0f17;color:#94a3b8;font:14px system-ui,sans-serif;z-index:999;">
@@ -219,6 +221,10 @@
               <select id="chat-provider" class="input" title="Udbyder / Konto"></select>
               <select id="chat-model" class="input" title="Model"></select>
               <select id="chat-effort" class="input" title="Reasoning Effort"></select>
+              <div id="chat-surface" class="surface-switch" role="group" aria-label="Chat eller agent">
+                <button type="button" data-surface="chat" aria-pressed="false" title="Almindelig samtale. Ingen adgang til filer og servere">Chat</button>
+                <button type="button" data-surface="agent" aria-pressed="true" title="Arbejder i dine projekter og på dine maskiner">Agent</button>
+              </div>
               <select id="chat-mode" class="input" title="Arbejdstilstand (Auto / Accept Edits / Plan / Manuel)">
                 <option value="auto">⚡ Auto</option>
                 <option value="accept-edits">✏️ Accept edits</option>
@@ -510,7 +516,10 @@
               <h2>Remote Control-tjenester</h2>
               <p class="muted">Alle importerede Claude Remote Control-profiler fra Local Machine samt Antigravity Remote Control &amp; Web Hub.</p>
             </div>
-            <button class="btn btn-ghost btn-sm" id="rc-refresh-btn">Opdatér</button>
+            <div class="btn-row">
+              <button class="btn btn-ghost btn-sm" data-rc-restart title="Lukker de kørende agenter pænt og starter dem igen">↻ Genstart agenter</button>
+              <button class="btn btn-ghost btn-sm" id="rc-refresh-btn">Opdatér</button>
+            </div>
           </div>
           <div id="rc-list" class="card-grid"></div>
         </div>
@@ -569,9 +578,10 @@
           <div class="panel-head">
             <div>
               <h2>CLI-opdateringer</h2>
-              <p class="muted">Alle CLI'er ligger på persistent disk og overlever container-genstarter.</p>
+              <p class="muted">Alle CLI'er ligger på persistent disk og overlever container-genstarter. Efter en opdatering skal Remote Control-agenter genstartes for at bruge den nye version. Chats, også Codex, bruger den automatisk fra næste besked.</p>
             </div>
             <div class="btn-row">
+              <button class="btn btn-ghost btn-sm" data-rc-restart title="Lukker de kørende agenter pænt og starter dem igen">↻ Genstart agenter</button>
               <button class="btn btn-ghost btn-sm" id="upd-check-btn">Tjek for nye</button>
               <button class="btn btn-primary btn-sm" id="upd-all-btn">Opdatér alle</button>
             </div>
@@ -651,9 +661,9 @@
             Hent den dedikerede <strong>AI CLI Hub</strong> Desktop-app med automatisk LAN/udefra-forbindelse og native vindue:
           </p>
           <div id="desktop-downloads" class="btn-row" style="flex-wrap:wrap;">
-            <a class="btn btn-primary btn-sm" href="/api/downloads/mac-arm64" target="_blank"> macOS (Apple Silicon · M1–M4)</a>
-            <a class="btn btn-ghost btn-sm" href="/api/downloads/mac-x64" target="_blank"> macOS (Intel)</a>
-            <a class="btn btn-primary btn-sm" href="/api/downloads/windows" target="_blank">⊞ Windows (64-bit)</a>
+            <a class="btn btn-primary btn-sm" href="/download/mac-arm64" target="_blank"> macOS (Apple Silicon · M1–M4)</a>
+            <a class="btn btn-ghost btn-sm" href="/download/mac-x64" target="_blank"> macOS (Intel)</a>
+            <a class="btn btn-primary btn-sm" href="/download/windows" target="_blank">⊞ Windows (64-bit)</a>
           </div>
         </div>
 
@@ -866,7 +876,7 @@
   <script src="/static/vendor/xterm.js" defer></script>
   <script src="/static/vendor/addon-fit.js" defer></script>
   <script src="/static/vendor/addon-web-links.js" defer></script>
-  <script src="/static/bundle.js?v=482" defer></script>
-  <script src="/static/shell.js?v=482" defer></script>
+  <script src="/static/bundle.js?v=4101" defer></script>
+  <script src="/static/shell.js?v=4101" defer></script>
 </body>
 </html>

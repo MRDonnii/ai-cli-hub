@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
+from app import sources
 from app.chat_manager import CHATS_DIR, _save_chat, load_chat
 
 HOME = Path(os.environ.get("HOME", "/home/aihub"))
@@ -32,7 +33,7 @@ def _decode_claude_dir_name(name: str) -> str:
 
 
 # Tekst, som programmerne selv lægger ind i samtalen, og som brugeren aldrig har skrevet.
-_MACHINE_TEXT = re.compile(r"<(system-reminder|task-notification|agent-message|local-command-[a-z]+|command-[a-z]+)\b[^>]*>.*?</\1>", re.S)
+_MACHINE_TEXT = re.compile(r"<(system-reminder|task-notification|agent-message|cross-session-message|local-command-[a-z]+|command-[a-z]+)\b[^>]*>.*?</\1>", re.S)
 
 
 def _extract_claude_text(content: Any) -> str:
@@ -47,83 +48,79 @@ def _extract_claude_text(content: Any) -> str:
     return ""
 
 
+# Det første i en samtalefil ændrer sig ikke, så mappe og første besked læses kun én gang pr. fil.
+_head_cache: dict[str, dict[str, Any]] = {}
+
+
+def _claude_head(path: Path, size: int) -> dict[str, Any]:
+    head = _head_cache.get(str(path))
+    if head and (head["title"] or head["size"] == size):
+        return head
+    title = cwd = custom = ""
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if '"cwd"' not in line and '"user"' not in line and "itle" not in line:
+                    continue
+                try:
+                    ev = json.loads(line)
+                except Exception:
+                    continue
+                cwd = cwd or str(ev.get("cwd") or "")
+                if ev.get("type") == "custom-title" and ev.get("customTitle"):
+                    custom = str(ev["customTitle"]).strip()
+                elif ev.get("type") == "user" and not ev.get("isMeta") and not ev.get("isCompactSummary"):
+                    title = sources.clean_title(_extract_claude_text((ev.get("message") or {}).get("content")))
+                if title and cwd:
+                    break
+    except OSError:
+        pass
+    head = _head_cache[str(path)] = {"size": size, "title": title, "custom": custom, "cwd": cwd}
+    return head
+
+
 def _scan_claude_dir(base_dir: Path, provider_id: str, label: str, color: str, max_files: int = 350) -> list[dict[str, Any]]:
     proj_root = base_dir / "projects"
     if not proj_root.exists():
         return []
 
-    files: list[tuple[float, Path]] = []
-    for p in proj_root.rglob("*.jsonl"):
-        if "subagents" in p.parts:
-            continue
+    # Samme samtale kan ligge to steder: den fulde fil og en kopi under remote-control/, som starter
+    # forfra, hver gang samtalen komprimeres. Kopien bruges kun, når den fulde fil ikke findes.
+    by_sid: dict[str, Path] = {}
+    for p in list(proj_root.glob("*/*.jsonl")) + list(proj_root.glob("*/*/remote-control/*.jsonl")):
+        by_sid.setdefault(p.stem, p)
+    files: list[tuple[float, int, Path]] = []
+    for p in by_sid.values():
         try:
             st = p.stat()
-            if st.st_size < 200:
-                continue
-            files.append((st.st_mtime, p))
         except OSError:
             continue
-
+        if st.st_size >= 200:
+            files.append((st.st_mtime, st.st_size, p))
     files.sort(key=lambda x: x[0], reverse=True)
+
+    titles = sources.claude_titles()
     items: list[dict[str, Any]] = []
-    seen_ids: set[str] = set()
-
-    for mtime, fpath in files[:max_files]:
+    for mtime, size, fpath in files[:max_files]:
         sid = fpath.stem
-        if sid in seen_ids:
-            continue
-        seen_ids.add(sid)
-        title = ""
-        cwd = ""
-        try:
-            with fpath.open("r", encoding="utf-8", errors="replace") as fh:
-                for idx, line in enumerate(fh):
-                    if idx > 45:
-                        break
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        ev = json.loads(line)
-                    except Exception:
-                        continue
-                    if not cwd and ev.get("cwd"):
-                        cwd = str(ev["cwd"])
-                    etype = ev.get("type")
-                    if etype == "custom-title" and ev.get("customTitle"):
-                        title = str(ev["customTitle"]).strip()
-                    elif etype == "summary" and ev.get("summary") and not title:
-                        title = str(ev["summary"]).strip()
-                    elif etype == "user" and not title and not ev.get("isCompactSummary") and not ev.get("isMeta"):
-                        msg = ev.get("message") or {}
-                        txt = _extract_claude_text(msg.get("content"))
-                        if txt and not txt.startswith("<"):
-                            title = txt.splitlines()[0][:90].strip()
-                    elif etype == "queue-operation" and ev.get("content") and not title:
-                        txt = str(ev["content"]).strip()
-                        if txt and not txt.startswith("<"):
-                            title = txt.splitlines()[0][:90].strip()
-                    if title and cwd:
-                        break
-        except Exception:
-            continue
-
-        if not title:
-            title = f"Claude samtale ({sid[:8]})"
+        head = _claude_head(fpath, size)
+        cwd = head["cwd"]
         if not cwd or not Path(cwd).is_dir():
-            cwd = _decode_claude_dir_name(fpath.parent.name if fpath.parent.parent == proj_root else fpath.parent.parent.name)
-
+            cwd = cwd or _decode_claude_dir_name(fpath.relative_to(proj_root).parts[0])
         items.append({
             "uid": f"{provider_id}:{sid}",
             "external_id": sid,
             "provider": provider_id,
             "provider_label": label,
             "color": color,
-            "title": title,
+            "title": titles.get(sid) or head["custom"] or head["title"] or f"Claude samtale ({sid[:8]})",
             "preview": cwd,
             "cwd": cwd,
             "updated_at": int(mtime),
             "source_path": str(fpath),
+            "project_prefix": "claude",
+            # Samtaler uden en besked fra brugeren (fx en automatisk opstart) vises ikke i listen.
+            "visible": bool(head["title"]),
         })
     return items
 
@@ -146,14 +143,16 @@ def _scan_codex_dir(base_dir: Path, provider_id: str, label: str, color: str, ma
     files.sort(key=lambda x: x[0], reverse=True)
     items: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
+    threads = sources.codex_threads(base_dir)
 
     for mtime, fpath in files[:max_files]:
-        sid = ""
-        cwd = ""
-        title = ""
+        head = _head_cache.get(str(fpath)) or {}
+        sid = head.get("sid", "")
+        cwd = head.get("cwd", "")
+        title = head.get("title", "")
         try:
             with fpath.open("r", encoding="utf-8", errors="replace") as fh:
-                for idx, line in enumerate(fh):
+                for idx, line in enumerate(fh if not title else ()):
                     if idx > 80:
                         break
                     line = line.strip()
@@ -173,7 +172,7 @@ def _scan_codex_dir(base_dir: Path, provider_id: str, label: str, color: str, ma
                             if isinstance(c, dict) and c.get("text"):
                                 t = str(c["text"]).strip()
                                 if t and not t.startswith("# AGENTS") and not t.startswith("<environment"):
-                                    title = t.splitlines()[0][:90].strip()
+                                    title = sources.clean_title(t)
                                     break
                     if sid and cwd and title:
                         break
@@ -186,10 +185,13 @@ def _scan_codex_dir(base_dir: Path, provider_id: str, label: str, color: str, ma
         if sid in seen_ids:
             continue
         seen_ids.add(sid)
-        if not title:
-            title = f"Codex samtale ({sid[:8]})"
-        if not cwd or not Path(cwd).is_dir():
-            cwd = str(HOME / "projects")
+        if title:
+            _head_cache[str(fpath)] = {"sid": sid, "cwd": cwd, "title": title}
+        th = threads.get(sid) or {}
+        source = th.get("source", "")
+        has_user = bool(title)
+        title = th.get("title") or title or f"Codex samtale ({sid[:8]})"
+        cwd = cwd or str(HOME / "projects")
 
         items.append({
             "uid": f"{provider_id}:{sid}",
@@ -202,8 +204,29 @@ def _scan_codex_dir(base_dir: Path, provider_id: str, label: str, color: str, ma
             "cwd": cwd,
             "updated_at": int(mtime),
             "source_path": str(fpath),
+            "project_prefix": "gpt" if provider_id == "codex" else "gpt2",
+            # Arkiverede samtaler og hjælpeagenter vises heller ikke i GPT-appen.
+            "visible": has_user and not th.get("archived") and "subagent" not in source and "archived_sessions" not in fpath.parts,
+            # Kørsler startet fra en kommandolinje (også hubbens egne) hentes ikke ind som nye samtaler.
+            "auto_import": source != "exec",
         })
     return items
+
+
+def _agy_first_line(cid: str) -> str:
+    path = HOME / ".gemini" / "antigravity-cli" / "brain" / cid / ".system_generated" / "logs" / "transcript.jsonl"
+    head = _head_cache.get(str(path))
+    if head is None:
+        try:
+            with path.open("rb") as fh:
+                lines = fh.read(200_000).decode("utf-8", errors="replace").splitlines()
+        except OSError:
+            return ""
+        users = [m["content"] for m in _parse_messages("agy", lines, {"updated_at": 0}) if m["role"] == "user"]
+        head = {"title": sources.clean_title(users[0]) if users else ""}
+        if head["title"]:
+            _head_cache[str(path)] = head
+    return head["title"]
 
 
 def _scan_agy_conversations() -> list[dict[str, Any]]:
@@ -215,7 +238,7 @@ def _scan_agy_conversations() -> list[dict[str, Any]]:
         con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
         rows = con.execute(
             """
-            SELECT conversation_id, title, preview, last_modified_time, workspace_uris, step_count
+            SELECT conversation_id, title, preview, last_modified_time, workspace_uris, step_count, project_id
             FROM conversation_summaries
             WHERE nesting_depth = 0 AND (parent_conversation_id IS NULL OR parent_conversation_id = '')
             ORDER BY last_modified_time DESC
@@ -226,7 +249,7 @@ def _scan_agy_conversations() -> list[dict[str, Any]]:
     except Exception:
         return []
 
-    for cid, title, preview, lmt, ws_uris, step_count in rows:
+    for cid, title, preview, lmt, ws_uris, step_count, project_id in rows:
         ts = int(time.time())
         if lmt:
             try:
@@ -246,7 +269,9 @@ def _scan_agy_conversations() -> list[dict[str, Any]]:
             "provider": "agy",
             "provider_label": "Antigravity (agy)",
             "color": "#60a5fa",
-            "title": (title or "").strip() or f"Antigravity samtale ({str(cid)[:8]})",
+            "title": (title or "").strip() or sources.clean_title(preview or "") or _agy_first_line(str(cid)) or f"Antigravity samtale ({str(cid)[:8]})",
+            "project_key": f"google:{project_id}" if project_id else "",
+            "visible": True,
             "preview": (preview or "").strip()[:140] or cwd,
             "cwd": cwd,
             "updated_at": ts,
@@ -269,6 +294,10 @@ def get_history_index(force_refresh: bool = False) -> list[dict[str, Any]]:
     all_items.extend(_scan_codex_dir(HOME / ".codex", "codex", "Codex / GPT (Primary)", "#10a37f"))
     all_items.extend(_scan_codex_dir(HOME / ".codex-secondary", "codex-2", "Codex / GPT (Secondary)", "#14b8a6", max_files=100))
 
+    projects = sources.source_projects()
+    for it in all_items:
+        if "project_key" not in it:
+            it["project_key"] = sources.project_key_for_path(it["cwd"], it.get("project_prefix") or "", projects)
     all_items.sort(key=lambda x: x["updated_at"], reverse=True)
     _INDEX_CACHE = (now, all_items)
     return all_items
@@ -351,6 +380,16 @@ def _load_messages_from_source(item: dict[str, Any], max_messages: int = 30) -> 
         return []
 
 
+def _event_time(ev: dict[str, Any], fallback: int) -> int:
+    ts = ev.get("timestamp") or ev.get("created_at")
+    if isinstance(ts, str):
+        try:
+            return int(datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp())
+        except ValueError:
+            pass
+    return fallback
+
+
 def _parse_messages(provider: str, lines: list[str], item: dict[str, Any]) -> list[dict[str, Any]]:
     msgs: list[dict[str, Any]] = []
     if provider in ("claude-primary", "claude-secondary"):
@@ -365,7 +404,7 @@ def _parse_messages(provider: str, lines: list[str], item: dict[str, Any]) -> li
             queued = ev.get("attachment") if etype == "attachment" else None
             if isinstance(queued, dict) and queued.get("type") == "queued_command" and queued.get("commandMode", "prompt") == "prompt":
                 # Skrevet af brugeren, mens agenten arbejdede.
-                etype, ev = "user", {"message": {"content": queued.get("prompt")}}
+                etype, ev = "user", {"message": {"content": queued.get("prompt")}, "timestamp": ev.get("timestamp")}
             if ev.get("isMeta") or ev.get("isCompactSummary") or ev.get("isSidechain"):
                 continue
             if etype in ("user", "assistant"):
@@ -378,7 +417,7 @@ def _parse_messages(provider: str, lines: list[str], item: dict[str, Any]) -> li
                         "content": txt[:8000],
                         "provider": provider,
                         "model": m.get("model") or "",
-                        "created_at": item["updated_at"],
+                        "created_at": _event_time(ev, item["updated_at"]),
                     })
 
     elif provider in ("codex", "codex-2"):
@@ -402,7 +441,7 @@ def _parse_messages(provider: str, lines: list[str], item: dict[str, Any]) -> li
                             "content": txt[:8000],
                             "provider": provider,
                             "model": "",
-                            "created_at": item["updated_at"],
+                            "created_at": _event_time(ev, item["updated_at"]),
                         })
 
     elif provider == "agy":
@@ -432,7 +471,7 @@ def _parse_messages(provider: str, lines: list[str], item: dict[str, Any]) -> li
                     "content": txt[:8000],
                     "provider": "agy",
                     "model": "",
-                    "created_at": item["updated_at"],
+                    "created_at": _event_time(ev, item["updated_at"]),
                 })
             elif etype == "PLANNER_RESPONSE" and txt:
                 tools = []
@@ -446,18 +485,19 @@ def _parse_messages(provider: str, lines: list[str], item: dict[str, Any]) -> li
                     "provider": "agy",
                     "model": str(ev.get("model") or ""),
                     "tools": tools,
-                    "created_at": item["updated_at"],
+                    "created_at": _event_time(ev, item["updated_at"]),
                 })
     return msgs
 
 
 def _chat_owned_uids(chat: dict[str, Any]) -> set[str]:
-    uids: set[str] = set()
+    uids: set[str] = set(chat.get("owned_uids") or [])
     if chat.get("imported_uid"):
         uids.add(str(chat["imported_uid"]))
-    for prov, sid in (chat.get("provider_sessions") or {}).items():
-        if prov and sid:
-            uids.add(f"{prov}:{sid}")
+    for key in ("provider_sessions", "chat_sessions"):
+        for prov, sid in (chat.get(key) or {}).items():
+            if prov and sid:
+                uids.add(f"{prov}:{sid}")
     return uids
 
 
@@ -503,7 +543,7 @@ def sync_chat_from_disk(chat: dict[str, Any]) -> dict[str, Any]:
     if chat.get("id") in _RUNNING_PROCS:
         return chat
     # Overskriv ikke native multi-provider AI CLI Hub-chats med en enkelt CLI-log
-    if not chat.get("imported_uid") or len(chat.get("provider_sessions") or {}) > 1:
+    if not chat.get("imported_uid") or len(chat.get("provider_sessions") or {}) > 1 or chat.get("chat_sessions"):
         return chat
     resolved = _resolve_source_file(chat)
     if not resolved:
@@ -525,143 +565,116 @@ def sync_chat_from_disk(chat: dict[str, Any]) -> dict[str, Any]:
     fresh_msgs = _load_messages_from_source(fake_item, max_messages=_MSG_KEEP)
     if fresh_msgs:
         chat["messages"] = fresh_msgs
-        chat["updated_at"] = max(int(chat.get("updated_at") or 0), int(mtime))
+        # Sorteres efter seneste besked. En genstart, der blot rører filen, flytter ikke samtalen.
+        chat["updated_at"] = int(fresh_msgs[-1].get("created_at") or mtime)
         chat["source_mtime"] = mtime
         chat["source_path"] = str(src)
         _save_chat(chat)
     return chat
 
 
-def infer_project_id(cwd: str, title: str = "", projects: list[dict[str, Any]] | None = None) -> str:
-    """Matcher en samtale automatisk til det mest relevante projekt ud fra mappe og titel."""
-    from app.chat_manager import list_chat_projects
+# Let udgave af hver gemt samtale, så hele mappen ikke læses igen ved hver runde.
+_chat_meta: dict[str, tuple[int, int, dict[str, Any]]] = {}
+_sync_lock = threading.Lock()
 
-    projs = projects if projects is not None else list_chat_projects()
-    proj_ids = {p["id"] for p in projs}
-    cwd_low = (cwd or "").strip().lower()
-    title_low = (title or "").strip().lower()
-    hay = f"{cwd_low} {title_low}"
 
-    # 1. Direkte match på specifik projektmappe (spring brede rod-mapper som /home/.../projects over først)
-    for p in projs:
-        pcwd = str(p.get("cwd") or "").strip().lower().rstrip("/")
-        if not pcwd or pcwd.endswith("/projects") or pcwd == str(HOME).lower():
+def _chat_metas() -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for f in CHATS_DIR.glob("*.json"):
+        key = str(f)
+        seen.add(key)
+        try:
+            st = f.stat()
+            hit = _chat_meta.get(key)
+            if not hit or hit[0] != st.st_mtime_ns or hit[1] != st.st_size:
+                c = json.loads(f.read_text(encoding="utf-8"))
+                meta = {k: c.get(k) for k in ("id", "title", "custom_title", "project_id", "project_manual", "imported_uid", "source_path", "source_mtime", "sync_hidden")}
+                meta["uids"] = _chat_owned_uids(c)
+                hit = _chat_meta[key] = (st.st_mtime_ns, st.st_size, meta)
+            out.append(hit[2])
+        except Exception:
             continue
-        if cwd_low == pcwd or cwd_low.startswith(pcwd + "/"):
-            return p["id"]
-
-    # 2. Smart nøgleords-matching (Home Assistant, Server & Docker, Apps & Udvikling)
-    if "ha" in proj_ids and any(k in hay for k in (
-        "home assistant", "home-assistant", "/ha", "hacs", "lovelace", "zigbee", "z2m",
-        "dantherm", "qlima", "varmepumpe", "spisestue", "skærm", "sensor", "automation",
-        "brændeovn", "braendeovn", "ev-smart", "ev ledger", "sparetilstand", "radar",
-        "hue", "lysstyring", "ha-smart", "ha-ev", "elpris",
-    )):
-        return "ha"
-
-    if "server" in proj_ids and any(k in hay for k in (
-        "unraid", "docker", "caddy", "adguard", "unifi", "tailscale",
-        "ups", "nut", "proxmox", "unbound", "dns", "nas", "netværk", "server",
-    )):
-        return "server"
-
-    if "apps" in proj_ids and any(k in hay for k in (
-        "ai cli hub", "ai-cli-hub", "ma spotify", "music assistant", "fleetdeck",
-        "goxlr", "/codex", "/work", "desktop", "electron", "widget",
-        "firmware", "github", "moving cli", "macos", "windows",
-    )):
-        return "apps"
-
-    return "general" if "general" in proj_ids else ""
+    for key in [k for k in _chat_meta if k not in seen]:
+        _chat_meta.pop(key, None)
+    return out
 
 
-def auto_sync_latest_to_chats(limit: int = 25) -> None:
-    """Kører i baggrundstråd: holder Chat-Agent opdateret på tværs af ALLE udbydere uden at blokere HTTP-requests."""
-    from app.chat_manager import _ACTIVE_RUNS, _RUNNING_PROCS, list_chat_projects
+def auto_sync_latest_to_chats(limit: int = 300) -> dict[str, int]:
+    """Holder samtaler, navne og projekter ens med Claude, GPT og Google. Kører i en baggrundstråd."""
+    from app.chat_manager import _ACTIVE_RUNS, _RUNNING_PROCS
 
+    if not _sync_lock.acquire(blocking=False):
+        return {"imported": 0, "updated": 0}
     try:
-        all_items = get_history_index(force_refresh=True)
-    except Exception:
-        return
+        items = get_history_index(force_refresh=True)
+        project_ids = sources.sync_projects(sources.source_projects())
+        hidden_uids = set(sources.hidden()["uids"])
+        owners = {uid: m for m in _chat_metas() for uid in m["uids"]}
+        active = {str(r.get("provider") or "") for r in _ACTIVE_RUNS.values()}
+        now = int(time.time())
+        count: dict[str, int] = {}
+        imported = updated = 0
+        for it in items:
+            uid, provider = it["uid"], it["provider"]
+            count[provider] = count.get(provider, 0) + 1
+            meta = owners.get(uid)
+            project_id = project_ids.get(it.get("project_key") or "", "")
+            if meta:
+                if meta["imported_uid"] != uid or meta["id"] in _RUNNING_PROCS:
+                    continue
+                try:
+                    mtime = Path(it["source_path"]).stat().st_mtime
+                except OSError:
+                    mtime = float(meta["source_mtime"] or 0)
+                hide = not it.get("visible", True)
+                want_title = meta["title"] if meta["custom_title"] else it["title"]
+                want_project = meta["project_id"] if meta["project_manual"] else project_id
+                same_file = meta["source_path"] == it["source_path"] and abs(float(meta["source_mtime"] or 0) - mtime) < 0.01
+                if same_file and meta["title"] == want_title and (meta["project_id"] or "") == (want_project or "") and bool(meta["sync_hidden"]) == hide:
+                    continue
+                chat = load_chat(meta["id"])
+                if not chat:
+                    continue
+                if not same_file:
+                    chat["source_mtime"] = 0
+                chat.update({"source_path": it["source_path"], "title": want_title, "project_id": want_project or "", "sync_hidden": hide})
+                sync_chat_from_disk(chat)
+                chat["source_mtime"] = chat["source_mtime"] or mtime
+                _save_chat(chat)
+                updated += 1
+            else:
+                if uid in hidden_uids or not it.get("visible", True) or not it.get("auto_import", True):
+                    continue
+                if count[provider] > limit:
+                    continue
+                if provider in active and (now - int(it.get("updated_at") or 0)) < 30:
+                    continue
+                try:
+                    _import_item(it, project_id)
+                    imported += 1
+                except Exception:
+                    continue
+        sources.drop_unused_defaults({str(m["project_id"]) for m in _chat_metas() if m["project_id"]})
+        return {"imported": imported, "updated": updated}
+    finally:
+        _sync_lock.release()
 
-    # Hent balanceret op til `limit` nyeste samtaler PR. udbyder så Claude (begge konti), Codex/GPT og Antigravity alle kommer med!
-    per_prov_count: dict[str, int] = {}
-    items: list[dict[str, Any]] = []
-    for it in all_items:
-        p = it.get("provider") or ""
-        if per_prov_count.get(p, 0) < limit:
-            per_prov_count[p] = per_prov_count.get(p, 0) + 1
-            items.append(it)
 
-    existing_by_uid: dict[str, dict[str, Any]] = {}
-    if CHATS_DIR.exists():
-        for f in CHATS_DIR.glob("*.json"):
-            try:
-                c = json.loads(f.read_text(encoding="utf-8"))
-                for owned_uid in _chat_owned_uids(c):
-                    existing_by_uid[owned_uid] = c
-            except Exception:
-                continue
-
-    projects = list_chat_projects()
-    active_providers = {str(r.get("provider") or "") for r in _ACTIVE_RUNS.values()}
-    now = int(time.time())
-
-    for it in items:
-        uid = it["uid"]
-        ex = existing_by_uid.get(uid)
-        if ex:
-            if ex.get("id") in _RUNNING_PROCS:
-                continue
-            if ex.get("imported_uid") == uid:
-                ex["source_path"] = it.get("source_path") or ex.get("source_path")
-                if it["title"] and not ex.get("custom_title") and ex.get("title") != it["title"]:
-                    ex["title"] = it["title"]
-                if not ex.get("project_id"):
-                    ex["project_id"] = infer_project_id(ex.get("cwd", ""), ex.get("title", ""), projects)
-                sync_chat_from_disk(ex)
-        else:
-            if it.get("provider") in active_providers and (now - int(it.get("updated_at") or 0)) < 30:
-                continue
-            try:
-                import_history_item(uid)
-            except Exception:
-                continue
-
-
-def auto_categorize_and_sync_all(per_provider: int = 35, recategorize_all: bool = False) -> dict[str, int]:
-    """Importerer manglende samtaler fra alle CLI'er (Claude, Codex/GPT, Antigravity) og sorterer dem i projekter."""
-    from app.chat_manager import list_chat_projects
-
-    auto_sync_latest_to_chats(limit=per_provider)
-    projects = list_chat_projects()
-    categorized = 0
-    total = 0
-    if CHATS_DIR.exists():
-        for f in CHATS_DIR.glob("*.json"):
-            try:
-                c = json.loads(f.read_text(encoding="utf-8"))
-                total += 1
-                cur = c.get("project_id") or ""
-                if recategorize_all or not cur:
-                    target = infer_project_id(c.get("cwd", ""), c.get("title", ""), projects)
-                    if target and target != cur:
-                        c["project_id"] = target
-                        _save_chat(c)
-                        categorized += 1
-            except Exception:
-                continue
-    return {"total": total, "categorized": categorized}
+def auto_categorize_and_sync_all(per_provider: int = 300, recategorize_all: bool = False) -> dict[str, int]:
+    """Knappen "Hent og sortér": henter det hele nu. Samtaler, brugeren selv har flyttet, bliver liggende."""
+    res = auto_sync_latest_to_chats(limit=per_provider)
+    return {"total": len(_chat_metas()), "categorized": res["updated"], **res}
 
 
 async def _history_sync_loop() -> None:
     await asyncio.sleep(1)
     while True:
         try:
-            await asyncio.to_thread(auto_sync_latest_to_chats, 20)
-        except Exception:
-            pass
-        await asyncio.sleep(20)
+            await asyncio.to_thread(auto_sync_latest_to_chats)
+        except Exception as exc:
+            print(f"Synkronisering fejlede: {exc!r}", flush=True)
+        await asyncio.sleep(5)
 
 
 def start_history_sync_loop() -> None:
@@ -682,7 +695,12 @@ def import_history_item(uid: str) -> dict[str, Any]:
         item = items.get(uid)
     if not item:
         raise ValueError("Samtale ikke fundet i historikken")
+    sources.unhide("uids", [uid])
+    return _import_item(item, sources.sync_projects(sources.source_projects()).get(item.get("project_key") or "", ""))
 
+
+def _import_item(item: dict[str, Any], project_id: str) -> dict[str, Any]:
+    uid = item["uid"]
     messages = _load_messages_from_source(item, max_messages=_MSG_KEEP)
     if not messages:
         messages = [{
@@ -711,9 +729,9 @@ def import_history_item(uid: str) -> dict[str, Any]:
         "provider": item["provider"],
         "model": "",
         "effort": "medium",
-        "project_id": infer_project_id(item["cwd"], item["title"]),
+        "project_id": project_id,
         "created_at": item["updated_at"],
-        "updated_at": item["updated_at"],
+        "updated_at": int(messages[-1].get("created_at") or item["updated_at"]),
         "last_provider": item["provider"],
         "provider_sessions": {item["provider"]: item["external_id"]},
         "messages": messages,

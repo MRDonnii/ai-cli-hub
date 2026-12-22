@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="da">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hent AI CLI Hub</title>
+<link rel="icon" type="image/png" href="/static/icon-192.png">
+<style>
+  :root { color-scheme:dark; --bg:#212225; --panel:#292a2d; --line:#3a3b40; --text:#ececee; --muted:#a6a8ae; }
+  * { box-sizing:border-box; }
+  body { margin:0; min-height:100dvh; display:grid; place-items:center; padding:24px; background:var(--bg); color:var(--text); font:16px/1.55 "Segoe UI Variable Text","Segoe UI",-apple-system,BlinkMacSystemFont,Inter,Roboto,sans-serif; }
+  main { width:min(460px,100%); }
+  img { width:64px; height:64px; border-radius:16px; display:block; margin-bottom:22px; }
+  h1 { margin:0 0 6px; font-size:26px; font-weight:600; line-height:1.25; text-wrap:balance; }
+  p { margin:0; color:var(--muted); }
+  .bar { height:8px; margin:26px 0 10px; border-radius:99px; background:#36373b; overflow:hidden; }
+  .bar i { display:block; height:100%; width:0; border-radius:inherit; background:var(--text); transition:width .5s ease; }
+  .row { display:flex; justify-content:space-between; gap:12px; font-size:14px; color:var(--muted); font-variant-numeric:tabular-nums; }
+  .actions { display:flex; flex-wrap:wrap; gap:10px; margin-top:26px; }
+  a.btn { min-height:44px; display:inline-flex; align-items:center; padding:0 18px; border-radius:12px; text-decoration:none; font-weight:500; color:var(--text); border:1px solid var(--line); }
+  a.main { background:var(--text); color:#18191b; border-color:transparent; }
+  a.btn:focus-visible { outline:2px solid #8ab8ff; outline-offset:2px; }
+  .note { margin-top:22px; padding-top:18px; border-top:1px solid var(--line); font-size:14px; }
+  [hidden] { display:none !important; }
+  @media (prefers-reduced-motion:reduce) { .bar i { transition:none; } }
+</style>
+</head>
+<body>
+<main>
+  <img src="/static/icon-192.png" alt="">
+  <h1 id="title" aria-live="polite">Finder den nyeste udgave</h1>
+  <p id="text">Et øjeblik.</p>
+  <div id="progress" hidden>
+    <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-labelledby="title"><i></i></div>
+    <div class="row"><span id="left"></span><span id="pct"></span></div>
+  </div>
+  <div class="actions"><a id="get" class="btn main" hidden>Hent igen</a><a class="btn" href="/">Tilbage til hubben</a></div>
+  <p id="note" class="note" hidden></p>
+</main>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const platform = location.pathname.split('/').filter(Boolean).pop();
+  const file = `/api/downloads/${encodeURIComponent(platform)}`;
+  let started = false;
+  function show(title, text, pct, left) {
+    $('title').textContent = title;
+    $('text').textContent = text;
+    $('progress').hidden = pct === undefined;
+    if (pct !== undefined) {
+      document.querySelector('.bar i').style.width = `${pct}%`;
+      document.querySelector('.bar').setAttribute('aria-valuenow', pct);
+      $('pct').textContent = `${pct} %`;
+      $('left').textContent = left || '';
+    }
+  }
+  async function tick() {
+    let wait = 15000;
+    try {
+      const res = await fetch(`${file}/status`, { credentials: 'same-origin' });
+      if (res.status === 401) { show('Log ind først', 'Gå tilbage til hubben, log ind, og prøv igen.'); return; }
+      const s = await res.json();
+      if (!res.ok) throw new Error(s.detail);
+      if (s.state === 'fetching') {
+        show('Gør appen klar', `Version ${s.version} til ${s.name} hentes til din hub.`, s.percent, 'Overførslen starter af sig selv');
+        wait = 700;
+      } else if (s.state === 'building') {
+        show('Appen bliver bygget', `Version ${s.version} til ${s.name} er på vej. Du kan lade siden stå åben.`, s.percent, `Cirka ${s.minutes_left} min. tilbage`);
+      } else if (s.state === 'ready') {
+        show('Din app er klar', `Version ${s.version} til ${s.name}, ${(s.size / 1e6).toFixed(1).replace('.', ',')} MB. Find filen i Overførsler, og åbn den.`);
+        $('get').href = file;
+        $('get').hidden = false;
+        if (s.build) { $('note').hidden = false; $('note').textContent = `Version ${s.build.version} bliver bygget lige nu og er klar om cirka ${s.build.minutes_left} min. Du kan roligt bruge denne imens.`; }
+        if (!started) { started = true; location.href = file; }
+        return;
+      } else if (s.state === 'missing') {
+        show('Appen findes ikke til dit system endnu', `Der er ingen færdig udgave til ${s.name}. Du kan bruge hubben i browseren imens. Siden tjekker selv igen.`);
+        wait = 60000;
+      } else throw new Error(s.message);
+    } catch (e) {
+      show('Appen kunne ikke hentes', `${e.message || 'Der er ingen forbindelse'}. Siden prøver selv igen.`);
+    }
+    setTimeout(tick, wait);
+  }
+  tick();
+})();
+</script>
+</body>
+</html>

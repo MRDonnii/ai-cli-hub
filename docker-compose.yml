@@ -4,6 +4,7 @@ services:
     container_name: ai-cli-hub
     hostname: ai-cli-hub
     restart: unless-stopped
+    stop_grace_period: 25s
     env_file:
       - .env
     ports:
