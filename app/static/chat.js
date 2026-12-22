@@ -825,6 +825,7 @@
   };
 
   async function sendMessage(forceNow = false) {
+    if (typeof stopVoiceRecording === 'function') stopVoiceRecording(true);
     const input = $('chat-input');
     const prompt = (input.value || '').trim();
     if (!prompt) return;
@@ -1571,9 +1572,35 @@
   let voiceStartedAt = 0;
   let voiceBaseText = '';
   let voiceBusy = false;
+  let voiceDiscardOnStop = false;
+
+  function stopVoiceRecording(discard = false) {
+    clearInterval(voiceLiveTimer);
+    clearInterval(voiceTickTimer);
+    voiceLiveTimer = null;
+    voiceTickTimer = null;
+    if (discard) {
+      voiceDiscardOnStop = true;
+      voiceChunks = [];
+      hideVoiceNotice();
+    }
+    if (voiceRecorder && voiceRecorder.state === 'recording') {
+      try { voiceRecorder.stop(); } catch {}
+    } else if (voiceStream) {
+      voiceStream.getTracks().forEach((t) => t.stop());
+      voiceStream = null;
+    }
+    const btn = $('chat-voice-btn');
+    if (btn && discard) {
+      btn.disabled = false;
+      btn.textContent = '🎤';
+      btn.style.background = '';
+      btn.style.borderColor = '';
+    }
+  }
 
   async function transcribeCurrentVoiceChunks(mime, isFinal) {
-    if (!voiceChunks.length) return;
+    if (!voiceChunks.length || voiceDiscardOnStop) return;
     if (!isFinal && voiceBusy) return;
     voiceBusy = true;
     try {
@@ -1583,6 +1610,7 @@
       const fd = new FormData();
       fd.append('file', blob, `voice.${ext}`);
       const res = await api('/api/voice/transcribe?language=da', { method: 'POST', body: fd });
+      if (voiceDiscardOnStop) return;
       const txt = (res.text || '').trim();
       const inp = $('chat-input');
       if (txt && inp) {
@@ -1593,7 +1621,7 @@
         showVoiceNotice('🎤 Ingen tale genkendt — prøv at tale lidt tættere på mikrofonen.', 3500);
       }
     } catch (err) {
-      if (isFinal) showVoiceNotice(`🎤 Fejl ved transskription: ${esc(err.message)}`, 6000);
+      if (isFinal && !voiceDiscardOnStop) showVoiceNotice(`🎤 Fejl ved transskription: ${esc(err.message)}`, 6000);
     } finally {
       voiceBusy = false;
     }
@@ -1639,6 +1667,7 @@
       : '';
 
     voiceChunks = [];
+    voiceDiscardOnStop = false;
     voiceBaseText = inp ? inp.value.trimEnd() : '';
     voiceStartedAt = Date.now();
     try {
@@ -1667,6 +1696,17 @@
       tracks.forEach((t) => t.stop());
       voiceStream = null;
       voiceRecorder = null;
+
+      if (voiceDiscardOnStop) {
+        voiceDiscardOnStop = false;
+        voiceChunks = [];
+        btn.disabled = false;
+        btn.textContent = '🎤';
+        btn.style.background = '';
+        btn.style.borderColor = '';
+        hideVoiceNotice();
+        return;
+      }
 
       // Vent kort hvis en live-chunk lige er i gang, og kør så den endelige fulde transskription
       let waited = 0;
