@@ -26,6 +26,8 @@ class MachineBody(BaseModel):
     # repr=False: koden må ikke kunne ende i en log.
     password: str = Field("", repr=False)
     store_password: bool = False
+    url: str = ""
+    api_key: str = Field("", repr=False)
     trust: bool = False
     note: str = ""
 
@@ -72,8 +74,9 @@ async def _call(fn, *args) -> Any:
         raise HTTPException(status_code=502, detail="Det gik ikke. Prøv igen.")
 
 
-async def startup() -> None:
-    for step in (mm.sync_agent_skill, vms.sync_agent_skill, vms.resume_jobs, mm.close_old_terminals):
+async def startup(first: bool = True) -> None:
+    # Terminaler fra før lukkes kun, når containeren er ny. Ellers er de stadig i brug.
+    for step in (mm.sync_agent_skill, vms.sync_agent_skill, vms.resume_jobs, *((mm.close_old_terminals,) if first else ())):
         try:
             await asyncio.to_thread(step)
         except Exception as exc:  # en fejl her må ikke holde hubben nede

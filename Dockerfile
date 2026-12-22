@@ -73,6 +73,7 @@ RUN python3 -m venv /opt/ai-cli-hub/venv \
 
 COPY app /opt/ai-cli-hub/app
 COPY --chmod=0755 bin/ /usr/local/bin/
+COPY supervisor.py BASE /opt/ai-cli-hub/
 RUN mkdir -p /opt/ai-cli-hub/app/static/vendor \
     && curl -fsSL https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js -o /opt/ai-cli-hub/app/static/vendor/xterm.js \
     && curl -fsSL https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css -o /opt/ai-cli-hub/app/static/vendor/xterm.css \
@@ -80,8 +81,9 @@ RUN mkdir -p /opt/ai-cli-hub/app/static/vendor \
     && curl -fsSL https://cdn.jsdelivr.net/npm/@xterm/addon-web-links@0.11.0/lib/addon-web-links.js -o /opt/ai-cli-hub/app/static/vendor/addon-web-links.js \
     && mkdir -p /opt/ai-cli-hub/app/static/vendor/novnc \
     && curl -fsSL https://registry.npmjs.org/@novnc/novnc/-/novnc-1.7.0.tgz | tar xz -C /opt/ai-cli-hub/app/static/vendor/novnc --strip-components=1 package/core package/vendor package/LICENSE.txt \
-    && mkdir -p /data /data/logs /workspace \
-    && chown -R aihub:aihub /opt/ai-cli-hub /data /workspace
+    && mkdir -p /data /data/logs /workspace /run/ai-hub \
+    && chown -R aihub:aihub /opt/ai-cli-hub /data /workspace /run/ai-hub \
+    && chmod 700 /run/ai-hub
 
 USER aihub
 ENV HOME=/home/aihub \
@@ -99,7 +101,5 @@ EXPOSE 8560 4400
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD curl -fsS http://127.0.0.1:8560/api/health || exit 1
 
-ENTRYPOINT ["/usr/bin/tini", "-s", "--"]
-CMD ["/opt/ai-cli-hub/venv/bin/uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8560", "--no-proxy-headers", "--timeout-graceful-shutdown", "3"]
-
-# Agenterne skal nå at lukke pænt: brug mindst 25 sekunder ved stop (docker run --stop-timeout 25).
+# The supervisor keeps the port open and runs the hub from a slot, so a new version can take over without downtime.
+ENTRYPOINT ["/usr/bin/tini", "-s", "--", "/opt/ai-cli-hub/venv/bin/python", "-P", "/opt/ai-cli-hub/supervisor.py"]

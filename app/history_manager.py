@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
-from app import sources
+from app import handover, sources
 from app.chat_manager import CHATS_DIR, _save_chat, load_chat
 
 HOME = Path(os.environ.get("HOME", "/home/aihub"))
@@ -553,23 +553,23 @@ def sync_chat_from_disk(chat: dict[str, Any]) -> dict[str, Any]:
 
 def _save_sync(chat: dict[str, Any], changes: dict[str, Any]) -> dict[str, Any]:
     """Gemmer nyt fra kilden, medmindre samtalen har ændret sig, siden den blev læst. Så er det klar til næste runde."""
-    from app.chat_manager import _ACTIVE_RUNS, _RUNNING_PROCS, CHAT_LOCK, load_chat, save_changes
+    from app.chat_manager import CHAT_LOCK, is_running, load_chat, save_changes
 
     with CHAT_LOCK:
         now = load_chat(chat["id"])
         if now is None:
             return chat
         same = [m.get("id") for m in now.get("messages", [])] == [m.get("id") for m in chat.get("messages", [])]
-        if chat["id"] in _RUNNING_PROCS or chat["id"] in _ACTIVE_RUNS or not same:
+        if is_running(chat["id"]) or not same:
             return now
         return save_changes(chat["id"], changes) or now
 
 
 def _source_changes(chat: dict[str, Any]) -> dict[str, Any]:
     """Det, der er nyt i kildefilen, uden at gemme noget."""
-    from app.chat_manager import _ACTIVE_RUNS, _RUNNING_PROCS
+    from app.chat_manager import is_running
 
-    if chat.get("id") in _RUNNING_PROCS or chat.get("id") in _ACTIVE_RUNS:
+    if is_running(str(chat.get("id"))):
         return {}
     # Overskriv ikke native multi-provider AI CLI Hub-chats med en enkelt CLI-log
     if not chat.get("imported_uid") or len(chat.get("provider_sessions") or {}) > 1 or chat.get("chat_sessions"):
@@ -650,7 +650,7 @@ def _chat_metas() -> list[dict[str, Any]]:
 
 def auto_sync_latest_to_chats(limit: int = 300) -> dict[str, int]:
     """Holder samtaler, navne og projekter ens med Claude, GPT og Google. Kører i en baggrundstråd."""
-    from app.chat_manager import _ACTIVE_RUNS, _RUNNING_PROCS, CHAT_LOCK, list_chat_projects
+    from app.chat_manager import CHAT_LOCK, get_active_runs_summary, is_running, list_chat_projects
 
     if not _sync_lock.acquire(blocking=False):
         return {"imported": 0, "updated": 0}
@@ -660,7 +660,7 @@ def auto_sync_latest_to_chats(limit: int = 300) -> dict[str, int]:
         hub_projects = list_chat_projects()
         hidden_uids = set(sources.hidden()["uids"])
         owners = {uid: m for m in _chat_metas() for uid in m["uids"]}
-        active = {str(r.get("provider") or "") for r in _ACTIVE_RUNS.values()}
+        active = {str(r.get("provider") or "") for r in get_active_runs_summary()}
         now = int(time.time())
         count: dict[str, int] = {}
         imported = updated = 0
@@ -669,7 +669,7 @@ def auto_sync_latest_to_chats(limit: int = 300) -> dict[str, int]:
             count[provider] = count.get(provider, 0) + 1
             meta = owners.get(uid)
             if meta:
-                if meta["imported_uid"] != uid or meta["id"] in _RUNNING_PROCS:
+                if meta["imported_uid"] != uid or is_running(meta["id"]):
                     continue
                 try:
                     mtime = Path(it["source_path"]).stat().st_mtime
@@ -728,7 +728,8 @@ async def _history_sync_loop() -> None:
     await asyncio.sleep(1)
     while True:
         try:
-            await asyncio.to_thread(auto_sync_latest_to_chats)
+            if handover.is_active():
+                await asyncio.to_thread(auto_sync_latest_to_chats)
         except Exception as exc:
             print(f"Synkronisering fejlede: {exc!r}", flush=True)
         await asyncio.sleep(5)

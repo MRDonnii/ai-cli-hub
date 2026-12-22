@@ -2138,8 +2138,15 @@
     if (el) el.textContent = fmtDurationMs(Date.now() - (run.startedAt || Date.now()));
   }, 250);
 
-  // Projekter følger de andre apps. En side, der har stået åben længe (fx på telefonens hjemmeskærm),
-  // genindlæser sig selv, når hubben er opdateret, men aldrig midt i en besked eller et svar.
+  // Sandt, når intet går tabt, hvis siden genindlæses: ingen kladder, filer, svar eller beskeder i kø i nogen samtale.
+  window.__chatIdle = () => {
+    const unsent = (c) => chatState.queuesByChat[c.id]?.length
+      || (c.id !== chatState.activeChatId && (chatState.draftsByChat[c.id]?.trim() || chatState.attachmentsByChat[c.id]?.length));
+    return !$('chat-input')?.value && !chatState.attachments.length && !chatState.streamingChats.size && !chatState.chats.some(unsent)
+      && document.activeElement?.closest?.('.xterm') == null;
+  };
+
+  // Projekter følger de andre apps.
   let lastSlowSync = 0;
   async function slowSync() {
     if (document.hidden || Date.now() - lastSlowSync < 10000) return;
@@ -2150,26 +2157,17 @@
         await loadChatProjects();
         renderChatThreads();
       }
-      const tag = (html) => (html.match(/shell\.js\?v=(\d+)/) || [])[1];
-      const mine = tag([...document.scripts].map((s) => s.src).join(' '));
-      const latest = tag(await (await fetch('/', { cache: 'no-store' })).text());
-      const unsent = (c) => chatState.queuesByChat[c.id]?.length
-        || (c.id !== chatState.activeChatId && (chatState.draftsByChat[c.id]?.trim() || chatState.attachmentsByChat[c.id]?.length));
-      const idle = !$('chat-input')?.value && !chatState.attachments.length && !chatState.streamingChats.size && !chatState.chats.some(unsent)
-        && document.activeElement?.closest?.('.xterm') == null && $('view-chat')?.classList.contains('active');
-      if (mine && latest && mine !== latest && idle && sessionStorage.getItem('aihub_reloaded') !== latest) {
-        sessionStorage.setItem('aihub_reloaded', latest);
-        location.reload();
-      }
     } catch {}
   }
   setInterval(slowSync, 5000);
   document.addEventListener('visibilitychange', slowSync);
 
   // Automatisk live-synk af aktiv chat, igangværende server-proces (active_run) + samtaleliste (hvert 1,5 sek)
-  let syncing = false;
+  let syncing = false, skipped = 0;
   setInterval(async () => {
     if (document.hidden || syncing) return;
+    // Uden login spørges kun hvert 15. sekund.
+    if (!$('login-screen').classList.contains('hidden') && ++skipped % 10) return;
     const chatView = $('view-chat');
     // I den nye opbygning er samtalelisten altid synlig og skal derfor altid holdes frisk.
     const listVisible = document.documentElement.classList.contains('shell');
@@ -2181,6 +2179,7 @@
         throw err;
       });
       netState(true);
+      window.__seenVersion?.(listData.version);
       const newChats = listData.chats || [];
       newChats.forEach((c) => {
         const prevCount = chatState.lastMsgCountByChat[c.id];

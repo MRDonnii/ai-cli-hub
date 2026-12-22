@@ -39,7 +39,9 @@ Open `http://localhost:8560` in your browser and log in with the credentials fro
 
 Then open **Accounts & Login** to sign in to the CLIs you use. If a CLI is missing, install it into `~/.local/bin` from **Terminal** (it is kept in `./home`).
 
-**Update:** `git pull && docker compose up -d --build`
+**Update:** press **Opdater** on the update page in the hub. The new version starts next to the old one, is tested, and then takes over. Agents, terminals and answers keep running, and the hub returns to the old version by itself if the new one fails. No access to the Docker host is needed.
+
+A few releases also change the container itself. The hub tells you when that is the case, and you then run `git pull && docker compose up -d --build` on the server. The same command is needed once when you come from a version before 4.11.
 
 ### Without Compose (e.g. Unraid)
 
@@ -57,6 +59,8 @@ Keep `--stop-timeout 25` (Unraid: put it in **Extra Parameters**). Docker otherw
 ## Machines & Docker
 
 Open **Machines** (*Maskiner*) and add a computer with its address, user and password. The hub creates its own SSH key, puts it on the machine and then no longer needs the password. You then see status, Docker containers and logs, and get a terminal. Every agent in the hub can use the machines you add, so only add those they may control.
+
+**Unraid with an API key.** Choose *Unraid: adresse og nøgle* to connect an Unraid server without SSH. Create the key in Unraid under **Settings → Management Access → API Keys**. You see status, containers and logs and can start, stop and restart containers, and your agents can use it through the `maskine` command. A key with read-only rights is enough if nothing should be changed. The key is stored only in the hub's data folder and is never shown again. Plain `http` is accepted only on a private network.
 
 **This server and test machines.** From the same page you can create Windows and Linux test machines and see their screen. They need a Linux server with Docker and hardware virtualization (`/dev/kvm`). Either add the server over SSH as above, or give the hub access to its own server:
 

@@ -3,7 +3,7 @@
 Maskinerne står i DATA_DIR/machines.json:
 [{"id": "server", "name": "Server", "ssh": "root@192.0.2.10", "docker": true, "note": "", "appdata": "/mnt/appdata"}]
 Valgfrit: "port", "os" (linux/macos/windows/other), "sudo", "password" (koden ligger i DATA_DIR/machine-secrets/<id>)
-og "kind": "local" uden "ssh" for den server, hubben selv kører på.
+og "kind": "local" uden "ssh" for den server, hubben selv kører på. "kind": "unraid" har "url", og nøglen ligger i machine-secrets.
 Adgangen er normalt SSH-nøglen i hubbens hjemmemappe. En kode står aldrig i en kommandolinje, en log eller en fejltekst.
 """
 from __future__ import annotations
@@ -24,6 +24,8 @@ from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
+
+from app import unraid
 
 HOME = Path(os.environ.get("HOME", "/home/aihub"))
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
@@ -93,6 +95,8 @@ def _valid_target(user: str, host: str) -> bool:
 def _valid(m: Any) -> bool:
     if not isinstance(m, dict) or not _ID_RE.match(str(m.get("id") or "")):
         return False
+    if m.get("kind") == "unraid":
+        return str(m.get("url") or "").startswith(("http://", "https://"))
     return m.get("kind") == "local" or _valid_target(*_split(m.get("ssh", "")))
 
 
@@ -113,6 +117,11 @@ def _get(mid: str) -> dict[str, Any]:
 
 def is_local(machine: dict[str, Any]) -> bool:
     return machine.get("kind") == "local"
+
+
+def is_unraid(machine: dict[str, Any]) -> bool:
+    """Styres gennem Unraids API med en nøgle. Der er ingen kommandolinje på den."""
+    return machine.get("kind") == "unraid"
 
 
 def local_available() -> bool:
@@ -169,6 +178,8 @@ def argv(machine: dict[str, Any], command: str = "", *, docker: bool = False, tt
     """
     if docker:
         command = _DOCKER_PATH + command
+    if is_unraid(machine):
+        raise RuntimeError(f"{machine['name']} styres med en nøgle og har ingen kommandolinje")
     if is_local(machine):
         if docker:
             return ["sudo", "-n", "sh", "-c", command]
@@ -295,7 +306,9 @@ _PROBE = {
 
 
 def _public(machine: dict[str, Any]) -> dict[str, Any]:
-    return {"id": machine["id"], "name": machine["name"], "kind": "local" if is_local(machine) else "ssh", "ssh": machine.get("ssh", ""),
+    kind = machine["kind"] if machine.get("kind") in ("local", "unraid") else "ssh"
+    return {"id": machine["id"], "name": machine["name"], "kind": kind, "ssh": machine.get("ssh", ""), "url": machine.get("url", ""),
+            "containers": bool(machine.get("docker")) or kind == "unraid",
             "port": int(machine.get("port") or 22), "os": machine.get("os") or "linux", "docker": bool(machine.get("docker")),
             "sudo": bool(machine.get("sudo")), "password": bool(machine.get("password")), "note": machine.get("note", "")}
 
@@ -303,6 +316,8 @@ def _public(machine: dict[str, Any]) -> dict[str, Any]:
 def _probe(machine: dict[str, Any]) -> dict[str, Any]:
     info = {**_public(machine), "online": False, "error": "", "error_code": "", "load": "", "uptime_hours": None, "mem": ""}
     try:
+        if is_unraid(machine):
+            return {**info, **unraid.probe(machine), "online": True}
         if is_local(machine):
             # /proc er serverens egen, også inde i hubben, så her er der ikke brug for en ekstra container.
             out = _docker(machine, "docker version --format ok >/dev/null || exit 1; " + _PROBE["linux"], 10)
@@ -415,6 +430,8 @@ def _same_machine(a: dict[str, Any], b: dict[str, Any]) -> bool:
     """Samme adresse, port og bruger. Store og små bogstaver betyder noget i brugernavne, men ikke i adresser."""
     if is_local(a) or is_local(b):
         return is_local(a) and is_local(b)
+    if is_unraid(a) or is_unraid(b):
+        return is_unraid(a) and is_unraid(b) and a["url"] == b["url"]
     (user, host), (user2, host2) = _split(a.get("ssh", "")), _split(b.get("ssh", ""))
     return user == user2 and host.lower() == host2.lower() and int(a.get("port") or 22) == int(b.get("port") or 22)
 
@@ -457,12 +474,21 @@ def add_machine(spec: dict[str, Any]) -> dict[str, Any]:
         host = _docker({**machine, "name": "Serveren"}, "docker info --format '{{.Name}}'").strip()
         return _save_machine({**machine, "name": name or _clean(host, 60) or "Denne server"} if not any(map(is_local, _load())) else machine)
 
+    if spec.get("kind") == "unraid":
+        url, key = unraid.clean_url(spec.get("url")), str(spec.get("api_key") or "").strip()
+        if not key or not key.isascii() or any(c.isspace() for c in key) or len(key) > 500:
+            raise ValueError("Skriv API-nøglen fra Unraid")
+        host = unraid.detect(url, key)
+        machine = {"name": name, "kind": "unraid", "url": url, "docker": False, "note": note, "os": "unraid"}
+        known = any(_same_machine(m, machine) for m in _load())
+        return _save_machine({**machine, "name": name or ("" if known else _clean(host, 60) or "Unraid")}, key)
+
     host, user = str(spec.get("host") or "").strip(), str(spec.get("user") or "").strip()
     if "@" in host and not user:
         user, host = _split(host)
     host = host.strip("[]")
     if not _HOST_RE.match(host) and not _IPV6_RE.match(host):
-        raise ValueError("Skriv en IP-adresse eller et navn på nettet, f.eks. 192.168.1.20")
+        raise ValueError("Skriv en IP-adresse eller et navn på nettet, f.eks. 192.168.1.50")
     if not _valid_target(user, host):
         raise ValueError("Skriv den bruger, du logger ind med på maskinen")
     port = int(spec.get("port") or 22)
@@ -532,6 +558,8 @@ def update_machine(mid: str, name: str | None, note: str | None) -> dict[str, An
 
 
 def _close_mux(machine: dict[str, Any]) -> None:
+    if not machine.get("ssh"):
+        return
     subprocess.run(["ssh", *_SSH_MUX, *(["-p", str(machine["port"])] if machine.get("port") else []), "-O", "exit", machine["ssh"]],
                    stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
 
@@ -547,7 +575,7 @@ def _forget_host(machine: dict[str, Any]) -> None:
 def trust_machine(mid: str) -> dict[str, Any]:
     """Godkender den nøgle, maskinen viser nu."""
     machine = _get(mid)
-    if not is_local(machine):
+    if not is_local(machine) and not is_unraid(machine):
         _forget_host(machine)
         try:
             _exec(machine, "exit 0", raw=True, strict="accept-new")
@@ -562,7 +590,7 @@ def remove_machine(mid: str, revoke: bool = False) -> None:
 
     machine = _get(mid)
     vms.check_idle(mid)
-    if revoke and not is_local(machine):
+    if revoke and not is_local(machine) and not is_unraid(machine):
         try:
             run(machine, _revoke_script(machine.get("os") or "linux"), raw=True, timeout=30)
         except RuntimeError as exc:
@@ -589,6 +617,8 @@ def _container_name(name: str) -> str:
 
 def list_containers(mid: str) -> list[dict[str, Any]]:
     machine = _get(mid)
+    if is_unraid(machine):
+        return sorted(unraid.containers(machine), key=lambda c: (c["state"] != "running", c["name"].lower()))
     if not machine.get("docker"):
         return []
     own = _own_container_id()
@@ -607,12 +637,16 @@ def list_containers(mid: str) -> list[dict[str, Any]]:
 
 def container_logs(mid: str, name: str, tail: int = 200) -> str:
     tail = max(10, min(2000, int(tail)))
+    if is_unraid(_get(mid)):
+        return unraid.logs(_get(mid), _container_name(name), tail)[-200_000:]
     return _docker(_get(mid), f"docker logs --tail {tail} {shlex.quote(_container_name(name))} 2>&1")[-200_000:]
 
 
 def container_action(mid: str, name: str, action: str) -> None:
     if action not in ACTIONS:
         raise ValueError("Ukendt handling")
+    if is_unraid(_get(mid)):
+        return unraid.action(_get(mid), _container_name(name), action)
     machine, own = _get(mid), _own_container_id()
     found = _container_name(name) == SELF_CONTAINER
     if own and not found:
@@ -631,6 +665,8 @@ def container_action(mid: str, name: str, action: str) -> None:
 
 def terminal_command(mid: str, container: str | None = None) -> tuple[str, str]:
     machine = _get(mid)
+    if is_unraid(machine):
+        raise ValueError("Unraid med nøgle har ingen terminal. Tilføj også serveren med SSH, hvis du vil have en.")
     if not container:
         return machine["name"], shlex.join(argv(machine, tty=True))
     name = shlex.quote(_container_name(container))
@@ -662,7 +698,10 @@ def sync_agent_skill() -> None:
     for m in _load():
         system = {"macos": " macOS.", "windows": " Windows. `maskine` kører kommandoen i PowerShell.", "other": ""}.get(m.get("os") or "", " Linux.")
         ways = f"`maskine {m['id']} \"<kommando>\"`"
-        if is_local(m):
+        if is_unraid(m):
+            ways = f"`maskine {m['id']} {unraid.HELP}`"
+            system = f" Unraid på {m['url']}, styret med en nøgle. Ingen kommandolinje, og nøglen ligger i hubben."
+        elif is_local(m):
             system = " Serveren, hubben selv kører på."
         elif not m.get("password"):
             port = f"-p {int(m['port'])} " if m.get("port") else ""
@@ -726,6 +765,8 @@ def copy(source: str, target: str) -> int:
     machine = src or dst
     if not machine or (src and dst):
         raise ValueError("Skriv `maskine kopier <fra> <til>`, hvor den ene side er `<id>:/sti`")
+    if is_unraid(machine):
+        raise ValueError(f"{machine['name']} styres med en nøgle, så der kan ikke kopieres filer")
     if not is_local(machine) and not machine.get("sudo"):
         user, host = _split(machine["ssh"])
         remote = f"{user}@{f'[{host}]' if ':' in host else host}:"
@@ -763,6 +804,8 @@ def main(args: list[str]) -> int:
     machine = _find(args[0])
     if not machine:
         raise ValueError(f"Ukendt maskine: {args[0]}. Skriv `maskine` for at se listen.")
+    if is_unraid(machine):
+        return unraid.command(machine, args[1:])
     command = " ".join(args[1:])
     if not command and not sys.stdin.isatty():
         raise ValueError(f"Skriv en kommando: maskine {machine['id']} \"<kommando>\"")

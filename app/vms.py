@@ -318,6 +318,11 @@ def forget_machine(mid: str) -> None:
             del _jobs[key]
 
 
+def working() -> bool:
+    with _jobs_lock:
+        return any(not job["done"] for job in _jobs.values())
+
+
 def check_idle(mid: str) -> None:
     with _jobs_lock:
         if any(host == mid and not job["done"] for (host, _), job in _jobs.items()):

@@ -41,6 +41,8 @@ from app.chat_manager import (
     cancel_chat,
     create_chat,
     delete_chat,
+    get_active_runs_summary,
+    stop_runs,
     delete_chat_project,
     export_chat_markdown,
     get_active_run,
@@ -56,7 +58,7 @@ from app.chat_manager import (
     update_chat_settings,
     upsert_chat_project,
 )
-from app import downloads, machines_api, ollama_manager, tailscale_manager
+from app import downloads, handover, machines_api, ollama_manager, tailscale_manager, vms
 from app.companion_manager import (
     capture_companion_screenshot,
     handle_companion_message,
@@ -65,7 +67,7 @@ from app.companion_manager import (
     send_companion_command,
     unregister_companion,
 )
-from app.cli_manager import get_accounts_status, get_cli_status, start_cli_update
+from app.cli_manager import _UPDATE_JOBS, get_accounts_status, get_cli_status, start_cli_update
 from app.history_manager import (
     auto_categorize_and_sync_all,
     auto_sync_latest_to_chats,
@@ -96,6 +98,7 @@ from app.workspace_tools import (
     test_mcp_server,
 )
 from app.rc_manager import (
+    _lock as rc_lock,
     trim_logs,
     boot_autostart_services,
     get_rc_logs,
@@ -132,27 +135,69 @@ BOOT_TIME = time.time()
 
 async def _trim_logs_loop() -> None:
     while True:
-        await asyncio.to_thread(trim_logs)
+        if handover.is_active():
+            await asyncio.to_thread(trim_logs)
         await asyncio.sleep(3600)
+
+
+# --- Livsforløb. Under vagten (supervisor.py) kalder serve.py disse, ellers gør lifespan. ---
+
+def prepare() -> None:
+    """Det, der skal være klart, før siden kan svare. Må ikke røre agenter eller andet, som en ældre udgave stadig passer."""
+    ensure_auth_initialized()
+
+
+async def start_background(first: bool = True) -> None:
+    """Alt det, kun den aktive udgave må gøre. `first`: containeren er lige startet."""
+    # Agenternes start kan vare flere sekunder, så resten venter ikke på den.
+    agents = asyncio.create_task(asyncio.to_thread(boot_autostart_services))
+    start_scheduler()
+    start_history_sync_loop()
+    tailscale_manager.start()
+    app.state.trim_logs_task = asyncio.create_task(_trim_logs_loop())
+    await machines_api.startup(first)
+    # Pre-warm tunge caches i baggrundstråd så første sidevisning er lynhurtig (<20ms)
+    warm = [asyncio.create_task(asyncio.to_thread(get_model_catalog, False)), asyncio.create_task(get_usage_overview(force_refresh=False)),
+            asyncio.create_task(asyncio.to_thread(prewarm_whisper_model))]
+    try:
+        await agents
+    except Exception as exc:
+        print(f"[AI-CLI-Hub] Agenterne kunne ikke startes: {exc}", flush=True)
+    start_rc_watch()
+    await asyncio.gather(*warm, return_exceptions=True)
+
+
+def busy_with() -> str:
+    """Opgaver, der ikke kan gives videre til en anden udgave midt i det hele."""
+    if vms.working():
+        return "En testmaskine er ved at blive lavet eller ændret"
+    if any(j.get("status") == "running" for j in _UPDATE_JOBS.values()):
+        return "Et program er ved at blive opdateret"
+    return ""
+
+
+def release_agents() -> None:
+    """Herefter må denne udgave ikke længere starte eller stoppe agenter. Venter, til det, der er i gang, er gjort færdigt."""
+    with rc_lock:
+        handover.set_active(False)
+
+
+def has_runs() -> bool:
+    return bool(get_active_runs_summary(False))
+
+
+async def stop_everything() -> None:
+    await asyncio.gather(stop_runs(), asyncio.to_thread(shutdown_rc_services))
+    await asyncio.to_thread(tailscale_manager.stop)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    ensure_auth_initialized()
-    await asyncio.to_thread(boot_autostart_services)
-    start_rc_watch()
-    start_scheduler()
-    await machines_api.startup()
-    start_history_sync_loop()
-    tailscale_manager.start()
-    _app.state.trim_logs_task = asyncio.create_task(_trim_logs_loop())
-    # Pre-warm tunge caches i baggrundstråd så første sidevisning er lynhurtig (<20ms)
-    asyncio.create_task(asyncio.to_thread(get_model_catalog, False))
-    asyncio.create_task(get_usage_overview(force_refresh=False))
-    asyncio.create_task(asyncio.to_thread(prewarm_whisper_model))
+    prepare()
+    task = asyncio.create_task(start_background())
     yield
-    await asyncio.to_thread(shutdown_rc_services)
-    await asyncio.to_thread(tailscale_manager.stop)
+    task.cancel()
+    await stop_everything()
 
 
 app = FastAPI(title="AI CLI Hub", version=APP_VERSION, lifespan=lifespan)
@@ -628,7 +673,7 @@ async def api_chat_models(refresh: bool = False, _user: str = Depends(get_curren
 
 @app.get("/api/chats")
 async def api_chats_list(_user: str = Depends(get_current_user)):
-    return {"chats": await asyncio.to_thread(list_chats)}
+    return {"chats": await asyncio.to_thread(list_chats), "version": APP_VERSION}
 
 
 @app.post("/api/chats/auto-categorize")

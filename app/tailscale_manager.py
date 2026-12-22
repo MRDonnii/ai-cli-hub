@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import tempfile
@@ -21,7 +22,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from app import auth
+from app import auth, handover
 
 DATA_DIR = auth.DATA_DIR
 SOCKET = auth.TAILSCALED_SOCKET
@@ -33,7 +34,8 @@ _LOGIN_LINK = re.compile(r"https?://\S+/(?:a|register|f)/\S+")
 router = APIRouter()
 _lock = threading.RLock()  # én ændring ad gangen
 _wake = threading.Event()
-_proc: subprocess.Popen[bytes] | None = None
+_child: subprocess.Popen[bytes] | None = None  # kun når denne udgave selv har startet den
+PID_FILE = Path(handover.RUN_DIR) / "tailscaled.pid"  # en ny udgave af hubben overtager den, der kører
 _stopping = False
 _error = ""
 _serve_link = ""
@@ -96,8 +98,18 @@ def _own_state() -> None:
         subprocess.run(["sudo", "-n", "chown", "-R", f"{uid}:{os.getgid()}", str(STATE_DIR)], check=True, capture_output=True, timeout=20)
 
 
+def _pid() -> int:
+    """Den tailscaled, hubben selv har startet, også hvis det var en tidligere udgave. 0 = ingen."""
+    try:
+        pid = int(PID_FILE.read_text())
+        parts = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)
+        return pid if parts[0].endswith("(tailscaled") and parts[1].split()[0] != "Z" else 0
+    except (OSError, ValueError, IndexError):
+        return 0
+
+
 def _start_daemon() -> None:
-    global _proc, _error
+    global _error, _child
     daemon = _bin("tailscaled")
     if not daemon:
         raise RuntimeError("Denne udgave af hubben har ikke Tailscale med. Opdatér hubben.")
@@ -107,32 +119,39 @@ def _start_daemon() -> None:
         raise RuntimeError(f"Hubben må ikke skrive i {STATE_DIR}") from exc
     LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
     with LOG_FILE.open("ab") as log:
-        _proc = subprocess.Popen([daemon, f"-statedir={STATE_DIR}", f"-socket={SOCKET}", "-tun=userspace-networking"],
+        proc = _child = subprocess.Popen([daemon, f"-statedir={STATE_DIR}", f"-socket={SOCKET}", "-tun=userspace-networking"],
                                  stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     for _ in range(40):
         if _alive():
+            PID_FILE.parent.mkdir(parents=True, exist_ok=True)
+            PID_FILE.write_text(str(proc.pid))
             _error = ""
             return
-        if _proc.poll() is not None:
+        if proc.poll() is not None:
             break
         time.sleep(0.25)
     raise RuntimeError("Tailscale startede ikke. Se logs/tailscaled.log i hubbens datamappe.")
 
 
 def _stop_daemon() -> None:
-    global _proc
-    if _proc and _proc.poll() is None:
-        _proc.terminate()
-        try:
-            _proc.wait(4)
-        except subprocess.TimeoutExpired:
-            _proc.kill()
-            _proc.wait(2)
-    _proc = None
+    global _child
+    pid = _pid()
+    if pid:
+        os.kill(pid, signal.SIGTERM)
+        for _ in range(40):
+            if not _pid():
+                break
+            time.sleep(0.1)
+        else:
+            os.kill(pid, signal.SIGKILL)
+    PID_FILE.unlink(missing_ok=True)
+    if _child:
+        _child.wait(5)
+        _child = None
 
 
 def _external() -> bool:
-    return (_proc is None or _proc.poll() is not None) and _alive()
+    return not _pid() and _alive()
 
 
 def _plain(out: str) -> str:
@@ -172,8 +191,8 @@ def _check() -> float:
     """Ét eftersyn. Svarer, hvor mange sekunder der går til det næste."""
     global _error
     with _lock:
-        if _stopping:
-            return 60
+        if _stopping or not handover.is_active():
+            return 5 if not _stopping else 60
         if not _alive():
             if not _enabled():
                 return 300

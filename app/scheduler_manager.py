@@ -9,6 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from app import handover
 from app.chat_manager import create_chat, stream_chat_turn
 from app.cli_manager import start_cli_update
 
@@ -165,6 +166,9 @@ async def run_task_now(task_id: str) -> dict[str, Any]:
 
 async def _scheduler_loop() -> None:
     while True:
+        if not handover.is_active():
+            await asyncio.sleep(1)
+            continue
         try:
             now = datetime.now()
             today = now.strftime("%Y-%m-%d")

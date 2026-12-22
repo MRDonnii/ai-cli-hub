@@ -14,7 +14,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, AsyncGenerator
 
-from app import ollama_manager
+from app import handover, ollama_manager
 from app.ollama_chat import OllamaError
 from app.skills_manager import resolve_skills_for_prompt
 
@@ -143,7 +143,19 @@ def get_active_run(chat_id: str) -> dict[str, Any] | None:
     return _ACTIVE_RUNS.get(chat_id)
 
 
-def get_active_runs_summary() -> list[dict[str, Any]]:
+def is_running(chat_id: str) -> bool:
+    """Også når det er den forrige udgave af hubben, der er ved at gøre svaret færdigt."""
+    return chat_id in _RUNNING_PROCS or chat_id in _ACTIVE_RUNS or chat_id in handover.runs_elsewhere()
+
+
+async def stop_runs() -> None:
+    """Når hubben lukkes: gem det, der er skrevet indtil nu."""
+    ids = list(_RUN_TASKS)
+    if ids:
+        await asyncio.wait([asyncio.ensure_future(cancel_and_wait(cid)) for cid in ids], timeout=5)
+
+
+def get_active_runs_summary(elsewhere: bool = True) -> list[dict[str, Any]]:
     now = time.time()
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -176,6 +188,8 @@ def get_active_runs_summary() -> list[dict[str, Any]]:
                 "step_count": 0,
                 "elapsed_s": 0,
             })
+    if elsewhere:
+        out.extend(r for cid, r in list(handover.runs_elsewhere().items()) if cid not in seen)
     return out
 
 
@@ -761,7 +775,7 @@ def list_chats() -> list[dict[str, Any]]:
             continue
         if hit[2]["sync_hidden"]:
             continue
-        items.append({**hit[2], "running": (hit[2]["id"] in _RUNNING_PROCS) or (hit[2]["id"] in _ACTIVE_RUNS)})
+        items.append({**hit[2], "running": is_running(hit[2]["id"])})
     items.sort(key=lambda x: x["updated_at"], reverse=True)
     return items
 
@@ -1023,7 +1037,7 @@ async def stream_chat_turn(
         # Browseren mistede forbindelsen og sendte igen. Beskeden er modtaget, og svaret kommer med synkroniseringen.
         yield f"data: {json.dumps({'type': 'received'})}\n\n"
         return
-    if chat_id in _RUNNING_PROCS or chat_id in _ACTIVE_RUNS:
+    if is_running(chat_id):
         yield f"data: {json.dumps({'type': 'error', 'code': 'busy', 'message': 'Der kører allerede et svar i denne chat'})}\n\n"
         return
 

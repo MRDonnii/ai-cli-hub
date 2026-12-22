@@ -14,6 +14,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+from app import handover
+
 HOME = Path(os.environ.get("HOME", "/home/aihub"))
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
 LOG_DIR = DATA_DIR / "logs"
@@ -333,8 +335,13 @@ def start_rc_service(service_id: str) -> dict[str, Any]:
         return _start_rc_service(service_id)
 
 
+def _done() -> bool:
+    """Hubben lukker, eller en nyere udgave passer nu agenterne."""
+    return _shutdown.is_set() or not handover.is_active()
+
+
 def _start_rc_service(service_id: str) -> dict[str, Any]:
-    if _shutdown.is_set():
+    if _done():
         raise RuntimeError("Hubben er ved at lukke")
     services = {s["id"]: s for s in _discover_services()}
     svc = services.get(service_id)
@@ -379,6 +386,8 @@ def _start_rc_service(service_id: str) -> dict[str, Any]:
 
 def stop_rc_service(service_id: str) -> dict[str, Any]:
     with _lock:
+        if _done():
+            raise RuntimeError("Hubben er ved at skifte version. Prøv igen.")
         # Husk, at brugeren selv har stoppet den, så den ikke starter igen af sig selv.
         _update_state(service_id, stopped=True)
         _fails.pop(service_id, None)
@@ -391,6 +400,8 @@ def stop_rc_service(service_id: str) -> dict[str, Any]:
 def restart_running_services() -> dict[str, Any]:
     """Lukker alle kørende agenter pænt og starter dem igen, så de bruger den nyeste version."""
     with _lock:
+        if _done():
+            raise RuntimeError("Hubben er ved at skifte version. Prøv igen.")
         services = [s for s in list_rc_services() if s["running"] and s["installed"]]
         if any(s["id"] == "agy-remote-control" for s in services):
             _agy_stop()
@@ -460,7 +471,7 @@ def boot_autostart_services() -> None:
         if not svc or not st.get("autostart") or not _is_installed(svc):
             continue
         with _lock:
-            if _shutdown.is_set():
+            if _done():
                 return
             st = _load_state().get(sid, {})  # kan være ændret, mens vi ventede på låsen
             if st.get("stopped") or not st.get("autostart"):
@@ -526,7 +537,7 @@ def reconnect_lost_services() -> None:
             continue
         with _lock:
             # Brugeren kan have stoppet eller startet den, mens vi ventede på låsen.
-            if _shutdown.is_set() or sid not in _lost or _load_state().get(sid, {}).get("stopped") or _connection(f"{RC_PREFIX}{sid}") != "lost":
+            if _done() or sid not in _lost or _load_state().get(sid, {}).get("stopped") or _connection(f"{RC_PREFIX}{sid}") != "lost":
                 continue
             print(f"[AI-CLI-Hub] {sid} har været uden forbindelse i {int(now - _lost.pop(sid))} s. Starter den igen.", flush=True)
             _lost_wait[sid] = min(wait * 2, MAX_LOST_WAIT_S)
@@ -540,6 +551,8 @@ def start_rc_watch() -> None:
     """Hvert halve minut: start agenter, der er stoppet af sig selv, og genopret tabte forbindelser."""
     def _loop() -> None:
         while not _shutdown.wait(RETRY_S):
+            if not handover.is_active():
+                continue
             try:
                 boot_autostart_services()
                 reconnect_lost_services()

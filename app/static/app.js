@@ -357,6 +357,21 @@
     });
   }
 
+  // Er hubben skiftet til en ny version, hentes siden igen, så snart det ikke forstyrrer.
+  let pageVersion = '';
+  let lastTouch = Date.now();
+  for (const ev of ['keydown', 'pointerdown', 'wheel', 'touchmove']) window.addEventListener(ev, () => { lastTouch = Date.now(); }, { passive: true, capture: true });
+  const calm = () => (document.hidden || Date.now() - lastTouch > 45000)
+    && window.__chatIdle?.() !== false && !document.querySelector('dialog[open], .modal:not(.hidden), .upd-modal:not(.hidden)')
+    && ![...document.querySelectorAll('textarea, input[type="text"], input[type="password"]')].some((f) => f.offsetParent && f.value.trim())
+    && !(state.ws && state.ws.readyState === WebSocket.OPEN && !document.hidden);
+  // Kaldes med versionen, hver gang samtalelisten er hentet.
+  window.__seenVersion = (version) => {
+    if (!version) return;
+    if (!pageVersion) pageVersion = version;
+    else if (version !== pageVersion && calm()) location.reload();
+  };
+
   // Tilbage fra dvale eller på nettet igen: forbind med det samme i stedet for at vente på næste forsøg.
   const wakeTerminal = () => {
     if (!document.hidden && state.termConnect && state.ws?.readyState === WebSocket.CLOSED) state.termConnect();
@@ -420,7 +435,9 @@
           <span class="badge ${badgeCls}">${esc(badgeTxt)}</span>
         </div>
     `;
-    if (agents.length && !waiting) {
+    if (info.no_downtime) {
+      html += '<div class="muted" style="font-size:12px;">Opdateringen sker uden nedetid. Agenter og terminaler kører videre, og svar, der er i gang, bliver gjort færdige.</div>';
+    } else if (agents.length && !waiting) {
       html += `<div class="muted" style="font-size:12px;color:#fbbf24;">⚠️ ${agents.length} aktiv(e) agent(er) arbejder lige nu — sikkerheds-guard beskytter mod utilsigtet genstart.</div>`;
     }
     if (waiting) {
@@ -501,6 +518,8 @@
       }
       if (st.job?.status === 'running' || st.job?.status === 'waiting_for_agents') {
         setTimeout(() => pollHubUpdateStatus(prevVersion), 1500);
+      } else if (st.current_version && prevVersion && st.current_version !== prevVersion) {
+        startHubReconnectPoll(prevVersion);
       } else if (st.job?.status === 'restarting') {
         startHubReconnectPoll(prevVersion);
       }
@@ -573,11 +592,12 @@
       const fresh = await api(`/api/hub/update?refresh=false&channel=${encodeURIComponent(ch)}`);
       hubUpdInfo = fresh;
       renderHubUpdateBox(fresh);
-      if (fresh.active_agents && fresh.active_agents.length > 0) {
+      if (!fresh.no_downtime && fresh.active_agents && fresh.active_agents.length > 0) {
         openUpdateGuardModal(fresh.active_agents, source);
         return;
       }
     } catch {}
+    if (hubUpdInfo?.no_downtime) return executeHubUpdate(source, 'wait');
     const { sessions = [] } = await api('/api/sessions').catch(() => ({}));
     const open = sessions.length ? `De ${sessions.length} åbne terminaler bliver lukket.` : 'Åbne terminaler bliver lukket.';
     if (!confirm(`${source === 'local' ? 'Genbyg' : 'Opdatér'} og genstart hubben nu?\n\nAlle samtaler bliver gemt. ${open} Remote Control-agenterne stopper kort og starter igen af sig selv.`)) return;

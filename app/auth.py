@@ -16,6 +16,8 @@ import httpx
 from fastapi import HTTPException, Request, WebSocket
 from fastapi.requests import HTTPConnection
 
+from app.handover import RELAY_FLAG
+
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
 AUTH_FILE = DATA_DIR / "auth.json"
 SESSION_COOKIE = "ai_hub_session"
@@ -246,6 +248,8 @@ def _check_tailscale_sso(conn: HTTPConnection) -> str | None:
 
 
 def get_current_user(request: Request) -> str:
+    if request.scope.get(RELAY_FLAG):  # kommer over den private socket fra en nyere udgave, som har tjekket login
+        return "hub"
     ts_user = _check_tailscale_sso(request)
     if ts_user:
         return ts_user

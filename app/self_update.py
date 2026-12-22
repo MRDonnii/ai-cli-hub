@@ -14,7 +14,9 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-APP_VERSION = "4.10.3"
+from app import slots
+
+APP_VERSION = "4.11.1"
 
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
 STATUS_FILE = DATA_DIR / "self_update.json"
@@ -93,7 +95,14 @@ def _current_job() -> dict[str, Any]:
     return job
 
 
+def _own_source() -> bool:
+    """Ligger kildekoden på værten, hvor hubben kan nå den? Ellers hentes nye versioner kun fra GitHub."""
+    return bool(DOCKER_HOST_SSH and HOST_SRC_DIR) and CONTAINER_SRC_DIR.is_dir()
+
+
 def _detect_local_src_version() -> str | None:
+    if not _own_source():
+        return None
     cand = CONTAINER_SRC_DIR / "app" / "self_update.py"
     if cand.is_file():
         m = re.search(r'^APP_VERSION\s*=\s*"([^"]+)"', cand.read_text(encoding="utf-8", errors="replace"), re.M)
@@ -108,7 +117,14 @@ def _detect_local_src_version() -> str | None:
 
 
 def _detect_update_mode() -> str:
-    if DOCKER_HOST_SSH and HOST_SRC_DIR and CONTAINER_SRC_DIR.is_dir():
+    """slots: skift uden nedetid. host_ssh_build: byg billedet på værten og genstart. Ellers skal det gøres i hånden."""
+    if slots.supervised():
+        return "slots"
+    return _rebuild_mode()
+
+
+def _rebuild_mode() -> str:
+    if _own_source():
         try:
             p = subprocess.run(
                 ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=2", DOCKER_HOST_SSH, "echo ok"],
@@ -209,7 +225,8 @@ def check_hub_update(force_refresh: bool = False, channel: str = "beta") -> dict
         "repo": GITHUB_REPO,
         "channel": ch,
         "mode": mode,
-        "can_self_update": mode in ("host_ssh_build",),
+        "can_self_update": mode in ("slots", "host_ssh_build"),
+        "no_downtime": mode == "slots",
         "active_agents": _get_active_agents(),
         "job": job,
     }
@@ -220,55 +237,47 @@ def get_update_job_status() -> dict[str, Any]:
     return {"current_version": APP_VERSION, "active_agents": _get_active_agents(), "job": job}
 
 
-def _apply_github_tarball_to_src(tarball_url: str, log_lines: list[str]) -> None:
+def _download_release(tarball_url: str, target: Path) -> Path:
+    """Henter og pakker en udgivelse fra GitHub ud. Svarer med mappen, kildekoden ligger i."""
+    tgz_path = target / "release.tar.gz"
+    req = urllib.request.Request(tarball_url, headers={"User-Agent": f"AI-CLI-Hub/{APP_VERSION}"})
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        tgz_path.write_bytes(resp.read())
+    extract_dir = target / "extracted"
+    with tarfile.open(tgz_path, "r:gz") as tf:
+        tf.extractall(extract_dir, filter="data")
+    roots = [p for p in extract_dir.iterdir() if p.is_dir()]
+    if not roots or not (roots[0] / "app").is_dir():
+        raise RuntimeError("Udgivelsen kunne ikke pakkes ud")
+    return roots[0]
+
+
+def _apply_release_to_src(rel_root: Path, log_lines: list[str]) -> None:
+    """Lægger udgivelsen over i kildemappen på værten. Den gamle gemmes først."""
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
     ts = time.strftime("%Y%m%d-%H%M%S")
     backup_path = BACKUP_DIR / f"src-v{APP_VERSION}-{ts}.tar.gz"
     with tarfile.open(backup_path, "w:gz") as tf:
         tf.add(CONTAINER_SRC_DIR / "app", arcname="app")
     log_lines.append(f"✓ Backup gemt: {backup_path.name}")
+    for ob in sorted(BACKUP_DIR.glob("src-*.tar.gz"), key=lambda p: p.stat().st_mtime, reverse=True)[5:]:
+        ob.unlink(missing_ok=True)
 
-    old_backups = sorted(BACKUP_DIR.glob("src-*.tar.gz"), key=lambda p: p.stat().st_mtime, reverse=True)
-    for ob in old_backups[5:]:
-        try:
-            ob.unlink()
-        except OSError:
-            pass
-
-    with tempfile.TemporaryDirectory(prefix="aihub-upd-") as tmpdir:
-        tgz_path = Path(tmpdir) / "release.tar.gz"
-        req = urllib.request.Request(tarball_url, headers={"User-Agent": f"AI-CLI-Hub/{APP_VERSION}"})
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            tgz_path.write_bytes(resp.read())
-
-        extract_dir = Path(tmpdir) / "extracted"
-        with tarfile.open(tgz_path, "r:gz") as tf:
-            tf.extractall(extract_dir)
-
-        roots = [p for p in extract_dir.iterdir() if p.is_dir()]
-        if not roots:
-            raise RuntimeError("Kunne ikke udpakke release-arkiv")
-        rel_app = roots[0] / "app"
-        if not rel_app.is_dir():
-            raise RuntimeError("Release-arkiv mangler app/-mappe")
-
-        updated_count = 0
-        for src_file in rel_app.rglob("*"):
-            if not src_file.is_file() or "__pycache__" in src_file.parts:
-                continue
-            rel_path = src_file.relative_to(rel_app)
-            dst_file = CONTAINER_SRC_DIR / "app" / rel_path
-            dst_file.parent.mkdir(parents=True, exist_ok=True)
-            dst_file.write_bytes(src_file.read_bytes())
-            updated_count += 1
-
-        log_lines.append(f"✓ Opdaterede {updated_count} kildefiler fra GitHub-release")
-        # Dockerfile og hjælpeprogrammer hører til udgivelsen. docker-compose.yml og .env er dine egne og røres ikke.
-        for name in ("Dockerfile", *(f"bin/{p.name}" for p in (roots[0] / "bin").glob("*"))):
-            if (roots[0] / name).is_file():
-                (CONTAINER_SRC_DIR / name).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(roots[0] / name, CONTAINER_SRC_DIR / name)
-        _add_requirements(roots[0] / "requirements.txt", log_lines)
+    updated_count = 0
+    for src_file in (rel_root / "app").rglob("*"):
+        if not src_file.is_file() or "__pycache__" in src_file.parts:
+            continue
+        dst_file = CONTAINER_SRC_DIR / "app" / src_file.relative_to(rel_root / "app")
+        dst_file.parent.mkdir(parents=True, exist_ok=True)
+        dst_file.write_bytes(src_file.read_bytes())
+        updated_count += 1
+    log_lines.append(f"✓ Opdaterede {updated_count} kildefiler fra GitHub-release")
+    # Dockerfile og hjælpeprogrammer hører til udgivelsen. docker-compose.yml og .env er dine egne og røres ikke.
+    for name in ("Dockerfile", "supervisor.py", "BASE", *(f"bin/{p.name}" for p in (rel_root / "bin").glob("*"))):
+        if (rel_root / name).is_file():
+            (CONTAINER_SRC_DIR / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(rel_root / name, CONTAINER_SRC_DIR / name)
+    _add_requirements(rel_root / "requirements.txt", log_lines)
 
 
 def _add_requirements(new_file: Path, log_lines: list[str]) -> None:
@@ -283,6 +292,29 @@ def _add_requirements(new_file: Path, log_lines: list[str]) -> None:
     if missing:
         own_file.write_text(own.rstrip("\n") + "\n" + "\n".join(missing) + "\n", encoding="utf-8")
         log_lines.append(f"✓ Nye pakker: {', '.join(missing)}")
+
+
+async def _switch_without_downtime(root: Path, say: Any, save: Any) -> None:
+    """Den nye udgave starter ved siden af. Svar, der er i gang, gøres færdige af den gamle, og agenterne kører videre."""
+    save("running", "Gør den nye version klar...")
+    slot = await asyncio.to_thread(slots.prepare, root, say)
+    new_version = slots.version_of(slot)
+    say(f"Starter {new_version} ved siden af {APP_VERSION}...")
+    while True:
+        save("running", "Prøver den nye version, før der skiftes...")
+        # Lykkes det, kører denne udgave kun videre for at gøre sine svar færdige. Derfor gemmes resultatet med det samme.
+        res = await asyncio.to_thread(slots.switch, slot)
+        if res.get("ok"):
+            say(f"✓ Skiftet til {new_version} uden nedetid")
+            save("done", f"Opdateret og kører nu v{new_version}", new_version=new_version)
+            return
+        if not res.get("busy"):
+            raise RuntimeError(f"{res.get('error') or 'ukendt fejl'}. Hubben kører stadig v{APP_VERSION}")
+        if _CANCEL_WAITING:
+            save("idle", "Opdateringen blev annulleret")
+            return
+        save("running", f"Venter: {res.get('error')}")
+        await asyncio.sleep(3)
 
 
 async def _run_self_update_worker(source: str, channel: str, restart_policy: str = "wait") -> None:
@@ -311,15 +343,30 @@ async def _run_self_update_worker(source: str, channel: str, restart_policy: str
                 "Automatisk selv-opdatering kræver host-adgang. Kør i stedet: git pull && docker compose up -d --build"
             )
 
+        say = lambda text: log_lines.append(f"[{time.strftime('%H:%M:%S')}] {text}")
+        own_src = _own_source()
         rel = await asyncio.to_thread(_fetch_latest_github_release, channel, True)
-        if source == "github" or (source == "auto" and info["github_update_available"] and not info["local_rebuild_available"]):
-            if not rel.get("tarball_url"):
-                raise RuntimeError(rel.get("fetch_error") or "Ingen release-pakke fundet på GitHub")
-            log_lines.append(f"[{time.strftime('%H:%M:%S')}] Henter {rel['latest_tag']} fra GitHub ({GITHUB_REPO})...")
-            _save("running", f"Henter {rel['latest_tag']}...")
-            await asyncio.to_thread(_apply_github_tarball_to_src, rel["tarball_url"], log_lines)
-        else:
-            log_lines.append(f"[{time.strftime('%H:%M:%S')}] Bygger direkte fra lokal kildekode ({HOST_SRC_DIR})...")
+        with tempfile.TemporaryDirectory(prefix="aihub-upd-") as tmpdir:
+            if source == "github" or not own_src or (source == "auto" and info["github_update_available"] and not info["local_rebuild_available"]):
+                if not rel.get("tarball_url"):
+                    raise RuntimeError(rel.get("fetch_error") or "Ingen release-pakke fundet på GitHub")
+                say(f"Henter {rel['latest_tag']} fra GitHub ({GITHUB_REPO})...")
+                _save("running", f"Henter {rel['latest_tag']}...")
+                root = await asyncio.to_thread(_download_release, rel["tarball_url"], Path(tmpdir))
+                if own_src:
+                    await asyncio.to_thread(_apply_release_to_src, root, log_lines)
+                    root = CONTAINER_SRC_DIR
+            else:
+                say(f"Bruger den lokale kildekode ({HOST_SRC_DIR})...")
+                root = CONTAINER_SRC_DIR
+            if info["mode"] == "slots":
+                try:
+                    await _switch_without_downtime(root, say, _save)
+                    return
+                except slots.NeedsRebuild as exc:
+                    if await asyncio.to_thread(_rebuild_mode) != "host_ssh_build":
+                        raise RuntimeError(f"{exc} Kør på serveren: git pull && docker compose up -d --build")
+                    say(str(exc))
 
         _save("running", "Bygger nyt Docker-image...")
         log_lines.append(f"[{time.strftime('%H:%M:%S')}] Bygger {NEW_IMAGE} på værten...")
@@ -388,7 +435,7 @@ async def start_hub_self_update(source: str = "auto", channel: str = "beta", res
         return {"blocked": False, "active_agents": _get_active_agents(), "job": cur}
     policy = restart_policy if restart_policy in ("ask", "wait", "force") else "ask"
     active = _get_active_agents()
-    if policy == "ask" and active:
+    if policy == "ask" and active and not await asyncio.to_thread(slots.supervised):
         return {"blocked": True, "active_agents": active, "job": cur}
     src = source if source in ("auto", "github", "local") else "auto"
     ch = "stable" if channel == "stable" else "beta"

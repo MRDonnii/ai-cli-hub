@@ -1,0 +1,167 @@
+"""Overlevering mellem to udgaver af hubben, der kører samtidig under et skift.
+
+Kun den aktive udgave tager imod nye kald og passer baggrundsopgaverne. Den gamle gør sine svar færdige imens.
+Kald om en samtale, den gamle stadig svarer i, sendes videre til den over dens private socket.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+from typing import Any
+from urllib.parse import quote
+
+import httpx
+
+RUN_DIR = os.environ.get("AI_HUB_RUN_DIR", "/run/ai-hub")
+RELAY_FLAG = "aihub_relay"  # sættes kun af den private socket, aldrig ud fra noget i selve kaldet
+
+_active = True  # uden vagten (f.eks. i en prøve) er der kun én udgave, og den er altid aktiv
+_old = ""
+_client: httpx.AsyncClient | None = None
+_elsewhere: dict[str, dict[str, Any]] = {}  # samtaler, den gamle udgave stadig svarer i
+_CHAT = re.compile(r"^/api/chats/([^/]+)(/.*)?$")
+
+
+def is_active() -> bool:
+    return _active
+
+
+def set_active(on: bool) -> None:
+    global _active
+    _active = on
+
+
+def runs_elsewhere() -> dict[str, dict[str, Any]]:
+    return _elsewhere
+
+
+def follow(old: str) -> None:
+    """Begynder at sende kald videre til den udgave, der lige har sluppet."""
+    global _old, _client, _elsewhere
+    _old = old
+    _elsewhere = {}
+    _client = httpx.AsyncClient(transport=httpx.AsyncHTTPTransport(uds=old), base_url="http://hub", timeout=httpx.Timeout(10, read=None)) if old else None
+
+
+async def refresh() -> bool:
+    """Spørger den gamle, hvilke svar den er i gang med. False, når den er lukket."""
+    global _elsewhere, _client, _old
+    if not _client:
+        return False
+    try:
+        res = await _client.get("/_handover/runs", timeout=5)
+        _elsewhere = {r["chat_id"]: r for r in res.json()["runs"]}
+        return True
+    except httpx.ConnectError:
+        _elsewhere, _client, _old = {}, None, ""
+        return False
+    except (httpx.HTTPError, ValueError, KeyError):
+        return True
+
+
+async def watch() -> None:
+    while await refresh():
+        await asyncio.sleep(1)
+
+
+class Relay:
+    """Yderst på den offentlige side. Alt andet end samtaler, der er i gang et andet sted, går lige igennem."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        found = _CHAT.match(scope.get("path", "")) if _client and scope["type"] == "http" else None
+        if found and found.group(1) in _elsewhere:
+            await refresh()  # er svaret lige blevet færdigt, klarer denne udgave selv resten
+            if _client and found.group(1) in _elsewhere and await self._allowed(scope):
+                try:
+                    return await self._forward(scope, receive, send)
+                except httpx.ConnectError:
+                    pass
+        await self.app(scope, receive, send)
+
+    @staticmethod
+    async def _allowed(scope: dict[str, Any]) -> bool:
+        from fastapi import HTTPException, Request
+
+        from app.auth import get_current_user
+        try:
+            await asyncio.to_thread(get_current_user, Request(scope))
+            return True
+        except HTTPException:
+            return False  # den almindelige vej svarer med den rigtige fejl
+
+    async def _forward(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        assert _client
+        body = b""
+        while True:
+            msg = await receive()
+            if msg["type"] == "http.disconnect":
+                return
+            body += msg.get("body", b"")
+            if not msg.get("more_body"):
+                break
+        keep = [(k, v) for k, v in scope["headers"] if k in (b"content-type", b"accept")]
+        url = quote(scope["path"], safe="/%:@") + (f"?{scope['query_string'].decode('latin-1')}" if scope.get("query_string") else "")
+        req = _client.build_request(scope["method"], url, headers=keep, content=body)
+        res = await _client.send(req, stream=True)
+
+        async def pump() -> None:
+            await send({"type": "http.response.start", "status": res.status_code,
+                        "headers": [(k.lower(), v) for k, v in res.headers.raw if k.lower() not in (b"transfer-encoding", b"connection", b"content-encoding", b"content-length")]})
+            async for part in res.aiter_bytes():
+                await send({"type": "http.response.body", "body": part, "more_body": True})
+            await send({"type": "http.response.body", "body": b""})
+
+        async def gone() -> None:
+            while (await receive())["type"] != "http.disconnect":
+                pass
+
+        jobs = [asyncio.create_task(pump()), asyncio.create_task(gone())]
+        try:
+            done, _ = await asyncio.wait(jobs, return_when=asyncio.FIRST_COMPLETED)
+            for job in done:
+                job.result()
+        finally:
+            for job in jobs:
+                job.cancel()
+            await res.aclose()
+
+
+class Private:
+    """Den private socket: kun vagten og den nye udgave kan nå den. Derfor er kaldene allerede godkendt."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope["type"] == "http" and scope["path"] == "/_handover/runs":
+            from app.chat_manager import get_active_runs_summary
+            data = json.dumps({"runs": await asyncio.to_thread(get_active_runs_summary, False)}).encode()
+            await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"application/json")]})
+            await send({"type": "http.response.body", "body": data})
+            return
+        await self.app({**scope, RELAY_FLAG: True}, receive, send)
+
+
+# --- Vagten ---
+
+def ask(cmd: str, timeout: float = 240, **extra: Any) -> dict[str, Any]:
+    """Taler med hubbens vagt. {} når hubben kører uden."""
+    import socket
+
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(timeout)
+    try:
+        s.connect(f"{RUN_DIR}/control.sock")
+        with s.makefile("rw", encoding="utf-8") as f:
+            f.write(json.dumps({"cmd": cmd, **extra}) + "\n")
+            f.flush()
+            return dict(json.loads(f.readline()))
+    except (OSError, ValueError):
+        return {}
+    finally:
+        s.close()

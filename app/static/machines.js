@@ -282,7 +282,7 @@
 
   // --- Maskiner ---
 
-  const OS = { linux: 'Linux', macos: 'Mac', windows: 'Windows' };
+  const OS = { linux: 'Linux', macos: 'Mac', windows: 'Windows', unraid: 'Unraid med nøgle' };
 
   function uptime(hours) {
     if (typeof hours !== 'number') return 'Tændt';
@@ -291,13 +291,13 @@
   }
 
   function machineCard(m) {
-    const facts = [m.kind === 'local' ? 'Serveren, hubben kører på' : `${m.ssh}${m.port && m.port !== 22 ? `:${m.port}` : ''}`, OS[m.os], m.online && m.mem ? `Hukommelse ${m.mem.replaceAll('.', ',')}` : null].filter(Boolean);
+    const facts = [m.kind === 'local' ? 'Serveren, hubben kører på' : m.kind === 'unraid' ? m.url : `${m.ssh}${m.port && m.port !== 22 ? `:${m.port}` : ''}`, OS[m.os], m.online && m.mem ? `Hukommelse ${m.mem.replaceAll('.', ',')}` : null].filter(Boolean);
     const actions = [];
     if (!m.online && m.error_code === 'host_changed') actions.push(button('Godkend maskinen igen', () => trust(m), { key: `trust ${m.id}`, name: m.name }));
     else if (!m.online && m.error_code === 'auth') actions.push(button('Giv adgang igen', () => addMachine(m), { key: `access ${m.id}`, name: m.name }));
-    else if (m.online) actions.push(button('Terminal', () => openTerminal(`/api/machines/${enc(m.id)}/terminal`, { container: null }), { key: `term ${m.id}`, name: m.name }));
-    if (m.docker && m.online) actions.push(button('Containere', () => showContainers(m.id), { key: `cont ${m.id}`, name: m.name }));
-    actions.push(moreButton(m.name, `more ${m.id}`, () => [['Omdøb', () => rename(m)], ['Fjern', () => remove(m), { danger: true }]]));
+    else if (m.online && m.kind !== 'unraid') actions.push(button('Terminal', () => openTerminal(`/api/machines/${enc(m.id)}/terminal`, { container: null }), { key: `term ${m.id}`, name: m.name }));
+    if (m.containers && m.online) actions.push(button('Containere', () => showContainers(m.id), { key: `cont ${m.id}`, name: m.name }));
+    actions.push(moreButton(m.name, `more ${m.id}`, () => [['Omdøb', () => rename(m)], ...(m.kind === 'unraid' ? [['Skift nøgle', () => addMachine(m)]] : []), ['Fjern', () => remove(m), { danger: true }]]));
     return el('div', 'card mach-card',
       el('div', 'mach-card-head', el('div', 'card-title', m.name), m.online ? status('ok', uptime(m.uptime_hours)) : status('off', 'Kan ikke nås')),
       el('div', 'mach-facts', facts.join(' · ')),
@@ -337,7 +337,8 @@
       S.fetched = 0;
       loop();
     }, true);
-    if (m.kind !== 'local') ui.body.append(revoke.box);
+    if (m.kind === 'ssh') ui.body.append(revoke.box);
+    if (m.kind === 'unraid') ui.body.append(note('Nøglen slettes i hubben. Du kan også slette den i Unraid under API Keys.', 'muted'));
   }
 
   async function added(ui, m) {
@@ -347,25 +348,40 @@
     ui.title.textContent = `${m.name} er klar`;
     ui.done([
       note('Alle dine agenter kan nu bruge den.'),
+      m.kind === 'unraid' ? note('Du kan se og styre dens containere her på siden.', 'muted') : null,
       m.docker ? note('Den har Docker, så du kan også lave testmaskiner på den.', 'muted') : null,
     ].filter(Boolean));
   }
 
   // old er en maskine, hubben har mistet adgangen til. Den bliver opdateret, ikke lagt ind to gange.
   function addMachine(old) {
+    const kind = select('Forbind med', [['ssh', 'SSH: bruger og kode'], ['unraid', 'Unraid: adresse og nøgle']], old?.kind === 'unraid' ? 'unraid' : 'ssh');
+    const isUnraid = () => kind.value === 'unraid';
     const [, u, h] = old?.ssh?.match(/^(.*)@([^@]*)$/) || [];
     const name = field('Navn', { value: old?.name || '', placeholder: 'F.eks. Kiosk', maxLength: 60 });
-    const host = field('IP eller adresse', { value: h || '', placeholder: 'F.eks. 192.168.1.20', inputMode: 'url' });
+    const host = field('IP eller adresse', { value: h || '', placeholder: 'F.eks. 192.168.1.50', inputMode: 'url' });
     const user = field('Bruger', { value: u || '', placeholder: 'F.eks. root' });
     const pass = field('Kode', { type: 'password', autocomplete: 'new-password' }, 'Bruges én gang til at give hubben sin egen adgang. Koden gemmes ikke.');
     const port = field('Port', { value: String(old?.port || 22), inputMode: 'numeric' });
     const text = field('Note', { value: old?.note || '', maxLength: 200 }, 'Kan ses af dine agenter, f.eks. hvad maskinen bruges til.');
+    const url = field('Adresse', { value: old?.url || '', placeholder: 'F.eks. 192.168.1.50 eller https://unraid.eksempel.dk', inputMode: 'url' });
+    const key = field('API-nøgle', { type: 'password', autocomplete: 'new-password' }, 'Laves i Unraid under Settings → Management Access → API Keys. Den gemmes i hubben og vises ikke igen.');
     const extra = el('div', 'mach-extra');
     let store = '';
     let trusted = ''; // den adresse, der er spurgt om, så et ja ikke kan gælde en anden maskine
     const target = () => [user, host, port].map((f) => f.value.trim()).join(' ');
 
+    const submitUnraid = async (ui) => {
+      const missing = [[url, 'Skriv adressen på din Unraid.'], [key, 'Skriv API-nøglen.']].find(([f]) => !f.value.trim());
+      if (missing) { missing[0].focus(); throw new Error(missing[1]); }
+      ui.say('Prøver nøglen.', 'work');
+      const { machine: m } = await api('/api/machines', { kind: 'unraid', name: name.value.trim(), url: url.value.trim(), api_key: key.value.trim(), note: text.value.trim() });
+      await added(ui, m);
+      return 'bliv';
+    };
+
     const submit = async (ui) => {
+      if (isUnraid()) return submitUnraid(ui);
       const missing = [[host, 'Skriv maskinens adresse.'], [user, 'Skriv brugeren på maskinen.']].find(([f]) => !f.value.trim());
       if (missing) { missing[0].focus(); throw new Error(missing[1]); }
       if (!/^\d{1,5}$/.test(port.value.trim()) || +port.value < 1 || +port.value > 65535) { folded.open = true; port.focus(); throw new Error('Porten skal være et tal mellem 1 og 65535.'); }
@@ -411,9 +427,16 @@
     const once = pass.box.querySelector('.mach-hint');
     const reset = () => { once.classList.remove('hidden'); store = ''; trusted = ''; ui.ok.textContent = label; extra.replaceChildren(); };
     const folded = fold('Flere valg', port.box, text.box);
-    ui.body.append(name.box, host.box, user.box, pass.box, folded, extra);
+    const show = () => {
+      for (const f of [host, user, pass, port]) f.box.classList.toggle('hidden', isUnraid());
+      for (const f of [url, key]) f.box.classList.toggle('hidden', !isUnraid());
+    };
+    kind.addEventListener('change', () => { reset(); ui.say(''); show(); });
+    if (old) { kind.box.classList.add('hidden'); url.readOnly = !!old.url; }
+    ui.body.append(kind.box, name.box, host.box, user.box, pass.box, url.box, key.box, folded, extra);
+    show();
     ui.body.addEventListener('input', () => { if (store || trusted) reset(); });
-    (old ? pass : name).focus();
+    (old ? (isUnraid() ? key : pass) : name).focus();
   }
 
   const useLocal = () => ask('Brug denne server?', 'Dine agenter kan så styre Docker og køre kommandoer på den server, hubben kører på. Du kan også lave testmaskiner på den.', 'Brug den', async (ui) => {
@@ -447,7 +470,7 @@
         el('h2', '', 'Giv dine agenter adgang til dine maskiner'),
         note('Når en maskine er tilføjet, kan alle dine agenter arbejde på den. Har den Docker, kan du også lave testmaskiner med Windows og Linux.', 'muted'),
         el('div', 'mach-grid',
-          choice('En maskine på dit netværk', 'For eksempel en kioskskærm, en server eller en pc. Du skal bruge adresse, bruger og kode.', 'Tilføj maskine', () => addMachine()),
+          choice('En maskine på dit netværk', 'For eksempel en kioskskærm, en server eller en pc. Du skal bruge adresse, bruger og kode. En Unraid-server kan også tilføjes med en nøgle.', 'Tilføj maskine', () => addMachine()),
           S.local.available ? choice('Serveren her', 'Den server, hubben kører på. Kræver ingen kode.', 'Brug denne server', useLocal) : null),
         S.local.available ? null : localHelp(),
       ].filter(Boolean) : []));
@@ -820,7 +843,7 @@
       dialog(`Log fra ${c.name}`, { wide: true }).body.append(pre);
       pre.scrollTop = pre.scrollHeight;
     }, o('log'))];
-    if (c.state === 'running') actions.push(button('Terminal', () => openTerminal(`/api/machines/${enc(S.cont)}/terminal`, { container: c.name }), o('cterm')));
+    if (c.state === 'running' && machine(S.cont)?.kind !== 'unraid') actions.push(button('Terminal', () => openTerminal(`/api/machines/${enc(S.cont)}/terminal`, { container: c.name }), o('cterm')));
     if (!c.self) {
       actions.push(...(c.state === 'running'
         ? [sure('restart', 'Genstart', 'Den er væk et øjeblik, mens den starter igen.'), sure('stop', 'Stop', 'Den kører ikke, før du starter den igen.')]
