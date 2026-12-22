@@ -38,7 +38,20 @@ Open `http://localhost:8560` in your browser and log in with the credentials fro
 
 Inside the container (via **Terminal** or `docker exec`), install whichever CLIs you use into `~/.local/bin` (persistent via `./home:/home/aihub`), then authenticate them in **Accounts & Login**.
 
+## Machines & Docker
+
+List your servers in `/data/machines.json` and the hub shows their status, their Docker containers, logs, start/stop/restart and a terminal. Every agent gets the same list as a shared skill.
+
+```json
+[{"id": "server", "name": "Server", "ssh": "root@192.0.2.10", "docker": true, "appdata": "/mnt/appdata"}]
+```
+
+Access uses the SSH key in the hub's home folder. The host key must already be in `known_hosts`.
+
 ## Reverse Proxy & SSO
+
+> **Security fix in 4.7.0:** earlier versions trusted `X-Forwarded-For` from anyone, so a client on the same network could bypass login. Update, and do not start uvicorn with `--forwarded-allow-ips '*'`. The proxy secret is now required for proxy login. Set `AI_HUB_TAILSCALE_ALLOW` to the Tailscale logins that may sign in automatically, or `AI_HUB_TAILSCALE_SSO=false` to turn that off.
+
 
 AI CLI Hub supports trusted reverse-proxy authentication (e.g. Caddy, Authelia, Authentik, Nginx) via:
 - `AI_HUB_TRUSTED_PROXY_HEADER` (e.g. `X-Remote-User`)

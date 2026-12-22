@@ -22,6 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from app.auth import (
+    is_direct_local,
     SESSION_COOKIE,
     SESSION_TTL,
     change_password,
@@ -52,6 +53,7 @@ from app.chat_manager import (
     update_chat_settings,
     upsert_chat_project,
 )
+from app import machines_manager
 from app.companion_manager import (
     capture_companion_screenshot,
     handle_companion_message,
@@ -91,6 +93,7 @@ from app.workspace_tools import (
     test_mcp_server,
 )
 from app.rc_manager import (
+    trim_logs,
     boot_autostart_services,
     get_rc_logs,
     list_rc_services,
@@ -120,12 +123,20 @@ STATIC_DIR = Path(__file__).parent / "static"
 BOOT_TIME = time.time()
 
 
+async def _trim_logs_loop() -> None:
+    while True:
+        await asyncio.to_thread(trim_logs)
+        await asyncio.sleep(3600)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     ensure_auth_initialized()
     boot_autostart_services()
     start_scheduler()
+    machines_manager.sync_agent_skill()
     start_history_sync_loop()
+    _app.state.trim_logs_task = asyncio.create_task(_trim_logs_loop())
     # Pre-warm tunge caches i baggrundstråd så første sidevisning er lynhurtig (<20ms)
     asyncio.create_task(asyncio.to_thread(get_model_catalog, False))
     asyncio.create_task(get_usage_overview(force_refresh=False))
@@ -158,7 +169,7 @@ async def static_bundle_css():
 @app.get("/static/bundle.js")
 async def static_bundle_js():
     parts = []
-    for name in ("app.js", "chat.js", "usage.js", "history.js", "v3.js", "v31.js", "v4.js"):
+    for name in ("app.js", "chat.js", "usage.js", "history.js", "v3.js", "v31.js", "v4.js", "machines.js"):
         f = STATIC_DIR / name
         if f.is_file():
             parts.append(f"\n;/* === {name} === */\n" + f.read_text(encoding="utf-8"))
@@ -1055,7 +1066,7 @@ async def ws_companion(websocket: WebSocket):
 
 
 def _allow_local_or_auth(request: Request) -> str:
-    if request.client and request.client.host in ("127.0.0.1", "::1"):
+    if is_direct_local(request.headers, request.client.host if request.client else None):
         return "local-cli"
     return get_current_user(request)
 
@@ -1088,6 +1099,55 @@ async def api_companion_open(cid: str, body: CompanionOpenBody, _user: str = Dep
         return await send_companion_command(cid, "open", {"target": body.target}, timeout=15.0)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+# --- Maskiner & containere ---
+
+class ContainerActionBody(BaseModel):
+    action: str
+
+
+class MachineTerminalBody(BaseModel):
+    container: str | None = None
+
+
+async def _machine_call(fn, *args):
+    try:
+        return await asyncio.to_thread(fn, *args)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Ukendt maskine")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@app.get("/api/machines")
+async def api_machines(_user: str = Depends(get_current_user)):
+    return {"machines": await _machine_call(machines_manager.list_machines)}
+
+
+@app.get("/api/machines/{mid}/containers")
+async def api_machine_containers(mid: str, _user: str = Depends(get_current_user)):
+    return {"containers": await _machine_call(machines_manager.list_containers, mid)}
+
+
+@app.get("/api/machines/{mid}/containers/{name}/logs")
+async def api_machine_container_logs(mid: str, name: str, tail: int = 200, _user: str = Depends(get_current_user)):
+    return {"logs": await _machine_call(machines_manager.container_logs, mid, name, tail)}
+
+
+@app.post("/api/machines/{mid}/containers/{name}/action")
+async def api_machine_container_action(mid: str, name: str, body: ContainerActionBody, _user: str = Depends(get_current_user)):
+    await _machine_call(machines_manager.container_action, mid, name, body.action)
+    return {"ok": True}
+
+
+@app.post("/api/machines/{mid}/terminal")
+async def api_machine_terminal(mid: str, body: MachineTerminalBody, _user: str = Depends(get_current_user)):
+    title, cmd = await _machine_call(machines_manager.terminal_command, mid, body.container)
+    sess = await _machine_call(lambda: create_tmux_session(preset="bash", title=title, custom_cmd=cmd))
+    return {"session": sess}
 
 
 # --- WebSocket PTY Terminal ---

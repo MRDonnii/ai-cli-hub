@@ -77,6 +77,7 @@
     accounts: 'Konti & Login',
     updates: 'CLI-opdateringer',
     projects: 'Projekter',
+    machines: 'Maskiner & Docker',
     settings: 'Indstillinger',
   };
 
@@ -229,6 +230,12 @@
     await loadSessions();
     setView('terminal');
     attachSession(data.session.id);
+  };
+
+  window.__openTerminalSession = async (sid) => {
+    await loadSessions();
+    setView('terminal');
+    attachSession(sid);
   };
 
   async function loadSessions() {

@@ -87,6 +87,9 @@
         </button>
 
         <div class="nav-section">System</div>
+        <button class="nav-item" data-view="machines" title="Maskiner &amp; Docker">
+          <span class="nav-ic">🖥️</span><span>Maskiner &amp; Docker</span>
+        </button>
         <button class="nav-item" data-view="remote" title="Remote Control">
           <span class="nav-ic">📡</span><span>Remote Control</span>
           <span class="pill" id="nav-rc-count">0</span>
@@ -584,6 +587,26 @@
             <input id="proj-search" class="input input-sm" type="search" placeholder="Søg projekt..." />
           </div>
           <div id="projects-list" class="list-stack"></div>
+        </div>
+      </section>
+
+      <!-- VIEW: MACHINES -->
+      <section class="view" id="view-machines">
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Maskiner</h2>
+            <button class="btn btn-ghost btn-sm" id="mach-refresh">Opdatér</button>
+          </div>
+          <div id="mach-list" class="list-stack"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-head">
+            <h2 id="mach-cont-title">Containere</h2>
+            <input id="mach-search" class="input input-sm" type="search" placeholder="Søg container..." aria-label="Søg container" />
+          </div>
+          <div id="mach-msg" class="muted"></div>
+          <div id="mach-containers" class="list-stack"></div>
+          <pre id="mach-logs" class="hidden" style="max-height:420px;overflow:auto;white-space:pre-wrap;font-size:12px"></pre>
         </div>
       </section>
 

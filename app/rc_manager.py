@@ -103,6 +103,26 @@ def _tmux_running() -> set[str]:
     return set(proc.stdout.splitlines())
 
 
+MAX_LOG_BYTES = 5_000_000
+KEEP_LOG_BYTES = 1_000_000
+
+
+def trim_logs() -> None:
+    """Holder tjenesternes logs små. Remote Control tegner skærmen løbende og fylder ellers flere GB om måneden."""
+    for path in LOG_DIR.glob("*.log"):
+        try:
+            if path.stat().st_size <= MAX_LOG_BYTES:
+                continue
+            with path.open("r+b") as f:
+                f.seek(-KEEP_LOG_BYTES, os.SEEK_END)
+                tail = f.read()
+                f.seek(0)
+                f.write(tail)
+                f.truncate(len(tail))
+        except OSError:
+            continue
+
+
 def _extract_last_url(log_path: Path) -> str | None:
     if not log_path.exists():
         return None

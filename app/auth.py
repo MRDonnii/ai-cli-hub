@@ -124,15 +124,15 @@ def change_password(current_password: str, new_password: str | None = None, new_
 
 
 def _check_trusted_proxy(headers: Any) -> str | None:
-    if not TRUSTED_PROXY_HEADER:
+    # Uden en delt hemmelighed kan enhver på netværket selv sende headeren, så begge dele kræves.
+    if not TRUSTED_PROXY_HEADER or not TRUSTED_PROXY_SECRET:
         return None
     proxy_user = headers.get(TRUSTED_PROXY_HEADER)
     if not proxy_user:
         return None
-    if TRUSTED_PROXY_SECRET:
-        provided = headers.get(TRUSTED_PROXY_SECRET_HEADER, "")
-        if not hmac.compare_digest(provided, TRUSTED_PROXY_SECRET):
-            return None
+    provided = headers.get(TRUSTED_PROXY_SECRET_HEADER, "")
+    if not hmac.compare_digest(provided.encode(), TRUSTED_PROXY_SECRET.encode()):
+        return None
     return proxy_user.strip()
 
 
@@ -148,10 +148,23 @@ def validate_token(token: str | None) -> str | None:
     return sess.get("user")
 
 
+# Headers som en proxy (Tailscale Serve, Caddy, Kontrolrum) sætter. Findes en af dem, er kaldet
+# ikke et direkte lokalt kald fra containeren, selv om forbindelsen kommer fra 127.0.0.1.
+_PROXY_MARKERS = ("x-forwarded-for", "x-forwarded-host", "forwarded", "x-real-ip", "tailscale-user-login")
+
+
+def is_direct_local(headers: Any, client_host: str | None) -> bool:
+    """True kun for processer inde i containeren, der kalder hubben direkte uden proxy."""
+    if client_host not in ("127.0.0.1", "::1"):
+        return False
+    return not any(headers.get(name) for name in _PROXY_MARKERS)
+
+
 def _check_tailscale_sso(headers: Any, client_host: str | None) -> str | None:
     if not TAILSCALE_SSO_ENABLED:
         return None
-    # Tailscale Serve proxy'er lokalt fra 127.0.0.1 / ::1 — afvis altid spoofede headers udefra
+    # Tailscale Serve proxy'er lokalt fra 127.0.0.1 / ::1 — afvis altid spoofede headers udefra.
+    # Kræver at uvicorn kører med --no-proxy-headers, ellers kan X-Forwarded-For forfalske client_host.
     if client_host not in ("127.0.0.1", "::1", "localhost"):
         return None
     ts_login = (headers.get("Tailscale-User-Login") or headers.get("tailscale-user-login") or "").strip()
