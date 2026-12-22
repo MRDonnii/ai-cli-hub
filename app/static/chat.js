@@ -1573,6 +1573,7 @@
   let voiceBaseText = '';
   let voiceBusy = false;
   let voiceDiscardOnStop = false;
+  let voiceSessionSeq = 0;
 
   function stopVoiceRecording(discard = false) {
     clearInterval(voiceLiveTimer);
@@ -1580,6 +1581,7 @@
     voiceLiveTimer = null;
     voiceTickTimer = null;
     if (discard) {
+      voiceSessionSeq++;
       voiceDiscardOnStop = true;
       voiceChunks = [];
       hideVoiceNotice();
@@ -1599,8 +1601,8 @@
     }
   }
 
-  async function transcribeCurrentVoiceChunks(mime, isFinal) {
-    if (!voiceChunks.length || voiceDiscardOnStop) return;
+  async function transcribeCurrentVoiceChunks(mime, isFinal, mySeq) {
+    if (!voiceChunks.length || voiceDiscardOnStop || mySeq !== voiceSessionSeq) return;
     if (!isFinal && voiceBusy) return;
     voiceBusy = true;
     try {
@@ -1610,7 +1612,7 @@
       const fd = new FormData();
       fd.append('file', blob, `voice.${ext}`);
       const res = await api('/api/voice/transcribe?language=da', { method: 'POST', body: fd });
-      if (voiceDiscardOnStop) return;
+      if (voiceDiscardOnStop || mySeq !== voiceSessionSeq) return;
       const txt = (res.text || '').trim();
       const inp = $('chat-input');
       if (txt && inp) {
@@ -1621,7 +1623,9 @@
         showVoiceNotice('🎤 Ingen tale genkendt — prøv at tale lidt tættere på mikrofonen.', 3500);
       }
     } catch (err) {
-      if (isFinal && !voiceDiscardOnStop) showVoiceNotice(`🎤 Fejl ved transskription: ${esc(err.message)}`, 6000);
+      if (isFinal && !voiceDiscardOnStop && mySeq === voiceSessionSeq) {
+        showVoiceNotice(`🎤 Fejl ved transskription: ${esc(err.message)}`, 6000);
+      }
     } finally {
       voiceBusy = false;
     }
@@ -1668,6 +1672,7 @@
 
     voiceChunks = [];
     voiceDiscardOnStop = false;
+    const mySeq = ++voiceSessionSeq;
     voiceBaseText = inp ? inp.value.trimEnd() : '';
     voiceStartedAt = Date.now();
     try {
@@ -1715,7 +1720,7 @@
         waited += 120;
       }
       try {
-        await transcribeCurrentVoiceChunks(activeMime, true);
+        await transcribeCurrentVoiceChunks(activeMime, true, mySeq);
         hideVoiceNotice();
         inp?.focus();
       } finally {
@@ -1742,7 +1747,7 @@
 
     voiceLiveTimer = setInterval(() => {
       if (voiceRecorder && voiceRecorder.state === 'recording') {
-        transcribeCurrentVoiceChunks(activeMime, false);
+        transcribeCurrentVoiceChunks(activeMime, false, mySeq);
       }
     }, 2000);
   });
