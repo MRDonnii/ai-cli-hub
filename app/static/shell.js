@@ -318,6 +318,29 @@
     openWatch.observe(box, { childList: true }); // en anden samtale kan have en kladde
     chip.addEventListener('click', () => { if (phone.matches) input.blur(); });
 
+    // Appens højde. På iPhone fra hjemmeskærmen regner Safari højden uden statuslinjen, selv om siden går helt op
+    // bag den, så der ellers bliver et tomt felt nederst. Med tastaturet fremme følges det synlige udsnit.
+    const page = document.documentElement;
+    function fitApp() {
+      const vv = window.visualViewport;
+      if (!phone.matches || !vv) {
+        page.style.removeProperty('--app-h'); page.style.removeProperty('--app-top'); page.classList.remove('kbd');
+        return;
+      }
+      const upright = window.innerHeight >= window.innerWidth;
+      const full = navigator.standalone && upright ? Math.max(screen.height, window.innerHeight) : window.innerHeight;
+      const typing = document.activeElement?.matches?.('textarea, input, [contenteditable="true"]');
+      const keyboard = !!typing && full - vv.height > 150;
+      page.classList.toggle('kbd', keyboard);
+      page.style.setProperty('--app-h', `${Math.round(keyboard ? vv.height : full)}px`);
+      page.style.setProperty('--app-top', `${Math.round(keyboard ? vv.offsetTop : 0)}px`);
+      if (!keyboard && (window.scrollX || window.scrollY)) window.scrollTo(0, 0);
+    }
+    for (const [target, ev] of [[window, 'resize'], [window, 'orientationchange'], [window.visualViewport, 'resize'], [window.visualViewport, 'scroll'], [document, 'focusin'], [document, 'focusout'], [phone, 'change']]) {
+      target?.addEventListener(ev, () => requestAnimationFrame(fitApp));
+    }
+    fitApp();
+
     const down = btn('sh-icon sh-down', 'Til det nyeste svar', 'ned', () => { box.scrollTop = box.scrollHeight; });
     chatMain.append(down);
     let away = false;

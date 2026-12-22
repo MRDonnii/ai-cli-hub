@@ -186,13 +186,12 @@
   .sh-title strong { max-width:100%; }
   .sh-title span { font-size:12px; }
   .shell .chat-messages { padding:10px 16px 20px; }
-  /* Skrivefeltet ligger oven på samtalen, så teksten ikke hopper, når det glider væk */
+  /* Skrivefeltet ligger fast i bunden, oven på samtalen */
   .shell .chat-main:not(:has(.chat-empty)) .chat-messages { padding-bottom:calc(var(--composer-h, 70px) + 14px); }
   .shell .chat-composer-wrap { padding:0 8px max(8px,env(safe-area-inset-bottom)); }
-  .shell .chat-main:not(:has(.chat-empty)) .chat-composer-wrap { position:absolute; inset:auto 0 0; z-index:15; background:none; transition:transform .22s ease, opacity .22s ease; }
+  .shell .chat-main:not(:has(.chat-empty)) .chat-composer-wrap { position:absolute; inset:auto 0 0; z-index:15; background:none; }
   .shell .chat-main:not(:has(.chat-empty)) .chat-composer-wrap:has(.sh-menu:not(.hidden), .sh-choices:not(.hidden), .slash-menu:not(.hidden)) { z-index:25; } /* over toplinjen */
   .shell .chat-main:not(:has(.chat-empty)) .chat-composer-wrap::before { content:""; position:absolute; inset:-18px 0 0; z-index:-1; background:linear-gradient(transparent, var(--bg) 26px); pointer-events:none; }
-  .shell .chat-main.sh-away:not(:has(.chat-empty)) .chat-composer-wrap { transform:translateY(105%); opacity:0; pointer-events:none; }
   .shell .composer-shell { padding:8px 8px 6px; }
   .sh-chip { height:42px; }
   /* Én linje, til man skriver */
@@ -209,12 +208,19 @@
   .sh-choice > span { font-size:15px; }
   .sh-choice .sh-select { height:44px; font-size:16px; }
   .shell .sh-choices-done { display:flex; justify-content:center; width:100%; min-height:46px; margin-top:10px; font-size:16px; }
-  .shell .sh-away .sh-down { display:inline-flex; position:absolute; z-index:16; right:14px; bottom:max(16px,env(safe-area-inset-bottom)); width:46px; height:46px; border-radius:50%; background:var(--panel-2); color:var(--text); box-shadow:0 4px 16px rgba(0,0,0,.45); }
+  .shell .sh-away .sh-down { display:inline-flex; position:absolute; z-index:16; right:14px; bottom:calc(var(--composer-h, 70px) + 10px); width:46px; height:46px; border-radius:50%; background:var(--panel-2); color:var(--text); box-shadow:0 4px 16px rgba(0,0,0,.45); }
   /* En prik på pilen, mens der stadig svares */
   .sh-away:has(#chat-stop-btn:not(.hidden)) .sh-down::after { content:""; position:absolute; top:2px; right:2px; width:10px; height:10px; border-radius:50%; background:#7ab8ff; }
   .shell .chat-empty h2 { font-size:25px; }
   .shell .topbar { padding:env(safe-area-inset-top) 8px 0; height:calc(52px + env(safe-area-inset-top)); }
   .shell .chat-textarea, .shell .input { font-size:16px; }
+  /* Siden selv kan ikke rulles eller trækkes. Kun samtalen ruller, så skrivefeltet står stille. */
+  html.shell, html.shell body { overflow:hidden; overscroll-behavior:none; }
+  .shell .app-shell { position:fixed; left:0; right:0; top:var(--app-top, 0px); height:var(--app-h, 100dvh); }
+  .shell .app-shell .sidebar { height:var(--app-h, 100dvh); bottom:auto; }
+  .shell .app-shell .main { height:var(--app-h, 100dvh); }
+  .shell .chat-messages { overscroll-behavior:contain; }
+  .shell.kbd .chat-composer-wrap { padding-bottom:8px; }
 }
 /* Smal telefon midt i et svar: modellens navn er vigtigere end mikrofonen */
 @media (max-width:420px) { .shell .composer-shell:has(#chat-stop-btn:not(.hidden)):has(#chat-input:not(:placeholder-shown)) #chat-voice-btn { display:none; } }
