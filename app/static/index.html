@@ -4,15 +4,15 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
   <title>AI CLI Hub</title>
-  <link rel="manifest" href="/static/manifest.json?v=4121" crossorigin="use-credentials" />
-  <link rel="apple-touch-icon" sizes="180x180" href="/static/icon-180.png?v=4121" />
-  <link rel="icon" type="image/png" sizes="192x192" href="/static/icon-192.png?v=4121" />
+  <link rel="manifest" href="/static/manifest.json?v=4130" crossorigin="use-credentials" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/static/icon-180.png?v=4130" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/static/icon-192.png?v=4130" />
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg" />
   <meta name="theme-color" content="#0b0f17" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <link rel="stylesheet" href="/static/bundle.css?v=4121" />
-  <link rel="stylesheet" href="/static/shell.css?v=4121" />
+  <link rel="stylesheet" href="/static/bundle.css?v=4130" />
+  <link rel="stylesheet" href="/static/shell.css?v=4130" />
 </head>
 <body>
   <div id="boot-splash" style="position:fixed;inset:0;display:grid;place-items:center;background:#0b0f17;color:#94a3b8;font:14px system-ui,sans-serif;z-index:999;">
@@ -669,6 +669,20 @@
 
         <div class="panel">
           <div class="panel-head">
+            <h2>Samtaler i Claude-appen</h2>
+          </div>
+          <div class="form-stack">
+            <label style="flex-direction:row;align-items:center;gap:8px;">
+              <input id="app-sync" type="checkbox" />
+              <span>Vis hubbens Claude-samtaler i Claude-appen</span>
+            </label>
+            <p class="muted">Så er det den samme samtale begge steder, og du kan skrive videre, hvor du vil.</p>
+            <p id="app-sync-msg" class="muted" role="status"></p>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
             <h2>Adgang udefra og automatisk login (Tailscale)</h2>
           </div>
           <div id="ts-box" class="form-stack"></div>
@@ -752,6 +766,11 @@
         </div>
         <label><span>Standard projektmappe</span><input id="pm-cwd" class="input" value="/home/aihub/projects" /></label>
         <label><span>Faste projekt-instruktioner (valgfrit)</span><textarea id="pm-instr" class="input" rows="3" placeholder="F.eks. Brug altid dansk og test før commit..."></textarea></label>
+        <label id="pm-apps-row" style="flex-direction:row;align-items:flex-start;gap:8px;">
+          <input id="pm-apps" type="checkbox" checked />
+          <span>Opret også i Claude og ChatGPT. Jeg stoler på mappen, så Claude må læse, rette og køre ting i den.</span>
+        </label>
+        <p id="pm-msg" class="muted" role="alert"></p>
         <button type="submit" class="btn btn-primary">Gem projekt</button>
       </form>
     </div>
@@ -897,7 +916,7 @@
   <script src="/static/vendor/xterm.js" defer></script>
   <script src="/static/vendor/addon-fit.js" defer></script>
   <script src="/static/vendor/addon-web-links.js" defer></script>
-  <script src="/static/bundle.js?v=4121" defer></script>
-  <script src="/static/shell.js?v=4121" defer></script>
+  <script src="/static/bundle.js?v=4130" defer></script>
+  <script src="/static/shell.js?v=4130" defer></script>
 </body>
 </html>

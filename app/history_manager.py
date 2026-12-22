@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
-from app import handover, sources
+from app import handover, plain_text, sources
 from app.chat_manager import CHATS_DIR, _save_chat, load_chat
 
 HOME = Path(os.environ.get("HOME", "/home/aihub"))
@@ -32,20 +32,20 @@ def _decode_claude_dir_name(name: str) -> str:
     return str(HOME / "projects")
 
 
-# Tekst, som programmerne selv lægger ind i samtalen, og som brugeren aldrig har skrevet.
-_MACHINE_TEXT = re.compile(r"<(system-reminder|task-notification|agent-message|cross-session-message|local-command-[a-z]+|command-[a-z]+)\b[^>]*>.*?</\1>", re.S)
-
-
-def _extract_claude_text(content: Any) -> str:
+def _raw_claude_text(content: Any) -> str:
     if isinstance(content, str):
-        return _MACHINE_TEXT.sub("", content).strip()
+        return content
     if isinstance(content, list):
         parts: list[str] = []
         for blk in content:
             if isinstance(blk, dict) and blk.get("type") == "text" and blk.get("text"):
                 parts.append(str(blk["text"]).strip())
-        return _MACHINE_TEXT.sub("", "\n".join(parts)).strip()
+        return "\n".join(parts)
     return ""
+
+
+def _extract_claude_text(content: Any) -> str:
+    return plain_text.clean(_raw_claude_text(content))
 
 
 # Det første i en samtalefil ændrer sig ikke, så mappe og første besked læses kun én gang pr. fil.
@@ -417,9 +417,12 @@ def _parse_messages(provider: str, lines: list[str], item: dict[str, Any]) -> li
                 continue
             if etype in ("user", "assistant"):
                 m = ev.get("message") or {}
-                txt = _extract_claude_text(m.get("content"))
-                if txt and not txt.startswith("<local-command"):
+                raw = _raw_claude_text(m.get("content"))
+                txt = plain_text.clean(raw)
+                atts = plain_text.files(raw) if etype == "user" else []
+                if (txt or atts) and not plain_text.from_machine(m.get("model") or "", txt):
                     msgs.append({
+                        **({"attachments": atts} if atts else {}),
                         "id": secrets.token_hex(4),
                         "role": "user" if etype == "user" else "assistant",
                         "content": _cap(txt),
@@ -441,9 +444,12 @@ def _parse_messages(provider: str, lines: list[str], item: dict[str, Any]) -> li
                 role = p.get("role")
                 if role in ("user", "assistant"):
                     parts = [str(c.get("text") or "").strip() for c in (p.get("content") or []) if isinstance(c, dict) and c.get("text")]
-                    txt = "\n".join(parts).strip()
-                    if txt and not txt.startswith("# AGENTS") and not txt.startswith("<environment"):
+                    raw = "\n".join(parts)
+                    txt = plain_text.clean(raw)
+                    atts = plain_text.files(raw) if role == "user" else []
+                    if (txt or atts) and not txt.startswith("# AGENTS") and not txt.startswith("<environment"):
                         msgs.append({
+                            **({"attachments": atts} if atts else {}),
                             "id": secrets.token_hex(4),
                             "role": role,
                             "content": _cap(txt),
@@ -471,6 +477,7 @@ def _parse_messages(provider: str, lines: list[str], item: dict[str, Any]) -> li
                 m = re.search(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", txt, re.S)
                 if m:
                     txt = m.group(1).strip()
+                txt = plain_text.clean(txt)
                 if not txt or txt.startswith("<SYSTEM_MESSAGE>"):
                     continue
                 msgs.append({
@@ -607,6 +614,7 @@ def _source_changes(chat: dict[str, Any]) -> dict[str, Any]:
         "updated_at": int(fresh_msgs[-1].get("created_at") or mtime),
         "source_mtime": mtime,
         "source_path": str(src),
+        "text_version": plain_text.VERSION,
     }
 
 
@@ -636,9 +644,10 @@ def _chat_metas() -> list[dict[str, Any]]:
             hit = _chat_meta.get(key)
             if not hit or hit[0] != st.st_mtime_ns or hit[1] != st.st_size:
                 c = json.loads(f.read_text(encoding="utf-8"))
-                meta = {k: c.get(k) for k in ("id", "title", "custom_title", "project_id", "project_manual", "imported_uid", "source_path", "source_mtime", "sync_hidden")}
+                meta = {k: c.get(k) for k in ("id", "title", "custom_title", "project_id", "project_manual", "imported_uid", "source_path", "source_mtime", "sync_hidden", "text_version")}
                 meta["uids"] = _chat_owned_uids(c)
-                meta["cut"] = any(len(str(m.get("content") or "")) == 8000 for m in c.get("messages") or [])
+                # Gemt, før de interne tekster blev sorteret fra, eller af en ældre udgave, der skar lange svar over.
+                meta["cut"] = c.get("text_version") != plain_text.VERSION or any(len(str(m.get("content") or "")) == 8000 for m in c.get("messages") or [])
                 hit = _chat_meta[key] = (st.st_mtime_ns, st.st_size, meta)
             out.append(hit[2])
         except Exception:
@@ -683,7 +692,7 @@ def auto_sync_latest_to_chats(limit: int = 300) -> dict[str, int]:
 
                 same_file = meta["source_path"] == it["source_path"] and abs(float(meta["source_mtime"] or 0) - mtime) < 0.01
                 if meta["cut"] and uid not in _recut:
-                    _recut.add(uid)  # gemt af en ældre udgave, der skar lange svar over. Hentes i fuld længde én gang.
+                    _recut.add(uid)  # hentes forfra én gang
                     same_file = False
                 if same_file and all((meta[k] or "") == (v or "") for k, v in wanted(meta).items()):
                     continue

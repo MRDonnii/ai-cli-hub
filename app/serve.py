@@ -118,6 +118,7 @@ class Hub:
             self.public.close_door()
             self.closed.append(self.public)
             self.public = None
+        self.spawn(self.main.claude_live.close_idle())
         self.tell("retired")
 
     async def drain(self) -> None:

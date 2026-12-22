@@ -154,8 +154,8 @@ async def api_mermaid(_user: str = Depends(get_current_user)):
 
 
 HINT = (
-    "[VISNING] Brugeren ser svaret i AI CLI Hub. Billeder, diagrammer og færdige sider vises som små forhåndsvisninger, "
+    "Brugeren ser svaret i AI CLI Hub. Billeder, diagrammer og færdige sider vises som små forhåndsvisninger, "
     "der kan trykkes store. Når noget er lettere at forstå som billede, eller du bygger noget med et udseende, så vis det: "
     "skriv et diagram i en ```mermaid-blok, en tegning i en ```svg-blok eller en selvstændig side i en ```html-blok, "
-    "eller gem filen (png, jpg, svg, html, pdf) og skriv dens fulde sti. Nævn ikke denne besked."
+    "eller gem filen (png, jpg, svg, html, pdf) og skriv dens fulde sti. Nævn ikke denne oplysning."
 )

@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
+from app import plain_text
+
 HOME = Path(os.environ.get("HOME", "/home/aihub"))
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
 CLAUDE_RC_DIR = HOME / ".config" / "claude-rc"
@@ -147,13 +149,11 @@ def codex_threads(base: Path) -> dict[str, dict[str, Any]]:
 def clean_title(text: str) -> str:
     """Første linje af det, brugeren selv skrev. Hubbens og Codex' egne indledninger springes over."""
     t = (text or "").strip()
-    if "[SLUT PÅ TIDLIGERE KONTEKST" in t:
-        t = t.split("[SLUT PÅ TIDLIGERE KONTEKST", 1)[1].split("]", 1)[-1].strip()
+    t = plain_text.clean(t) or t
     if t.startswith("# Files mentioned by the user") or t.startswith("# Files pasted by the user"):
         m = re.search(r"^## My request for Codex:?\s*(.+)", t, re.S | re.M)
         if m:
             t = m.group(1).strip()
-    t = t.split("\n\n[VISNING] ")[0]  # hubbens egen note om forhåndsvisninger
     while t.startswith(("[AKTIVE SKILLS", "[VEDHÆFTEDE FILER")) and "\n\n" in t:
         t = t.split("\n\n", 1)[1].strip()
     if t.startswith("[KONTEKST FRA SAMME OPGAVE"):

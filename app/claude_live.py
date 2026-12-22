@@ -1,0 +1,499 @@
+"""Hubbens Claude-samtaler i Claude-appen.
+
+En samtale, der er startet i hubben, står også i appen, og man kan skrive i den begge steder. Derfor kører Claude videre,
+når svaret er færdigt, koblet på appen. Er samtalen startet i appen, kobles hubben kun på, mens den svarer.
+Kan appen ikke nås, virker samtalen som altid i hubben.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+from app import handover
+
+DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
+SETTINGS_FILE = DATA_DIR / "app_sync.json"
+ACCOUNTS = ("claude-primary", "claude-secondary")
+MAX_OPEN = 4  # de nyeste samtaler holdes åbne. Hver fylder 50-100 MB
+KEEP_S = 24 * 3600
+_LIMIT = 64 * 1024 * 1024
+
+_live: dict[str, "_Live"] = {}
+_fails: dict[str, float] = {}
+_loop_task: asyncio.Task[Any] | None = None
+
+
+# --- Indstilling ---
+
+def enabled() -> bool:
+    try:
+        return bool(json.loads(SETTINGS_FILE.read_text(encoding="utf-8")).get("claude", True))
+    except (OSError, ValueError, AttributeError):
+        return True
+
+
+async def set_enabled(on: bool) -> None:
+    tmp = SETTINGS_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"claude": bool(on)}), encoding="utf-8")
+    tmp.replace(SETTINGS_FILE)
+    if not on:
+        await close_idle()
+
+
+# --- Filer, Claude selv skriver ---
+
+def _config(env: dict[str, str]) -> Path:
+    return Path(env.get("CLAUDE_CONFIG_DIR") or Path(env.get("HOME") or Path.home()) / ".claude")
+
+
+def _transcript(config: Path, sid: str) -> Path | None:
+    return next(iter((config / "projects").glob(f"*/{sid}.jsonl")), None) if sid else None
+
+
+def _size(path: Path | None) -> int:
+    try:
+        return path.stat().st_size if path else 0
+    except OSError:
+        return 0
+
+
+def _known_to_app(path: Path | None) -> bool:
+    if not path:
+        return False
+    try:
+        with path.open("rb") as f:
+            return any(b'"bridge-session"' in line for line in f)
+    except OSError:
+        return False
+
+
+def _start_ticks(pid: int) -> str:
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+    except (OSError, IndexError):
+        return ""
+
+
+def open_elsewhere(config: Path, sid: str) -> dict[str, Any] | None:
+    """Kører samtalen allerede i en anden Claude, f.eks. fordi den er åben i appen?"""
+    own = {live.proc.pid for live in _live.values() if live.proc}
+    for f in (config / "sessions").glob("*.json") if sid else ():
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        pid = int(d.get("pid") or f.stem) if str(d.get("pid") or f.stem).isdigit() else 0
+        ticks = _start_ticks(pid)
+        # Der ligger filer fra tidligere containere. Nummeret kan være genbrugt af et andet program.
+        if d.get("sessionId") == sid and pid not in own and ticks and str(d.get("procStart") or ticks) == ticks:
+            return d
+    return None
+
+
+# --- Én Claude, der kører ---
+
+class _Lines:
+    def __init__(self) -> None:
+        self.queue: asyncio.Queue[bytes] = asyncio.Queue()
+
+    async def readline(self) -> bytes:
+        return await self.queue.get()
+
+
+class Turn:
+    """Ét svar. Ser ud som et program, der kører og stopper, så resten af hubben ikke skal kende forskel."""
+
+    stdin = None
+
+    def __init__(self, live: "_Live", text: str) -> None:
+        self.live = live
+        self.text = text
+        self.id = str(uuid.uuid4())
+        self.stdout = _Lines()
+        self.stderr = _Lines()
+        self.returncode: int | None = None
+        self.ended = asyncio.Event()
+
+    @property
+    def pid(self) -> int:
+        return self.live.proc.pid if self.live.proc else 0
+
+    def finish(self, code: int, error: str = "") -> None:
+        if self.returncode is not None:
+            return
+        self.returncode = code
+        if error:
+            self.stderr.queue.put_nowait(error.encode())
+        self.stderr.queue.put_nowait(b"")
+        self.stdout.queue.put_nowait(b"")
+        self.ended.set()
+
+    async def wait(self) -> int:
+        await self.ended.wait()
+        return self.returncode or 0
+
+    def terminate(self) -> None:
+        if self.returncode is None:
+            self.finish(-15)
+            self.live.interrupt(self)
+
+    kill = terminate
+
+
+class _Live:
+    def __init__(self, chat_id: str, account: str, args: list[str], cwd: str, env: dict[str, str], sid: str) -> None:
+        self.chat_id, self.account, self.args, self.cwd, self.env, self.sid = chat_id, account, args, cwd, env, sid
+        self.config = _config(env)
+        self.proc: asyncio.subprocess.Process | None = None
+        self.turn: Turn | None = None
+        self.mine: set[str] = set()  # beskeder, hubben selv har sendt
+        self.current = ""  # beskeden, Claude svarer på nu
+        self.idle = asyncio.Event()
+        self.idle.set()
+        self.closing = False
+        self.ours = True  # startet i hubben, så hubben passer den, også når der skrives i appen
+        self.keep = True
+        self.cost = 0.0
+        self.errors: list[str] = []
+        self.used = time.time()
+        self.offset = 0
+        self.tasks: list[asyncio.Task[Any]] = []
+
+    def same(self, account: str, args: list[str], cwd: str, sid: str) -> bool:
+        return not self.closing and (self.account, self.args, self.cwd, self.sid) == (account, args, cwd, sid)
+
+    async def start(self, title: str, bridge: str = "") -> None:
+        cmd = [*self.args, *(["--resume", self.sid] if self.sid else [])]
+        self.proc = await asyncio.create_subprocess_exec(
+            *cmd, cwd=self.cwd, env=self.env, limit=_LIMIT, start_new_session=True,
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        self.tasks = [asyncio.create_task(self._read()), asyncio.create_task(self._read_errors())]
+        self._send({"type": "control_request", "request_id": "start", "request": {"subtype": "initialize"}})
+        self._send({"type": "control_request", "request_id": "app", "request": {
+            "subtype": "remote_control", "enabled": True, "name": title[:80] or "Samtale", "keep_session_on_exit": True,
+            **({"reattach_session_id": bridge} if bridge else {}),
+        }})
+
+    def _send(self, message: dict[str, Any]) -> None:
+        if self.proc and self.proc.stdin and not self.proc.stdin.is_closing():
+            self.proc.stdin.write(json.dumps(message, ensure_ascii=False).encode() + b"\n")
+
+    def say(self, turn: Turn) -> None:
+        self.turn = turn
+        self.mine.add(turn.id)
+        self.idle.clear()
+        self.used = time.time()
+        self._send({"type": "user", "uuid": turn.id, "message": {"role": "user", "content": [{"type": "text", "text": turn.text}]},
+                    "parent_tool_use_id": None, "session_id": ""})
+
+    def interrupt(self, turn: Turn) -> None:
+        if self.turn is turn:
+            self.turn = None
+        self._send({"type": "control_request", "request_id": f"stop-{turn.id}", "request": {"subtype": "interrupt"}})
+        self.tasks.append(asyncio.create_task(self._stop_if_stuck()))
+
+    async def _stop_if_stuck(self) -> None:
+        try:
+            await asyncio.wait_for(self.idle.wait(), 6)
+        except asyncio.TimeoutError:
+            await self.close(force=True)
+
+    async def _read(self) -> None:
+        assert self.proc and self.proc.stdout
+        while True:
+            try:
+                raw = await self.proc.stdout.readline()
+            except ValueError:  # en linje, der er længere end grænsen
+                continue
+            if not raw:
+                break
+            try:
+                ev = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(ev, dict):
+                self._event(ev, raw)
+        code = await self.proc.wait()
+        self.idle.set()
+        if _live.get(self.chat_id) is self:
+            _live.pop(self.chat_id)
+        if self.turn:
+            await asyncio.sleep(0.1)  # den sidste fejltekst skal nå med
+            self.turn.finish(code or 1, "".join(self.errors)[-1500:] or "Claude stoppede, før svaret var færdigt")
+            self.turn = None
+        elif not self.closing:
+            _fails[self.chat_id] = time.time()
+
+    async def _read_errors(self) -> None:
+        assert self.proc and self.proc.stderr
+        while True:
+            try:
+                raw = await self.proc.stderr.readline()
+            except ValueError:
+                continue
+            if not raw:
+                return
+            self.errors = [*self.errors, raw.decode("utf-8", "replace")][-40:]
+
+    def _event(self, ev: dict[str, Any], raw: bytes) -> None:
+        kind = ev.get("type")
+        if kind == "control_response":
+            res = ev.get("response") or {}
+            if res.get("request_id") == "app":
+                _remember(self, res)
+            return
+        if kind == "command_lifecycle":
+            command = str(ev.get("command_uuid") or "")
+            if ev.get("state") == "started":
+                self.current = command
+                self.idle.clear()
+            elif ev.get("state") != "queued" and command == self.current:  # stoppet uden et svar
+                self.current = ""
+                self.rest()
+            return
+        if kind == "system" and ev.get("subtype") == "init" and ev.get("session_id"):
+            self.sid = str(ev["session_id"])
+        foreign = bool(self.current) and self.current not in self.mine
+        turn = None if foreign else self.turn
+        if kind != "result":
+            if turn:
+                turn.stdout.queue.put_nowait(raw)
+            return
+        # Claude tæller prisen op for hele tiden, den har kørt. Hubben viser prisen for hvert svar.
+        total = float(ev.get("total_cost_usd") or 0)
+        ev["total_cost_usd"], self.cost = max(0.0, total - self.cost), total
+        stopped, self.current = self.current in self.mine, ""
+        self.used = time.time()
+        if turn:
+            self.turn = None
+            turn.stdout.queue.put_nowait(json.dumps(ev).encode())
+            self.offset = _size(_transcript(self.config, self.sid))
+            turn.finish(0)
+        elif stopped:  # brugeren trykkede stop, og det halve svar er allerede gemt
+            self.offset = _size(_transcript(self.config, self.sid))
+        else:
+            self.tasks.append(asyncio.create_task(_fetch(self)))
+            return  # først når beskeden fra appen er hentet, må hubben sende en ny
+        self.rest()
+
+    def rest(self) -> None:
+        self.tasks = [t for t in self.tasks if not t.done()]
+        if self.turn is None and not self.current:
+            self.idle.set()
+        if not self.keep or not handover.is_active():
+            self.tasks.append(asyncio.create_task(self.close()))
+
+    async def close(self, force: bool = False) -> None:
+        """Lukker pænt, så samtalen bliver stående i appen."""
+        self.closing = True
+        if _live.get(self.chat_id) is self:
+            _live.pop(self.chat_id)
+        proc = self.proc
+        if not proc or proc.returncode is not None:
+            return
+        if force:
+            proc.terminate()
+        elif proc.stdin:
+            proc.stdin.close()
+        try:
+            await asyncio.wait_for(proc.wait(), 8)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+
+
+# --- Samtalens fil i hubben ---
+
+def _remember(live: _Live, res: dict[str, Any]) -> None:
+    from app.chat_manager import save_changes
+
+    if res.get("subtype") != "success":
+        live.keep = False  # appen er ikke med, så der er ingen grund til at holde den åben
+        print(f"[AI-CLI-Hub] Samtalen kunne ikke vises i Claude-appen: {str(res.get('error') or '')[:200]}", flush=True)
+        if live.turn is None:
+            live.tasks.append(asyncio.create_task(live.close()))
+        return
+    body = res.get("response") or {}
+    save_changes(live.chat_id, {"app": {
+        "url": str(body.get("session_url") or ""), "account": live.account, "args": live.args, "cwd": live.cwd, "mine": live.ours,
+    }})
+
+
+async def _fetch(live: _Live) -> None:
+    """Der er skrevet i appen. Beskeden og svaret hentes fra samtalens fil ind i hubben."""
+    try:
+        await asyncio.sleep(0.3)
+        await asyncio.to_thread(fetch_new, live.chat_id, _transcript(live.config, live.sid), live.offset)
+        live.offset = _size(_transcript(live.config, live.sid))
+    except Exception as exc:
+        print(f"[AI-CLI-Hub] En besked fra Claude-appen kunne ikke hentes: {exc}", flush=True)
+    live.rest()
+
+
+def fetch_new(chat_id: str, path: Path | None, offset: int) -> int:
+    from app.chat_manager import CHAT_LOCK, load_chat, save_changes
+    from app.history_manager import _parse_messages, _read_from
+
+    if not path or not offset or _size(path) <= offset:
+        return 0
+    with CHAT_LOCK:
+        chat = load_chat(chat_id)
+        if not chat or chat.get("imported_uid"):  # samtaler fra appen hentes af den almindelige synkronisering
+            return 0
+        lines, _end = _read_from(path, offset)
+        account = (chat.get("app") or {}).get("account") or ACCOUNTS[0]
+        fresh = _merge(_parse_messages(account, lines, {"updated_at": int(time.time())}))
+        if fresh:
+            save_changes(chat_id, {"messages": [*chat["messages"], *fresh], "updated_at": int(time.time()), "app_offset": _size(path)})
+        return len(fresh)
+
+
+def _merge(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Claude gemmer hvert afsnit for sig. I hubben er ét svar én besked."""
+    out: list[dict[str, Any]] = []
+    for m in messages:
+        if out and m["role"] == "assistant" == out[-1]["role"]:
+            out[-1] = {**m, "id": out[-1]["id"], "content": out[-1]["content"] + "\n\n" + m["content"]}
+        else:
+            out.append(m)
+    return out
+
+
+# --- Det, resten af hubben bruger ---
+
+def _split(cmd: list[str]) -> tuple[list[str], str]:
+    """Skiller kommandoen til ét svar ad: Claude med valg, og beskeden."""
+    args, text = cmd[:-2], cmd[-1]
+    if "--resume" in args:
+        i = args.index("--resume")
+        args = args[:i] + args[i + 2:]
+    return [*args, "--input-format", "stream-json"], text
+
+
+async def start_turn(chat: dict[str, Any], account: str, cmd: list[str], cwd: str, env: dict[str, str], sid: str | None, status: Any) -> Turn:
+    """Sender beskeden til den Claude, der allerede har samtalen, eller starter en. Kan rejse FileNotFoundError ligesom et program."""
+    args, text = _split(cmd)
+    chat_id, sid = chat["id"], sid or ""
+    live = _live.get(chat_id)
+    if live and live.same(account, args, cwd, sid):
+        if not live.idle.is_set():
+            status("Claude er ved at svare på det forrige. Din besked kommer lige efter...")
+            await live.idle.wait()
+    if live and not (live.same(account, args, cwd, sid) and live.proc and live.proc.returncode is None):
+        await live.idle.wait()
+        await live.close()
+        live = None
+    if live is None:
+        live = _Live(chat_id, account, args, cwd, env, sid)
+        path = await asyncio.to_thread(_transcript, live.config, sid)
+        other = await asyncio.to_thread(open_elsewhere, live.config, sid)
+        while other and other.get("status") == "busy":
+            status("Venter på, at svaret i appen er færdigt...")
+            await asyncio.sleep(1)
+            other = await asyncio.to_thread(open_elsewhere, live.config, sid)
+        app = chat.get("app") or {}
+        # En samtale fra appen passer appen selv videre, når hubben er færdig med sit svar.
+        live.ours = live.keep = bool(app["mine"]) if "mine" in app else not (chat.get("imported_uid") or other or await asyncio.to_thread(_known_to_app, path))
+        live.offset = _size(path)
+        await live.start(str(chat.get("title") or ""), str((other or {}).get("bridgeSessionId") or ""))
+        _live[chat_id] = live
+    turn = Turn(live, text)
+    live.say(turn)
+    return turn
+
+
+async def forget(chat_id: str) -> None:
+    """Samtalen er slettet i hubben."""
+    live = _live.get(chat_id)
+    if live:
+        await live.close(force=not live.idle.is_set())
+
+
+async def close_idle() -> None:
+    """Lukker dem, der ikke er midt i et svar. Resten lukker selv, når de er færdige."""
+    for live in list(_live.values()):
+        live.keep = False
+    await asyncio.gather(*(live.close() for live in list(_live.values()) if live.idle.is_set()), return_exceptions=True)
+
+
+async def stop() -> None:
+    if _loop_task:
+        _loop_task.cancel()
+    await asyncio.gather(*(live.close() for live in list(_live.values())), return_exceptions=True)
+
+
+def _recent() -> list[dict[str, Any]]:
+    from app.chat_manager import is_running, list_open_in_app
+
+    now = time.time()
+    chats = [c for c in list_open_in_app() if now - float(c.get("updated_at") or 0) < KEEP_S]
+    chats.sort(key=lambda c: float(c.get("updated_at") or 0), reverse=True)
+    return [c for c in chats[:MAX_OPEN] if not is_running(c["id"])]
+
+
+async def _tend() -> None:
+    """Holder de nyeste samtaler åbne i appen, også efter en genstart eller et skift af version."""
+    from app.chat_manager import _claude_env, _find_bin, load_chat
+
+    recent = await asyncio.to_thread(_recent)
+    ids = {c["id"] for c in recent}
+    for cid, live in list(_live.items()):
+        if cid not in ids and live.idle.is_set() and time.time() - live.used > 60:
+            await live.close()
+    for meta in recent:
+        cid = meta["id"]
+        if cid in _live or time.time() - _fails.get(cid, 0) < 900 or not handover.is_active():
+            continue
+        chat = await asyncio.to_thread(load_chat, cid)
+        app = (chat or {}).get("app") or {}
+        key = "chat_sessions" if (chat or {}).get("last_surface") == "chat" else "provider_sessions"
+        sid = ((chat or {}).get(key) or {}).get(app.get("account"))
+        if not sid or not app.get("args") or not Path(app.get("cwd") or "/-").is_dir():
+            continue
+        env = _claude_env(app["account"], {**os.environ, "TERM": "xterm-256color"})
+        live = _Live(cid, app["account"], app["args"], app["cwd"], env, sid)
+        path = await asyncio.to_thread(_transcript, live.config, sid)
+        if not path or await asyncio.to_thread(open_elsewhere, live.config, sid):
+            continue
+        live.offset = int((chat or {}).get("app_offset") or 0) or _size(path)
+        await asyncio.to_thread(fetch_new, cid, path, live.offset)
+        live.offset = _size(path)
+        if cid in _live or cid not in {c["id"] for c in await asyncio.to_thread(_recent)}:
+            continue  # der er lige skrevet i den
+        live.args = [_find_bin("claude"), *live.args[1:]]
+        _live[cid] = live
+        try:
+            await live.start(str(chat.get("title") or ""))
+        except OSError:
+            _live.pop(cid, None)
+            _fails[cid] = time.time()
+
+
+async def _loop() -> None:
+    await asyncio.sleep(4)
+    while True:
+        try:
+            if enabled() and handover.is_active():
+                await _tend()
+        except Exception as exc:
+            print(f"[AI-CLI-Hub] Samtaler i Claude-appen: {exc}", flush=True)
+        await asyncio.sleep(30)
+
+
+def start() -> None:
+    global _loop_task
+    _loop_task = asyncio.create_task(_loop())
+
+
+def busy() -> bool:
+    return any(not live.idle.is_set() for live in _live.values())
+
+
+def overview() -> dict[str, Any]:
+    return {"claude": enabled(), "open": sum(1 for live in _live.values() if live.keep)}

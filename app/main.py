@@ -58,7 +58,7 @@ from app.chat_manager import (
     update_chat_settings,
     upsert_chat_project,
 )
-from app import downloads, handover, machines_api, media, ollama_manager, tailscale_manager, vms
+from app import app_projects, claude_live, downloads, handover, machines_api, media, ollama_manager, tailscale_manager, vms
 from app.companion_manager import (
     capture_companion_screenshot,
     handle_companion_message,
@@ -160,6 +160,7 @@ async def start_background(first: bool = True) -> None:
     start_scheduler()
     start_history_sync_loop()
     tailscale_manager.start()
+    claude_live.start()
     app.state.trim_logs_task = asyncio.create_task(_trim_logs_loop())
     await machines_api.startup(first)
     # Pre-warm tunge caches i baggrundstråd så første sidevisning er lynhurtig (<20ms)
@@ -189,11 +190,12 @@ def release_agents() -> None:
 
 
 def has_runs() -> bool:
-    return bool(get_active_runs_summary(False))
+    return bool(get_active_runs_summary(False)) or claude_live.busy()
 
 
 async def stop_everything() -> None:
     await asyncio.gather(stop_runs(), asyncio.to_thread(shutdown_rc_services))
+    await claude_live.stop()
     await asyncio.to_thread(tailscale_manager.stop)
 
 
@@ -319,6 +321,14 @@ class ChatProjectBody(BaseModel):
     color: str = "#60a5fa"
     cwd: str = ""
     instructions: str = ""
+    in_apps: bool = False
+
+
+class AppSyncBody(BaseModel):
+    enabled: bool
+
+
+_app_project_tasks: set[asyncio.Task] = set()
 
 
 class ChatProjectReorderBody(BaseModel):
@@ -765,6 +775,7 @@ async def api_chats_delete(chat_id: str, _user: str = Depends(get_current_user))
     try:
         cancel_chat(chat_id)
         ok = delete_chat(chat_id)
+        await claude_live.forget(chat_id)
         return {"ok": ok}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -945,6 +956,14 @@ async def api_chat_projects_list(_user: str = Depends(get_current_user)):
 
 @app.post("/api/chat-projects")
 async def api_chat_projects_upsert(body: ChatProjectBody, _user: str = Depends(get_current_user)):
+    share = body.in_apps and not body.id
+    if share:
+        body.name = app_projects.clean_name(body.name) or "Nyt projekt"
+        # Hvert projekt får sin egen mappe, ellers ville alle projekter i Claude pege på den samme.
+        if not body.cwd or Path(body.cwd) == app_projects.PROJECTS_DIR:
+            body.cwd = str(app_projects.folder_for(body.name))
+        elif not Path(body.cwd).is_dir():
+            raise HTTPException(status_code=400, detail=f"Mappen findes ikke: {body.cwd}")
     proj = upsert_chat_project(
         name=body.name,
         icon=body.icon,
@@ -953,7 +972,22 @@ async def api_chat_projects_upsert(body: ChatProjectBody, _user: str = Depends(g
         instructions=body.instructions,
         project_id=body.id,
     )
+    if share:
+        task = asyncio.create_task(asyncio.to_thread(app_projects.create_in_apps, dict(proj)))
+        _app_project_tasks.add(task)
+        task.add_done_callback(_app_project_tasks.discard)
     return {"project": proj}
+
+
+@app.get("/api/app-sync")
+async def api_app_sync(_user: str = Depends(get_current_user)):
+    return claude_live.overview()
+
+
+@app.put("/api/app-sync")
+async def api_app_sync_set(body: AppSyncBody, _user: str = Depends(get_current_user)):
+    await claude_live.set_enabled(body.enabled)
+    return claude_live.overview()
 
 
 @app.put("/api/chat-projects/reorder")
@@ -972,6 +1006,7 @@ async def api_chat_projects_delete(project_id: str, _user: str = Depends(get_cur
 async def api_chat_compare(body: DualCompareBody, _user: str = Depends(get_current_user)):
     async def _run_one(prov: str, mdl: str) -> dict[str, Any]:
         c = create_chat(title="Dual Compare", cwd=body.cwd, provider=prov, model=mdl, mode="plan")
+        save_changes(c["id"], {"no_app": True})  # slettes igen om lidt
         final_msg = None
         try:
             async for chunk in stream_chat_turn(c["id"], body.prompt, provider=prov, model=mdl, mode="plan", cwd=body.cwd):

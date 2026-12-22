@@ -870,6 +870,23 @@
     `;
   }
 
+  // Korte noter, agenten skriver til sig selv undervejs, foldes sammen. Selve svaret er det sidste, før brugeren skriver igen.
+  const isNote = (m, i, all) => m.role === 'assistant' && all[i + 1]?.role === 'assistant' && m.provider !== 'team' && !m.agent_role
+    && !m.media?.length && (m.content || '').length < 600 && !/```|!\[|\.(png|jpe?g|svg|html|pdf)\b/i.test(m.content || '');
+  function renderThread(all, openNotes) {
+    let out = '';
+    for (let i = 0; i < all.length; i++) {
+      let end = i;
+      while (end < all.length && isNote(all[end], end, all)) end++;
+      if (end === i) { out += renderMessageBubble(all[i], i, all); continue; }
+      const key = String(all[i].id || i);
+      out += `<details class="work-notes" data-first="${esc(key)}"${openNotes.has(key) ? ' open' : ''}><summary>${end - i === 1 ? '1 arbejdsnote' : `${end - i} arbejdsnoter`}</summary>
+        ${all.slice(i, end).map((m) => `<div class="md-body">${renderMarkdown(m.content)}</div>`).join('')}</details>`;
+      i = end - 1;
+    }
+    return out;
+  }
+
   // Følg kun med ned, når man allerede er ved bunden. Ellers hopper teksten, mens man læser længere oppe.
   const atEnd = (box) => box.scrollHeight - box.scrollTop - box.clientHeight < 140;
 
@@ -909,7 +926,8 @@
       `;
       return;
     }
-    const msgsHtml = (chatState.activeChat?.messages || []).map(renderMessageBubble).join('');
+    const openNotes = new Set([...box.querySelectorAll('details.work-notes[open]')].map((d) => d.dataset.first));
+    const msgsHtml = renderThread(chatState.activeChat?.messages || [], openNotes);
     box.innerHTML = msgsHtml + (activeRun ? renderActiveRunBlock(activeRun) : '');
     if (activeRun && prevOpenPhases.size) {
       const phs = activeRun.phases || [];
@@ -1636,6 +1654,8 @@
     if (!p) return;
     if ($('proj-modal-title')) $('proj-modal-title').textContent = 'Redigér Projekt';
     if ($('pm-id')) $('pm-id').value = p.id;
+    $('pm-apps-row')?.classList.add('hidden');
+    if ($('pm-msg')) $('pm-msg').textContent = '';
     if ($('pm-name')) $('pm-name').value = p.name || '';
     if ($('pm-icon')) $('pm-icon').value = p.icon || '📁';
     if ($('pm-cwd')) $('pm-cwd').value = p.cwd || '/home/aihub/projects';
@@ -1667,6 +1687,7 @@
       `<button type="button" class="ctx-item" onclick="window.__moveChatToProj('${esc(cid)}', '')"><span>💬</span><span>Uden projekt${curProj === '' ? ' ✓' : ''}</span></button>`,
     ].join('');
     showCtxMenu(ev.clientX, ev.clientY, `
+      ${/^https:\/\/claude\.ai\//.test(c?.app_url || '') ? `<a class="ctx-item" href="${esc(c.app_url)}" target="_blank" rel="noopener"><span>↗</span><span>Åbn i Claude-appen</span></a>` : ''}
       <button type="button" class="ctx-item" onclick="window.__renameChat('${esc(cid)}')"><span>✏️</span><span>Omdøb samtale</span></button>
       <button type="button" class="ctx-item" onclick="window.open('/api/chats/${esc(cid)}/export', '_blank')"><span>💾</span><span>Eksportér (Markdown)</span></button>
       <div class="ctx-sep"></div>
@@ -1716,25 +1737,50 @@
   $('chat-new-proj-btn')?.addEventListener('click', () => {
     if ($('proj-modal-title')) $('proj-modal-title').textContent = 'Nyt Projekt / Arbejdsområde';
     if ($('pm-id')) $('pm-id').value = '';
+    $('pm-apps-row')?.classList.remove('hidden');
+    if ($('pm-apps')) $('pm-apps').checked = true;
+    if ($('pm-msg')) $('pm-msg').textContent = '';
     if ($('pm-name')) $('pm-name').value = '';
     if ($('pm-icon')) $('pm-icon').value = '📁';
     if ($('pm-instr')) $('pm-instr').value = '';
     $('proj-modal')?.classList.remove('hidden');
     $('pm-name')?.focus();
   });
+  // Den samme samtale i hubben og i Claude-appen
+  window.__loadAppSync = async () => {
+    try { $('app-sync').checked = !!(await api('/api/app-sync')).claude; } catch {}
+  };
+  $('app-sync')?.addEventListener('change', async (e) => {
+    const box = e.target, on = box.checked;
+    box.disabled = true;
+    try {
+      await api('/api/app-sync', { method: 'PUT', body: JSON.stringify({ enabled: on }) });
+      $('app-sync-msg').textContent = on ? 'Samtalerne vises i appen, næste gang du skriver i dem.' : 'Slået fra. Samtalerne bliver nu kun i hubben.';
+    } catch {
+      box.checked = !on;
+      $('app-sync-msg').textContent = 'Det kunne ikke gemmes. Prøv igen.';
+    }
+    box.disabled = false;
+  });
   $('proj-modal-close')?.addEventListener('click', () => $('proj-modal')?.classList.add('hidden'));
   $('proj-modal-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
-    await api('/api/chat-projects', {
-      method: 'POST',
-      body: JSON.stringify({
-        id: $('pm-id')?.value || null,
-        name: $('pm-name').value.trim(),
-        icon: $('pm-icon').value.trim() || '📁',
-        cwd: $('pm-cwd').value.trim() || '/home/aihub/projects',
-        instructions: $('pm-instr').value.trim(),
-      }),
-    });
+    try {
+      await api('/api/chat-projects', {
+        method: 'POST',
+        body: JSON.stringify({
+          id: $('pm-id')?.value || null,
+          name: $('pm-name').value.trim(),
+          icon: $('pm-icon').value.trim() || '📁',
+          cwd: $('pm-cwd').value.trim() || '/home/aihub/projects',
+          instructions: $('pm-instr').value.trim(),
+          in_apps: !!$('pm-apps')?.checked && !$('pm-id')?.value,
+        }),
+      });
+    } catch (err) {
+      if ($('pm-msg')) $('pm-msg').textContent = err.message || 'Projektet kunne ikke gemmes.';
+      return;
+    }
     if ($('pm-id')) $('pm-id').value = '';
     $('pm-name').value = '';
     $('pm-instr').value = '';

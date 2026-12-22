@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, AsyncGenerator
 
 from app import media
-from app import handover, ollama_manager
+from app import claude_live, handover, ollama_manager, plain_text
 from app.ollama_chat import OllamaError
 from app.skills_manager import resolve_skills_for_prompt
 
@@ -771,6 +771,8 @@ def list_chats() -> list[dict[str, Any]]:
                     "message_count": len(c.get("messages", [])),
                     "updated_at": c.get("updated_at", c.get("created_at", 0)),
                     "sync_hidden": bool(c.get("sync_hidden")),
+                    "app_url": (c.get("app") or {}).get("url", ""),
+                    "app_mine": bool((c.get("app") or {}).get("mine")),
                 })
         except Exception:
             continue
@@ -851,6 +853,11 @@ def update_chat_settings(
         chat["updated_at"] = int(time.time())
         _save_chat(chat)
         return chat
+
+
+def list_open_in_app() -> list[dict[str, Any]]:
+    """Samtaler startet i hubben, som også står i Claude-appen."""
+    return [c for c in list_chats() if c["app_mine"] and c["provider"] in claude_live.ACCOUNTS]
 
 
 def delete_chat(chat_id: str) -> bool:
@@ -963,7 +970,7 @@ def _build_handover_context(chat: dict[str, Any], max_turns: int = 8) -> str:
         if len(text) > 1600:
             text = text[:1600] + "\n...[forkortet]"
         lines.append(f"### {role}:\n{text}\n")
-    lines.append("[SLUT PÅ TIDLIGERE KONTEKST — fortsæt opgaven direkte ud fra brugerens nye besked nedenfor]\n")
+    lines.append("[SLUT PÅ TIDLIGERE KONTEKST — fortsæt opgaven direkte ud fra brugerens nye besked]\n")
     return "\n".join(lines)
 
 
@@ -974,23 +981,22 @@ def _compose_final_prompt(
     attachments: list[dict[str, Any]],
     switched_provider: bool,
 ) -> str:
-    parts: list[str] = []
+    notes: list[str] = []
     if switched_provider:
-        handover = _build_handover_context(chat)
-        if handover:
-            parts.append(handover)
+        notes.append(_build_handover_context(chat))
     if applied_skills:
         skill_lines = ["[AKTIVE SKILLS FOR DENNE BESKED]"]
         for s in applied_skills:
             skill_lines.append(f"- **{s['name']} (`/{s['slug']}`)**: {s['prompt']}")
-        parts.append("\n".join(skill_lines))
+        notes.append("\n".join(skill_lines))
+    parts: list[str] = []
     if attachments:
         att_lines = ["[VEDHÆFTEDE FILER / BILLEDER — læs dem direkte hvis relevant]"]
         for a in attachments:
             att_lines.append(f"- {a.get('name')}: {a.get('path')}")
         parts.append("\n".join(att_lines))
     parts.append(user_text)
-    return "\n\n".join(parts)
+    return "\n\n".join(parts) + plain_text.note(*notes)
 
 
 _MAX_ARG = 120_000
@@ -1085,7 +1091,7 @@ async def stream_chat_turn(
     if chat.get("project_id"):
         for p in list_chat_projects():
             if p["id"] == chat["project_id"] and p.get("instructions"):
-                proj_instr = f"[PROJEKT-INSTRUKS ({p['name']})]\n{p['instructions']}"
+                proj_instr = f"Projektet hedder {p['name']}. Brugerens instruks til projektet:\n{p['instructions']}"
                 break
 
     cleaned_text, applied_skills = resolve_skills_for_prompt(raw_prompt, skill_ids)
@@ -1105,10 +1111,12 @@ async def stream_chat_turn(
         switched_provider = False  # hele samtalen sendes med hver gang
 
     final_prompt = _compose_final_prompt(chat, cleaned_text, applied_skills, atts, switched_provider)
-    if proj_instr:
-        final_prompt = proj_instr + "\n\n" + final_prompt
-    if switched_provider or not existing_session_id:  # kun én gang pr. samtale
-        final_prompt = final_prompt + "\n\n" + media.HINT
+    # Claude og ChatGPT får hubbens egne oplysninger ved siden af beskeden, så de ikke står i samtalen i apperne.
+    about = "\n\n".join(t for t in (media.HINT, proj_instr) if t)
+    beside = active_provider in claude_live.ACCOUNTS or (active_provider in ("codex", "codex-2") and not is_chat)
+    if not beside:
+        new = switched_provider or not existing_session_id
+        final_prompt += plain_text.note(media.HINT if new else "", proj_instr)
 
     stdin_data: bytes | None = None
     if active_provider == "ollama" and is_chat:
@@ -1178,6 +1186,7 @@ async def stream_chat_turn(
             cmd.extend(["--model", active_model])
         if active_effort:
             cmd.extend(["--effort", active_effort])
+        cmd.extend(["--append-system-prompt", about])
         cmd.extend(["--", final_prompt])  # "--", så en besked må begynde med en bindestreg
 
     elif active_provider == "ollama" and is_chat:
@@ -1223,6 +1232,8 @@ async def stream_chat_turn(
             cmd.extend(["-m", active_model])
         if active_effort:
             cmd.extend(["-c", f"model_reasoning_effort={active_effort}"])
+        if beside:
+            cmd.extend(["-c", f"developer_instructions={json.dumps(about, ensure_ascii=False)}"])
         for a in atts:
             if re.search(r"\.(png|jpe?g|webp|gif)$", a.get("name", ""), re.I):
                 cmd.extend(["-i", a["path"]])
@@ -1271,14 +1282,19 @@ async def stream_chat_turn(
                 agy_cli_effort if active_provider == "agy" else active_effort,
                 atts,
             )
+            if beside:
+                cmd[-2:-2] = ["--append-system-prompt", about]
         except (OSError, ValueError, KeyError) as exc:
             yield f"data: {json.dumps({'type': 'error', 'message': f'Chat kunne ikke startes: {exc}'})}\n\n"
             return
     else:
         run_cwd = active_cwd
 
+    in_app = active_provider in claude_live.ACCOUNTS and claude_live.enabled() and not chat.get("no_app")
     # Linux tager højst 128 KB i ét argument. Længere beskeder går en anden vej ind.
-    if len(cmd) > 1 and cmd[-2] == "--" and len(cmd[-1].encode()) > _MAX_ARG:
+    if in_app:
+        pass  # beskeden sendes for sig
+    elif len(cmd) > 1 and cmd[-2] == "--" and len(cmd[-1].encode()) > _MAX_ARG:
         stdin_data = cmd[-1].encode()
         cmd = cmd[:-2] if active_provider.startswith("claude") else [*cmd[:-1], "-"]
     elif active_provider == "agy" and len(cmd[2].encode()) > _MAX_ARG:
@@ -1406,7 +1422,12 @@ async def stream_chat_turn(
         new_session_id = existing_session_id
         usage_info: dict[str, Any] = {}
         stderr_lines: list[str] = []
-        proc: asyncio.subprocess.Process | None = None
+        proc: Any = None
+
+        def _show_status(text: str) -> None:
+            if run_state["status"] != text:
+                run_state["status"] = text
+                _broadcast({"type": "phases", "phases": run_state["phases"], "status": text})
 
         def _save_answer() -> tuple[dict[str, Any], dict[str, Any]]:
             _finish_open_steps(close_phases=True)
@@ -1443,15 +1464,18 @@ async def stream_chat_turn(
                 return asst_msg, save_changes(chat_id, {k: chat[k] for k in keys if k in chat}) or chat
 
         try:
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                cwd=run_cwd,
-                env=env,
-                stdin=asyncio.subprocess.DEVNULL if stdin_data is None else asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                limit=4 * 1024 * 1024,
-            )
+            if in_app:
+                proc = await claude_live.start_turn(chat, active_provider, cmd, run_cwd, env, None if switched_provider else existing_session_id, _show_status)
+            else:
+                proc = await asyncio.create_subprocess_exec(
+                    *cmd,
+                    cwd=run_cwd,
+                    env=env,
+                    stdin=asyncio.subprocess.DEVNULL if stdin_data is None else asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    limit=4 * 1024 * 1024,
+                )
             _RUNNING_PROCS[chat_id] = proc
 
             async def _write_stdin() -> None:

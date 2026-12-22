@@ -110,6 +110,7 @@
       renderProjects();
     } else if (name === 'settings') {
       window.__loadTailscale?.();
+      window.__loadAppSync?.();
     }
   }
 
