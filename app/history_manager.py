@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import sqlite3
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -30,15 +31,19 @@ def _decode_claude_dir_name(name: str) -> str:
     return str(HOME / "projects")
 
 
+# Tekst, som programmerne selv lægger ind i samtalen, og som brugeren aldrig har skrevet.
+_MACHINE_TEXT = re.compile(r"<(system-reminder|task-notification|agent-message|local-command-[a-z]+|command-[a-z]+)\b[^>]*>.*?</\1>", re.S)
+
+
 def _extract_claude_text(content: Any) -> str:
     if isinstance(content, str):
-        return content.strip()
+        return _MACHINE_TEXT.sub("", content).strip()
     if isinstance(content, list):
         parts: list[str] = []
         for blk in content:
             if isinstance(blk, dict) and blk.get("type") == "text" and blk.get("text"):
                 parts.append(str(blk["text"]).strip())
-        return "\n".join(parts).strip()
+        return _MACHINE_TEXT.sub("", "\n".join(parts)).strip()
     return ""
 
 
@@ -89,7 +94,7 @@ def _scan_claude_dir(base_dir: Path, provider_id: str, label: str, color: str, m
                         title = str(ev["customTitle"]).strip()
                     elif etype == "summary" and ev.get("summary") and not title:
                         title = str(ev["summary"]).strip()
-                    elif etype == "user" and not title:
+                    elif etype == "user" and not title and not ev.get("isCompactSummary") and not ev.get("isMeta"):
                         msg = ev.get("message") or {}
                         txt = _extract_claude_text(msg.get("content"))
                         if txt and not txt.startswith("<"):
@@ -295,119 +300,155 @@ def query_history(source: str = "all", q: str = "", limit: int = 80, refresh: bo
     return {"counts": counts, "total_filtered": len(filtered), "items": filtered[: max(1, min(300, limit))]}
 
 
-def _read_tail_lines(src: Path, max_bytes: int = 512_000) -> list[str]:
-    """Læser kun halen af store JSONL-filer (maks 512 KB) så 50-100 MB transcripts tager <2 ms."""
-    size = src.stat().st_size
+# Kun de nyeste beskeder beholdes pr. samtale, og en fil læses kun fra det sted, vi nåede til sidst.
+_MSG_KEEP = 200
+_MSG_MAX_BYTES = 96_000_000
+_msg_cache: dict[tuple[str, str], dict[str, Any]] = {}
+_msg_lock = threading.Lock()
+
+
+def _read_from(src: Path, start: int) -> tuple[list[str], int]:
+    """Hele linjer fra `start`. En halv linje til sidst gemmes til næste læsning."""
     with src.open("rb") as fh:
-        if size > max_bytes:
-            fh.seek(size - max_bytes)
-            fh.readline()  # spring evt. afklippet første linje over
+        if start > 0:
+            fh.seek(start - 1)
+            if fh.read(1) != b"\n":
+                fh.readline()
+        begin = fh.tell()
         raw = fh.read()
-    return raw.decode("utf-8", errors="replace").splitlines()
+    end = raw.rfind(b"\n") + 1
+    lines = [ln.decode("utf-8", errors="replace") for ln in raw[:end].split(b"\n") if b'"text"' in ln or b'"content"' in ln or b'"queued_command"' in ln]
+    return lines, begin + end
 
 
 def _load_messages_from_source(item: dict[str, Any], max_messages: int = 30) -> list[dict[str, Any]]:
     src = Path(item.get("source_path") or "")
     provider = item["provider"]
-    msgs: list[dict[str, Any]] = []
-    if not src.exists():
-        return msgs
-
     try:
-        lines = _read_tail_lines(src)
-        if provider in ("claude-primary", "claude-secondary"):
-            for line in lines:
-                if not line.strip():
-                    continue
-                try:
-                    ev = json.loads(line)
-                except Exception:
-                    continue
-                etype = ev.get("type")
-                if etype in ("user", "assistant"):
-                    m = ev.get("message") or {}
-                    txt = _extract_claude_text(m.get("content"))
-                    if txt and not txt.startswith("<local-command"):
+        st = src.stat()
+    except OSError:
+        return []
+    key = (provider, str(src))
+    try:
+        with _msg_lock:
+            hit = _msg_cache.get(key)
+            if hit and hit["inode"] == st.st_ino and st.st_size >= hit["offset"]:
+                if st.st_size > hit["offset"]:
+                    lines, hit["offset"] = _read_from(src, hit["offset"])
+                    hit["msgs"] = (hit["msgs"] + _parse_messages(provider, lines, item))[-_MSG_KEEP:]
+            else:
+                # Store værktøjssvar kan fylde det meste af filen, så gå længere tilbage, til der er beskeder nok.
+                span = 1_000_000
+                while True:
+                    lines, offset = _read_from(src, max(0, st.st_size - span))
+                    msgs = _parse_messages(provider, lines, item)
+                    if len(msgs) >= _MSG_KEEP or span >= min(st.st_size, _MSG_MAX_BYTES):
+                        break
+                    span *= 6
+                hit = _msg_cache[key] = {"inode": st.st_ino, "offset": offset, "msgs": msgs[-_MSG_KEEP:]}
+            return [dict(m) for m in hit["msgs"][-max_messages:]]
+    except Exception:
+        return []
+
+
+def _parse_messages(provider: str, lines: list[str], item: dict[str, Any]) -> list[dict[str, Any]]:
+    msgs: list[dict[str, Any]] = []
+    if provider in ("claude-primary", "claude-secondary"):
+        for line in lines:
+            if not line.strip():
+                continue
+            try:
+                ev = json.loads(line)
+            except Exception:
+                continue
+            etype = ev.get("type")
+            queued = ev.get("attachment") if etype == "attachment" else None
+            if isinstance(queued, dict) and queued.get("type") == "queued_command" and queued.get("commandMode", "prompt") == "prompt":
+                # Skrevet af brugeren, mens agenten arbejdede.
+                etype, ev = "user", {"message": {"content": queued.get("prompt")}}
+            if ev.get("isMeta") or ev.get("isCompactSummary") or ev.get("isSidechain"):
+                continue
+            if etype in ("user", "assistant"):
+                m = ev.get("message") or {}
+                txt = _extract_claude_text(m.get("content"))
+                if txt and not txt.startswith("<local-command"):
+                    msgs.append({
+                        "id": secrets.token_hex(4),
+                        "role": "user" if etype == "user" else "assistant",
+                        "content": txt[:8000],
+                        "provider": provider,
+                        "model": m.get("model") or "",
+                        "created_at": item["updated_at"],
+                    })
+
+    elif provider in ("codex", "codex-2"):
+        for line in lines:
+            if not line.strip():
+                continue
+            try:
+                ev = json.loads(line)
+            except Exception:
+                continue
+            if ev.get("type") == "response_item":
+                p = ev.get("payload") or {}
+                role = p.get("role")
+                if role in ("user", "assistant"):
+                    parts = [str(c.get("text") or "").strip() for c in (p.get("content") or []) if isinstance(c, dict) and c.get("text")]
+                    txt = "\n".join(parts).strip()
+                    if txt and not txt.startswith("# AGENTS") and not txt.startswith("<environment"):
                         msgs.append({
                             "id": secrets.token_hex(4),
-                            "role": "user" if etype == "user" else "assistant",
+                            "role": role,
                             "content": txt[:8000],
                             "provider": provider,
-                            "model": m.get("model") or "",
+                            "model": "",
                             "created_at": item["updated_at"],
                         })
 
-        elif provider in ("codex", "codex-2"):
-            for line in lines:
-                if not line.strip():
+    elif provider == "agy":
+        for line in lines:
+            if not line.strip():
+                continue
+            try:
+                ev = json.loads(line)
+            except Exception:
+                continue
+            etype = str(ev.get("type") or "")
+            raw_content = ev.get("content")
+            if not raw_content:
+                continue
+            if isinstance(raw_content, list):
+                raw_content = "\n".join(str(x.get("text") or "") for x in raw_content if isinstance(x, dict))
+            txt = str(raw_content).strip()
+            if etype == "USER_INPUT":
+                m = re.search(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", txt, re.S)
+                if m:
+                    txt = m.group(1).strip()
+                if not txt or txt.startswith("<SYSTEM_MESSAGE>"):
                     continue
-                try:
-                    ev = json.loads(line)
-                except Exception:
-                    continue
-                if ev.get("type") == "response_item":
-                    p = ev.get("payload") or {}
-                    role = p.get("role")
-                    if role in ("user", "assistant"):
-                        parts = [str(c.get("text") or "").strip() for c in (p.get("content") or []) if isinstance(c, dict) and c.get("text")]
-                        txt = "\n".join(parts).strip()
-                        if txt and not txt.startswith("# AGENTS") and not txt.startswith("<environment"):
-                            msgs.append({
-                                "id": secrets.token_hex(4),
-                                "role": role,
-                                "content": txt[:8000],
-                                "provider": provider,
-                                "model": "",
-                                "created_at": item["updated_at"],
-                            })
-
-        elif provider == "agy":
-            for line in lines:
-                if not line.strip():
-                    continue
-                try:
-                    ev = json.loads(line)
-                except Exception:
-                    continue
-                etype = str(ev.get("type") or "")
-                raw_content = ev.get("content")
-                if not raw_content:
-                    continue
-                if isinstance(raw_content, list):
-                    raw_content = "\n".join(str(x.get("text") or "") for x in raw_content if isinstance(x, dict))
-                txt = str(raw_content).strip()
-                if etype == "USER_INPUT":
-                    m = re.search(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", txt, re.S)
-                    if m:
-                        txt = m.group(1).strip()
-                    if not txt or txt.startswith("<SYSTEM_MESSAGE>"):
-                        continue
-                    msgs.append({
-                        "id": secrets.token_hex(4),
-                        "role": "user",
-                        "content": txt[:8000],
-                        "provider": "agy",
-                        "model": "",
-                        "created_at": item["updated_at"],
-                    })
-                elif etype == "PLANNER_RESPONSE" and txt:
-                    tools = []
-                    for tc in (ev.get("tool_calls") or []):
-                        if isinstance(tc, dict):
-                            tools.append({"name": str(tc.get("name") or "tool"), "input": str(tc.get("args") or "")[:200]})
-                    msgs.append({
-                        "id": secrets.token_hex(4),
-                        "role": "assistant",
-                        "content": txt[:8000],
-                        "provider": "agy",
-                        "model": str(ev.get("model") or ""),
-                        "tools": tools,
-                        "created_at": item["updated_at"],
-                    })
-    except Exception:
-        pass
-
-    return msgs[-max_messages:]
+                msgs.append({
+                    "id": secrets.token_hex(4),
+                    "role": "user",
+                    "content": txt[:8000],
+                    "provider": "agy",
+                    "model": "",
+                    "created_at": item["updated_at"],
+                })
+            elif etype == "PLANNER_RESPONSE" and txt:
+                tools = []
+                for tc in (ev.get("tool_calls") or []):
+                    if isinstance(tc, dict):
+                        tools.append({"name": str(tc.get("name") or "tool"), "input": str(tc.get("args") or "")[:200]})
+                msgs.append({
+                    "id": secrets.token_hex(4),
+                    "role": "assistant",
+                    "content": txt[:8000],
+                    "provider": "agy",
+                    "model": str(ev.get("model") or ""),
+                    "tools": tools,
+                    "created_at": item["updated_at"],
+                })
+    return msgs
 
 
 def _chat_owned_uids(chat: dict[str, Any]) -> set[str]:
@@ -481,7 +522,7 @@ def sync_chat_from_disk(chat: dict[str, Any]) -> dict[str, Any]:
         "source_path": str(src),
         "updated_at": int(mtime),
     }
-    fresh_msgs = _load_messages_from_source(fake_item, max_messages=60)
+    fresh_msgs = _load_messages_from_source(fake_item, max_messages=_MSG_KEEP)
     if fresh_msgs:
         chat["messages"] = fresh_msgs
         chat["updated_at"] = max(int(chat.get("updated_at") or 0), int(mtime))
@@ -642,7 +683,7 @@ def import_history_item(uid: str) -> dict[str, Any]:
     if not item:
         raise ValueError("Samtale ikke fundet i historikken")
 
-    messages = _load_messages_from_source(item, max_messages=60)
+    messages = _load_messages_from_source(item, max_messages=_MSG_KEEP)
     if not messages:
         messages = [{
             "id": secrets.token_hex(4),

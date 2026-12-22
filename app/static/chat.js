@@ -63,6 +63,86 @@
   }
 
   // Letvægts sikker Markdown-renderer med 1-klik kopiér på kodeblokke
+  // Tekst i en linje. Input er allerede escapet, så der kan ikke komme HTML med ind.
+  function renderInline(txt) {
+    const keep = [];
+    const hold = (html) => `\x01${keep.push(html) - 1}\x01`;
+    let out = txt.replace(/`([^`]+)`/g, (_, c) => hold(`<code>${c}</code>`));
+    out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, t, u) => hold(`<a href="${u}" target="_blank" rel="noopener">${t}</a>`));
+    out = out.replace(/https?:\/\/[^\s<\x01]+/g, (m) => {
+      const url = m.replace(/(?:&(?:quot|gt|lt|#39);|[.,;:!?)\]*])+$/, '');
+      return hold(`<a href="${url}" target="_blank" rel="noopener">${url}</a>`) + m.slice(url.length);
+    });
+    out = out.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/(^|[\s(])\*([^\s*][^*]*)\*(?=[\s.,;:!?)]|$)/g, '$1<em>$2</em>');
+    for (let i = 0; i < 3 && out.includes('\x01'); i += 1) out = out.replace(/\x01(\d+)\x01/g, (_, n) => keep[n]);
+    return out;
+  }
+
+  function renderBlocks(lines) {
+    const out = [];
+    const ITEM = /^(\s*)([-*•]|\d+[.)])\s+(.*)$/;
+    const isTable = (i) => /\|/.test(lines[i] || '') && /^\s*\|?\s*:?-{2,}[\s:|-]*$/.test(lines[i + 1] || '') && lines[i + 1].includes('|');
+    const cells = (l) => l.trim().replace(/^\||\|$/g, '').split('|').map((c) => renderInline(c.trim()));
+    const special = (i) => /^\s*$|^#{1,6} |^\s*(?:-{3,}|\*{3,})\s*$|^&gt; ?|^\x00CODEBLOCK_/.test(lines[i]) || ITEM.test(lines[i]) || isTable(i);
+    let i = 0;
+    while (i < lines.length) {
+      const l = lines[i];
+      let m;
+      if (!l.trim()) { i += 1; continue; }
+      if ((m = l.match(/^(#{1,6}) (.+)$/))) {
+        const n = Math.min(m[1].length, 4);
+        out.push(`<h${n}>${renderInline(m[2])}</h${n}>`); i += 1; continue;
+      }
+      if (/^\s*(?:-{3,}|\*{3,})\s*$/.test(l)) { out.push('<hr>'); i += 1; continue; }
+      if (/^\x00CODEBLOCK_/.test(l)) { out.push(l); i += 1; continue; }
+      if (isTable(i)) {
+        const head = cells(l); const rows = [];
+        i += 2;
+        while (i < lines.length && lines[i].includes('|') && lines[i].trim()) { rows.push(cells(lines[i])); i += 1; }
+        out.push(`<div class="md-table"><table><thead><tr>${head.map((c) => `<th>${c}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`);
+        continue;
+      }
+      if (/^&gt; ?/.test(l)) {
+        const q = [];
+        while (i < lines.length && /^&gt; ?/.test(lines[i])) { q.push(renderInline(lines[i].replace(/^&gt; ?/, ''))); i += 1; }
+        out.push(`<blockquote>${q.join('<br>')}</blockquote>`); continue;
+      }
+      if ((m = l.match(ITEM))) {
+        const ordered = /\d/.test(m[2]);
+        const items = [];
+        while (i < lines.length) {
+          const it = lines[i].match(ITEM);
+          if (it) {
+            if (!it[1].length && /\d/.test(it[2]) !== ordered) break;
+            items.push({ deep: it[1].length > 1, txt: renderInline(it[3]) }); i += 1;
+          } else if (!lines[i].trim()) {
+            // En tom linje mellem punkter afslutter ikke listen.
+            if (ITEM.test(lines[i + 1] || '')) { i += 1; continue; }
+            break;
+          } else if (/^\s{2,}\S/.test(lines[i]) && items.length) {
+            items[items.length - 1].txt += `<br>${renderInline(lines[i].trim())}`; i += 1;
+          } else break;
+        }
+        const tag = ordered ? 'ol' : 'ul';
+        const start = ordered && parseInt(m[2], 10) !== 1 ? ` start="${parseInt(m[2], 10)}"` : '';
+        let html = ''; let sub = [];
+        const flush = () => { if (sub.length) { html += `<ul>${sub.join('')}</ul>`; sub = []; } };
+        items.forEach((x, n) => {
+          if (x.deep && n) { sub.push(`<li>${x.txt}</li>`); return; }
+          flush();
+          html += `${n ? '</li>' : ''}<li>${x.txt}`;
+        });
+        flush();
+        out.push(`<${tag}${start}>${html}</li></${tag}>`);
+        continue;
+      }
+      const p = [];
+      do { p.push(renderInline(lines[i])); i += 1; } while (i < lines.length && !special(i));
+      out.push(`<p>${p.join('<br>')}</p>`);
+    }
+    return out.join('');
+  }
+
   function renderMarkdown(text) {
     const src = String(text || '');
     const blocks = [];
@@ -74,20 +154,10 @@
       return `\x00CODEBLOCK_${idx}\x00`;
     });
 
-    safe = esc(safe);
-    safe = safe.replace(/^### (.+)$/gm, '<h3>$1</h3>');
-    safe = safe.replace(/^## (.+)$/gm, '<h2>$1</h2>');
-    safe = safe.replace(/^# (.+)$/gm, '<h1>$1</h1>');
-    safe = safe.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-    safe = safe.replace(/`([^`]+)`/g, '<code>$1</code>');
-    safe = safe.replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>');
-    safe = safe.replace(/^- (.+)$/gm, '<li>$1</li>');
-    safe = safe.replace(/(<li>.*<\/li>\n?)+/g, (m) => `<ul>${m}</ul>`);
-    safe = safe.replace(/\n{2,}/g, '</p><p>').replace(/\n/g, '<br>');
-    safe = `<p>${safe}</p>`;
+    safe = renderBlocks(esc(safe).split('\n'));
 
     blocks.forEach((html, idx) => {
-      safe = safe.replace(`\x00CODEBLOCK_${idx}\x00`, html);
+      safe = safe.replace(`\x00CODEBLOCK_${idx}\x00`, () => html);
     });
     return safe;
   }
@@ -238,8 +308,8 @@
     chatState.chatProjects = data.projects || [];
     const sel = $('chat-project-sel');
     if (sel) {
-      sel.innerHTML = '<option value="">📁 Uden projekt</option>' + chatState.chatProjects.map((p) =>
-        `<option value="${esc(p.id)}">${esc(p.icon)} ${esc(p.name)}</option>`
+      sel.innerHTML = '<option value="">Uden projekt</option>' + chatState.chatProjects.map((p) =>
+        `<option value="${esc(p.id)}">${esc(p.name)}</option>`
       ).join('');
       if (chatState.activeChat) sel.value = chatState.activeChat.project_id || '';
     }
@@ -335,8 +405,8 @@
                ondragleave="this.classList.remove('drag-over', 'proj-drop-before')"
                ondrop="window.__dropOnProjHead(event, '${esc(g.id)}', this)">
             ${g.id ? '<span class="proj-drag-grip" title="Træk for at ændre rækkefølge">⋮⋮</span>' : ''}
-            <span>${isCol ? '▸' : '▾'}</span>
-            <span>${esc(g.icon)}</span>
+            <span class="proj-arrow">${isCol ? '▸' : '▾'}</span>
+            <span class="proj-icon">${esc(g.icon)}</span>
             <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(g.name)}</span>
             <span class="proj-group-count">${items.length}</span>
             ${g.id ? `<button class="proj-group-add" onclick="event.stopPropagation(); window.__newChatInProj('${esc(g.id)}')" title="Ny opgave i ${esc(g.name)}">+</button>` : ''}
@@ -448,15 +518,13 @@
     const effort = $('chat-effort')?.value || 'medium';
     const mode = $('chat-mode')?.value || 'auto';
     const cwd = p?.cwd || $('chat-cwd')?.value || '/home/aihub/projects';
-    const data = await api('/api/chats', {
-      method: 'POST',
-      body: JSON.stringify({ provider, model, effort, mode, cwd, project_id: projId }),
-    });
+    const id = await reuseOrCreateChat({ provider, model, effort, mode, cwd, project_id: projId });
     await loadChats();
-    await window.__openChat(data.chat.id);
+    await window.__openChat(id);
     $('chat-input')?.focus();
   };
 
+  window.__chatState = chatState;
   window.__getActiveChatId = () => chatState.activeChatId;
 
   window.__pushChatAttachment = (att) => {
@@ -534,6 +602,18 @@
     await loadChats();
   };
 
+  // Genbrug projektets tomme samtale i stedet for at lave en ny tom for hvert tryk.
+  async function reuseOrCreateChat(opts) {
+    const empty = chatState.chats.find((c) => !c.message_count && !c.running && !isChatBusy(c.id)
+      && !(chatState.queuesByChat[c.id] || []).length && (c.title || 'Ny opgave') === 'Ny opgave' && (c.project_id || '') === (opts.project_id || ''));
+    if (empty) {
+      await api(`/api/chats/${empty.id}`, { method: 'PATCH', body: JSON.stringify(opts) });
+      return empty.id;
+    }
+    const data = await api('/api/chats', { method: 'POST', body: JSON.stringify(opts) });
+    return data.chat.id;
+  }
+
   async function createNewChat() {
     const provider = $('chat-provider')?.value || 'claude-primary';
     const model = $('chat-model')?.value || '';
@@ -541,12 +621,9 @@
     const mode = $('chat-mode')?.value || 'auto';
     const project_id = $('chat-project-sel')?.value || '';
     const cwd = $('chat-cwd')?.value || '/home/aihub/projects';
-    const data = await api('/api/chats', {
-      method: 'POST',
-      body: JSON.stringify({ provider, model, effort, mode, project_id, cwd }),
-    });
+    const id = await reuseOrCreateChat({ provider, model, effort, mode, project_id, cwd });
     await loadChats();
-    await window.__openChat(data.chat.id);
+    await window.__openChat(id);
     $('chat-input')?.focus();
   }
 
@@ -565,7 +642,7 @@
 
   function renderPhaseRow(ph) {
     const items = ph.items || [];
-    const stIcon = ph.done ? '<span style="color:#4ade80;font-weight:700;">✓</span>' : '<span>⏳</span>';
+    const stIcon = ph.done ? '<span style="color:#4ade80;font-weight:700;">✓</span>' : '<span class="wf-wait">⏳</span>';
     const dur = (typeof ph.duration_ms === 'number' && ph.duration_ms > 0)
       ? `<span>${fmtDurationMs(ph.duration_ms)}</span>`
       : '';
@@ -575,7 +652,7 @@
       <div class="ag-phase-items">
         ${items.map((it) => `
           <div class="ag-phase-sub">
-            <span>${esc(it.icon || '•')}</span>
+            <span class="wf-icon">${esc(it.icon || '•')}</span>
             <span style="flex-shrink:0;">${esc(it.label || '')}</span>
             ${it.detail && it.detail !== it.label ? `<code title="${esc(it.detail)}">${esc(it.detail)}</code>` : ''}
           </div>
@@ -586,7 +663,7 @@
       <details class="ag-phase ${ph.done ? 'done' : 'active'}">
         <summary>
           ${stIcon}
-          <span>${esc(ph.icon || '🔧')}</span>
+          <span class="wf-icon">${esc(ph.icon || '🔧')}</span>
           <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(ph.title || 'Arbejder')}</span>
           <span class="ag-phase-meta">${cnt}${dur}${chev}</span>
         </summary>
@@ -597,7 +674,7 @@
 
   function renderWorkflowStepRow(s) {
     const icon = s.icon || (s.done ? '✅' : '⏳');
-    const stIcon = s.done ? '<span style="color:#4ade80;">✓</span>' : '<span>⏳</span>';
+    const stIcon = s.done ? '<span style="color:#4ade80;">✓</span>' : '<span class="wf-wait">⏳</span>';
     const dur = (typeof s.duration_ms === 'number' && s.duration_ms > 0)
       ? `<span class="wf-step-dur">${fmtDurationMs(s.duration_ms)}</span>`
       : '';
@@ -609,7 +686,7 @@
         ${stIcon}
         <div class="wf-step-body">
           <div class="wf-step-title">
-            <span>${esc(icon)}</span>
+            <span class="wf-icon">${esc(icon)}</span>
             <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(s.label || s.name || 'Trin')}</span>
             ${dur}
           </div>
@@ -619,7 +696,9 @@
     `;
   }
 
-  function renderMessageBubble(m) {
+  function renderMessageBubble(m, i = 0, all = []) {
+    const prev = all[i - 1];
+    const same = m.role !== 'user' && prev && prev.role === m.role && prev.provider === m.provider && prev.model === m.model;
     const isUser = m.role === 'user';
     const p = providerInfo(m.provider);
     const metaParts = [];
@@ -648,7 +727,7 @@
       if ((phases && phases.length) || steps.length || m.thinking) {
         const durTxt = m.duration_ms ? ` · ${fmtDurationMs(m.duration_ms)}` : '';
         const thinkHtml = m.thinking
-          ? `<details class="ag-wf-think"><summary>💭 Tankegang</summary><div class="ag-wf-think-body">${esc(m.thinking)}</div></details>`
+          ? `<details class="ag-wf-think"><summary>Tankegang</summary><div class="ag-wf-think-body">${esc(m.thinking)}</div></details>`
           : '';
         const bodyHtml = phases
           ? `<div class="ag-phase-list">${phases.map(renderPhaseRow).join('')}</div>`
@@ -656,7 +735,7 @@
         const summaryCnt = phases ? `${phases.length} faser` : `${steps.length} trin`;
         toolsHtml = `
           <details class="ag-wf-done">
-            <summary>🧭 Arbejdsgang · ${summaryCnt}${durTxt}</summary>
+            <summary>Arbejdsgang · ${summaryCnt}${durTxt}</summary>
             ${bodyHtml}
             ${thinkHtml}
           </details>
@@ -678,7 +757,7 @@
     }
 
     return `
-      <div class="msg-row ${isUser ? 'user' : 'assistant'}">
+      <div class="msg-row ${isUser ? 'user' : 'assistant'}${same ? ' same' : ''}">
         <div class="msg-head">${metaParts.join('')}</div>
         <div class="msg-bubble">
           ${attHtml}
@@ -699,8 +778,8 @@
       : `<div class="live-task-list" id="live-task-list">${(tasks.length ? tasks : [{ icon: '🔎', label: 'Analyserer opgave & kontekst...', done: false }]).map(renderWorkflowStepRow).join('')}</div>`;
     const countTxt = phases.length ? `${phases.length} ${phases.length === 1 ? 'fase' : 'faser'}` : `${tasks.length || 1} trin`;
     const thinkHtml = run.thinking
-      ? `<details class="ag-wf-think"><summary>💭 Tankegang</summary><div class="ag-wf-think-body" id="live-think-body">${esc(run.thinking)}</div></details>`
-      : `<details class="ag-wf-think hidden" id="live-think-wrap"><summary>💭 Tankegang</summary><div class="ag-wf-think-body" id="live-think-body"></div></details>`;
+      ? `<details class="ag-wf-think"><summary>Tankegang</summary><div class="ag-wf-think-body" id="live-think-body">${esc(run.thinking)}</div></details>`
+      : `<details class="ag-wf-think hidden" id="live-think-wrap"><summary>Tankegang</summary><div class="ag-wf-think-body" id="live-think-body"></div></details>`;
     return `
       <div class="msg-row assistant" id="live-run-row">
         <div class="msg-head">
@@ -734,7 +813,7 @@
       box.innerHTML = `
         <div class="chat-empty">
           <div class="brand-badge">AI CLI HUB · CLAUDE · GPT · ANTIGRAVITY</div>
-          <h2>Hvad skal vi bygge i dag?</h2>
+          <h2>Hvad skal vi lave i dag?</h2>
           <p>Skift frit mellem alle dine modeller og udbydere i samme samtale — eller skriv <code>/</code> for at aktivere en skill.</p>
           <div class="starter-grid">
             <button type="button" class="starter-card" onclick="window.__useStarter('/ha Tjek status på mit Home Assistant-system og fortæl hvis noget kræver opmærksomhed.')">
@@ -1025,6 +1104,11 @@
         syncLiveDom();
       }
     } finally {
+      if (chatState.activeRuns[runChatId] && chatState.activeChatId === runChatId) {
+        // Sluttede uden et færdigt svar (stoppet eller fejl): kortet må ikke se ud, som om der stadig arbejdes.
+        $('live-act-card')?.classList.add('stopped');
+        if ($('live-status')) $('live-status').textContent = 'Stoppet';
+      }
       delete chatState.activeRuns[runChatId];
       chatState.streamingChats.delete(runChatId);
       if (chatState.abortByChat[runChatId] === ac) {
@@ -1251,6 +1335,13 @@
       body: JSON.stringify({ project_id: pid }),
     }).catch(() => {});
     if (chatState.activeChat) chatState.activeChat.project_id = pid;
+    // En ny, tom samtale følger projektets mappe, så projekt og mappe ikke peger hver sin vej.
+    const folder = chatState.chatProjects.find((p) => p.id === pid)?.cwd;
+    const cwdSel = $('chat-cwd');
+    if (folder && cwdSel && !chatState.activeChat?.messages?.length && [...cwdSel.options].some((o) => o.value === folder)) {
+      cwdSel.value = folder;
+      cwdSel.dispatchEvent(new Event('change', { bubbles: true }));
+    }
     await loadChats();
   });
 
@@ -1564,6 +1655,8 @@
     $('voice-notice')?.classList.add('hidden');
   }
 
+  const voiceIdleIcon = () => window.__voiceIcon || '🎤';
+  const setVoiceIcon = (btn) => { btn.innerHTML = voiceIdleIcon(); };
   let voiceRecorder = null;
   let voiceStream = null;
   let voiceChunks = [];
@@ -1595,7 +1688,7 @@
     const btn = $('chat-voice-btn');
     if (btn && discard) {
       btn.disabled = false;
-      btn.textContent = '🎤';
+      setVoiceIcon(btn);
       btn.style.background = '';
       btn.style.borderColor = '';
     }
@@ -1713,7 +1806,7 @@
         voiceDiscardOnStop = false;
         voiceChunks = [];
         btn.disabled = false;
-        btn.textContent = '🎤';
+        setVoiceIcon(btn);
         btn.style.background = '';
         btn.style.borderColor = '';
         hideVoiceNotice();
@@ -1733,7 +1826,7 @@
       } finally {
         voiceChunks = [];
         btn.disabled = false;
-        btn.textContent = '🎤';
+        setVoiceIcon(btn);
         btn.style.background = '';
         btn.style.borderColor = '';
       }
@@ -1833,7 +1926,9 @@
   setInterval(async () => {
     if (document.hidden) return;
     const chatView = $('view-chat');
-    if (!chatView || !chatView.classList.contains('active')) return;
+    // I den nye opbygning er samtalelisten altid synlig og skal derfor altid holdes frisk.
+    const listVisible = document.documentElement.classList.contains('shell');
+    if (!chatView || (!chatView.classList.contains('active') && !listVisible)) return;
     try {
       const listData = await api('/api/chats');
       const newChats = listData.chats || [];

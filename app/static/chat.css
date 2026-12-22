@@ -501,3 +501,13 @@
   .chat-messages { padding: 14px 12px; }
   .chat-composer-wrap { padding: 6px 10px 12px; }
 }
+
+/* Tabeller i svar */
+.md-table { overflow-x: auto; margin: 6px 0 14px; }
+.md-table table { border-collapse: collapse; font-size: .93em; }
+.md-table th, .md-table td { text-align: left; vertical-align: top; padding: 7px 14px 7px 0; border-bottom: 1px solid rgba(255, 255, 255, 0.12); }
+.md-table th { font-weight: 600; }
+
+.live-activity-card.stopped .pulse-dot { animation: none; background: var(--muted); }
+.live-activity-card.stopped .live-task-item.active, .live-activity-card.stopped .ag-phase.active { opacity: .6; }
+.live-activity-card.stopped .wf-wait { animation: none !important; }

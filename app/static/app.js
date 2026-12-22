@@ -334,7 +334,7 @@
       cursorBlink: true,
       scrollback: 10000,
       theme: {
-        background: '#090d14',
+        background: document.documentElement.classList.contains('shell') ? '#17181a' : '#090d14',
         foreground: '#e6edf7',
         cursor: '#60a5fa',
       },

@@ -9,6 +9,7 @@ A self-hosted Docker workstation and web/desktop UI for running **Claude Code**,
   - Live SSE streaming Markdown, code blocks with 1-click copy, collapsible tool-call & thinking panels, and Stop button.
   - **Image & file upload** up to 50 MB via `Ctrl+V` / `Cmd+V` paste, Drag & Drop, or file picker, with thumbnails and fullscreen lightbox.
   - Voice dictation (Web Speech API) and collapsible sidebars (`Ctrl+B` / `Cmd+B`).
+- **Desktop-style layout:** One sidebar with Chat, Terminal and Machines, projects with their conversations below, and a composer where you pick agent, model, effort and folder. The previous look is still available under Settings (**Klassisk**).
 - **Unified Conversation History & Live Auto-Sync:**
   - Automatically indexes conversations across Claude, Codex, and Antigravity and syncs live changes from disk so your web UI is never behind.
 - **Live Subscription & Quota Overview:**
