@@ -1566,16 +1566,52 @@
   let voiceRecorder = null;
   let voiceStream = null;
   let voiceChunks = [];
+  let voiceLiveTimer = null;
+  let voiceTickTimer = null;
+  let voiceStartedAt = 0;
+  let voiceBaseText = '';
+  let voiceBusy = false;
+
+  async function transcribeCurrentVoiceChunks(mime, isFinal) {
+    if (!voiceChunks.length) return;
+    if (!isFinal && voiceBusy) return;
+    voiceBusy = true;
+    try {
+      const blob = new Blob(voiceChunks, { type: mime });
+      if (blob.size < 400) return;
+      const ext = mime.includes('mp4') ? 'm4a' : (mime.includes('ogg') ? 'ogg' : 'webm');
+      const fd = new FormData();
+      fd.append('file', blob, `voice.${ext}`);
+      const res = await api('/api/voice/transcribe?language=da', { method: 'POST', body: fd });
+      const txt = (res.text || '').trim();
+      const inp = $('chat-input');
+      if (txt && inp) {
+        const prefix = voiceBaseText ? voiceBaseText + ' ' : '';
+        inp.value = (prefix + txt).trimStart();
+        inp.scrollTop = inp.scrollHeight;
+      } else if (isFinal && !txt) {
+        showVoiceNotice('🎤 Ingen tale genkendt — prøv at tale lidt tættere på mikrofonen.', 3500);
+      }
+    } catch (err) {
+      if (isFinal) showVoiceNotice(`🎤 Fejl ved transskription: ${esc(err.message)}`, 6000);
+    } finally {
+      voiceBusy = false;
+    }
+  }
 
   $('chat-voice-btn')?.addEventListener('click', async () => {
     const btn = $('chat-voice-btn');
     const inp = $('chat-input');
 
-    // Stop igangværende optagelse og send til Whisper på serveren
+    // Stop igangværende optagelse og kør sidste præcise transskription
     if (voiceRecorder && voiceRecorder.state === 'recording') {
+      clearInterval(voiceLiveTimer);
+      clearInterval(voiceTickTimer);
+      voiceLiveTimer = null;
+      voiceTickTimer = null;
       btn.textContent = '⏳';
       btn.disabled = true;
-      showVoiceNotice('⏳ Transskriberer dansk tale...', 0);
+      showVoiceNotice('⏳ Færdiggør dansk tekst...', 0);
       voiceRecorder.stop();
       return;
     }
@@ -1603,6 +1639,8 @@
       : '';
 
     voiceChunks = [];
+    voiceBaseText = inp ? inp.value.trimEnd() : '';
+    voiceStartedAt = Date.now();
     try {
       voiceRecorder = chosenMime
         ? new MediaRecorder(voiceStream, { mimeType: chosenMime })
@@ -1614,39 +1652,34 @@
       return;
     }
 
+    const activeMime = voiceRecorder.mimeType || chosenMime || 'audio/webm';
+
     voiceRecorder.ondataavailable = (ev) => {
       if (ev.data && ev.data.size > 0) voiceChunks.push(ev.data);
     };
 
     voiceRecorder.onstop = async () => {
+      clearInterval(voiceLiveTimer);
+      clearInterval(voiceTickTimer);
+      voiceLiveTimer = null;
+      voiceTickTimer = null;
       const tracks = voiceStream ? voiceStream.getTracks() : [];
       tracks.forEach((t) => t.stop());
       voiceStream = null;
-      const mime = voiceRecorder?.mimeType || chosenMime || 'audio/webm';
       voiceRecorder = null;
 
+      // Vent kort hvis en live-chunk lige er i gang, og kør så den endelige fulde transskription
+      let waited = 0;
+      while (voiceBusy && waited < 4000) {
+        await new Promise((r) => setTimeout(r, 120));
+        waited += 120;
+      }
       try {
-        const blob = new Blob(voiceChunks, { type: mime });
-        voiceChunks = [];
-        if (blob.size < 200) {
-          hideVoiceNotice();
-          return;
-        }
-        const ext = mime.includes('mp4') ? 'm4a' : (mime.includes('ogg') ? 'ogg' : 'webm');
-        const fd = new FormData();
-        fd.append('file', blob, `voice.${ext}`);
-        const res = await api('/api/voice/transcribe?language=da', { method: 'POST', body: fd });
-        const txt = (res.text || '').trim();
-        if (txt && inp) {
-          inp.value = (inp.value ? inp.value + ' ' : '') + txt;
-          inp.focus();
-          hideVoiceNotice();
-        } else {
-          showVoiceNotice('🎤 Ingen tale genkendt — prøv at tale lidt tættere på mikrofonen.', 4000);
-        }
-      } catch (err) {
-        showVoiceNotice(`🎤 Fejl ved transskription: ${esc(err.message)}`, 7000);
+        await transcribeCurrentVoiceChunks(activeMime, true);
+        hideVoiceNotice();
+        inp?.focus();
       } finally {
+        voiceChunks = [];
         btn.disabled = false;
         btn.textContent = '🎤';
         btn.style.background = '';
@@ -1654,11 +1687,24 @@
       }
     };
 
-    voiceRecorder.start();
+    // Saml lydbidder hvert 1. sekund så vi kan vise teksten LIVE mens du taler!
+    voiceRecorder.start(1000);
     btn.textContent = '⏹';
     btn.style.background = 'rgba(239,68,68,0.22)';
     btn.style.borderColor = 'rgba(239,68,68,0.65)';
-    showVoiceNotice('<strong>🔴 Optager dansk tale...</strong> Klik <strong>⏹</strong> når du er færdig.', 0);
+    showVoiceNotice('<strong>🔴 Lytter (0s)...</strong> Teksten skrives live — klik <strong>⏹</strong> når du er færdig.', 0);
+
+    voiceTickTimer = setInterval(() => {
+      const sec = Math.floor((Date.now() - voiceStartedAt) / 1000);
+      const tStr = sec < 60 ? `${sec}s` : `${Math.floor(sec / 60)}m ${sec % 60}s`;
+      showVoiceNotice(`<strong>🔴 Lytter (${tStr})...</strong> Teksten skrives live — klik <strong>⏹</strong> når du er færdig.`, 0);
+    }, 1000);
+
+    voiceLiveTimer = setInterval(() => {
+      if (voiceRecorder && voiceRecorder.state === 'recording') {
+        transcribeCurrentVoiceChunks(activeMime, false);
+      }
+    }, 2000);
   });
 
   // Skills form
