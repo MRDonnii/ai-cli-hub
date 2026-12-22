@@ -56,6 +56,10 @@ docker run -d --name ai-cli-hub --hostname ai-cli-hub \
 
 Keep `--stop-timeout 25` (Unraid: put it in **Extra Parameters**). Docker otherwise kills the container after 10 seconds, before the agents have signed off, and Claude may then refuse to start them again for a while. `--init` is not needed: the image has its own `tini`.
 
+## Images and diagrams
+
+Under each answer you get small previews of everything visual: image files, images made by ChatGPT or Gemini, Mermaid diagrams, SVG drawings, HTML pages and PDF files. Click one to see it full screen, step through them, view the code or download it. HTML pages run in a sandbox that cannot reach the hub or send anything out.
+
 ## Machines & Docker
 
 Open **Machines** (*Maskiner*) and add a computer with its address, user and password. The hub creates its own SSH key, puts it on the machine and then no longer needs the password. You then see status, Docker containers and logs, and get a terminal. Every agent in the hub can use the machines you add, so only add those they may control.

@@ -14,6 +14,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, AsyncGenerator
 
+from app import media
 from app import handover, ollama_manager
 from app.ollama_chat import OllamaError
 from app.skills_manager import resolve_skills_for_prompt
@@ -1106,6 +1107,8 @@ async def stream_chat_turn(
     final_prompt = _compose_final_prompt(chat, cleaned_text, applied_skills, atts, switched_provider)
     if proj_instr:
         final_prompt = proj_instr + "\n\n" + final_prompt
+    if switched_provider or not existing_session_id:  # kun én gang pr. samtale
+        final_prompt = final_prompt + "\n\n" + media.HINT
 
     stdin_data: bytes | None = None
     if active_provider == "ollama" and is_chat:
@@ -1423,6 +1426,9 @@ async def stream_chat_turn(
                 "usage": usage_info,
                 "created_at": int(time.time()),
             }
+            made = media.generated(active_provider, new_session_id, t0)
+            if made:
+                asst_msg["media"] = made
             chat["messages"].append(asst_msg)
             chat["last_provider"] = active_provider
             chat["last_surface"] = active_surface

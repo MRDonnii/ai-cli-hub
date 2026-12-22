@@ -153,7 +153,10 @@
       const idx = blocks.length;
       const isPrev = /^(html|svg|xml)$/i.test(lang || '') || code.trim().startsWith('<svg') || code.trim().startsWith('<!doctype html') || code.trim().startsWith('<html');
       const prevBtn = isPrev ? `<button class="code-copy" style="right:68px;" onclick="window.__previewCode(this)">🎨 Preview</button>` : '';
-      blocks.push(`<div class="code-wrap">${prevBtn}<button class="code-copy" onclick="window.__copyCode(this)">Kopiér</button><pre><code>${esc(code)}</code></pre></div>`);
+      const html = `<div class="code-wrap">${prevBtn}<button class="code-copy" onclick="window.__copyCode(this)">Kopiér</button><pre><code>${esc(code)}</code></pre></div>`;
+      // Det, der vises som forhåndsvisning under svaret, fylder ikke også som kode.
+      const shown = /^mermaid$/i.test(lang) || /^(<\?xml[^>]*>\s*)?<svg[\s>]|^<!doctype html|^<html[\s>]/i.test(code.trim()) || (/^html$/i.test(lang) && code.trim().length > 200);
+      blocks.push(shown ? `<details class="media-code"><summary>Vis kode</summary>${html}</details>` : html);
       return `\x00CODEBLOCK_${idx}\x00`;
     });
 
@@ -827,6 +830,7 @@
           ${attHtml}
           ${toolsHtml}
           <div class="md-body">${renderMarkdown(m.content)}</div>
+          ${window.__mediaStrip?.(m, chatState.chats.find((c) => c.id === chatState.activeChatId)?.cwd || '') || ''}
         </div>
       </div>
     `;

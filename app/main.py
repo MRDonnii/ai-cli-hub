@@ -58,7 +58,7 @@ from app.chat_manager import (
     update_chat_settings,
     upsert_chat_project,
 )
-from app import downloads, handover, machines_api, ollama_manager, tailscale_manager, vms
+from app import downloads, handover, machines_api, media, ollama_manager, tailscale_manager, vms
 from app.companion_manager import (
     capture_companion_screenshot,
     handle_companion_message,
@@ -221,7 +221,7 @@ async def _no_stale_static_cache(request: Request, call_next):
 @app.get("/static/bundle.css")
 async def static_bundle_css():
     parts = []
-    for name in ("vendor/xterm.css", "app.css", "chat.css", "usage.css", "v3.css", "v31.css", "v4.css", "machines.css"):
+    for name in ("vendor/xterm.css", "app.css", "chat.css", "usage.css", "v3.css", "v31.css", "v4.css", "machines.css", "media.css"):
         f = STATIC_DIR / name
         if f.is_file():
             parts.append(f"/* === {name} === */\n" + f.read_text(encoding="utf-8"))
@@ -231,7 +231,7 @@ async def static_bundle_css():
 @app.get("/static/bundle.js")
 async def static_bundle_js():
     parts = []
-    for name in ("app.js", "chat.js", "usage.js", "history.js", "v3.js", "v31.js", "v4.js", "machines.js", "tailscale.js", "ollama.js"):
+    for name in ("app.js", "chat.js", "usage.js", "history.js", "v3.js", "v31.js", "v4.js", "machines.js", "tailscale.js", "ollama.js", "media.js"):
         f = STATIC_DIR / name
         if f.is_file():
             parts.append(f"\n;/* === {name} === */\n" + f.read_text(encoding="utf-8"))
@@ -1179,6 +1179,7 @@ async def api_companion_open(cid: str, body: CompanionOpenBody, _user: str = Dep
 
 
 app.include_router(machines_api.router)
+app.include_router(media.router)
 
 
 # --- WebSocket PTY Terminal ---

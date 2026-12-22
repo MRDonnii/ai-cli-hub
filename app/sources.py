@@ -153,6 +153,7 @@ def clean_title(text: str) -> str:
         m = re.search(r"^## My request for Codex:?\s*(.+)", t, re.S | re.M)
         if m:
             t = m.group(1).strip()
+    t = t.split("\n\n[VISNING] ")[0]  # hubbens egen note om forhåndsvisninger
     while t.startswith(("[AKTIVE SKILLS", "[VEDHÆFTEDE FILER")) and "\n\n" in t:
         t = t.split("\n\n", 1)[1].strip()
     if t.startswith("[KONTEKST FRA SAMME OPGAVE"):
