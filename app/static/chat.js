@@ -1654,7 +1654,14 @@
     }
 
     try {
-      voiceStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      voiceStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: false,
+          autoGainControl: true,
+          channelCount: 1,
+        },
+      });
     } catch (err) {
       const name = err?.name || '';
       if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
@@ -1732,8 +1739,8 @@
       }
     };
 
-    // Saml lydbidder hvert 1. sekund så vi kan vise teksten LIVE mens du taler!
-    voiceRecorder.start(1000);
+    // Saml lydbidder hvert 0,5 sekund så vi fanger de allerførste ord og opdaterer hurtigt live
+    voiceRecorder.start(500);
     btn.textContent = '⏹';
     btn.style.background = 'rgba(239,68,68,0.22)';
     btn.style.borderColor = 'rgba(239,68,68,0.65)';
@@ -1749,7 +1756,7 @@
       if (voiceRecorder && voiceRecorder.state === 'recording') {
         transcribeCurrentVoiceChunks(activeMime, false, mySeq);
       }
-    }, 2000);
+    }, 1200);
   });
 
   // Skills form

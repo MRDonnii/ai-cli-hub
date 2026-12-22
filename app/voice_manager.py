@@ -95,8 +95,14 @@ def transcribe_audio_bytes(data: bytes, filename: str = "voice.webm", language: 
             language=lang,
             initial_prompt=WHISPER_INITIAL_PROMPT if lang == "da" else None,
             vad_filter=True,
-            beam_size=2,
-            condition_on_previous_text=False,
+            vad_parameters={
+                "threshold": 0.2,
+                "min_speech_duration_ms": 50,
+                "min_silence_duration_ms": 700,
+                "speech_pad_ms": 500,
+            },
+            beam_size=5 if _ACTIVE_DEVICE == "cuda" else 2,
+            condition_on_previous_text=True,
         )
         text = " ".join(seg.text.strip() for seg in segments if seg.text and seg.text.strip()).strip()
         return {
