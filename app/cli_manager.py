@@ -265,7 +265,7 @@ def get_accounts_status() -> list[dict[str, Any]]:
             "logged_in": claude_secondary_ok,
             "updated_at": claude_secondary_ts,
             "detail": "Credentials fundet" if claude_secondary_ok else "Mangler login",
-            "login_cmd": "unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN; CLAUDE_CONFIG_DIR=/home/aihub/.claude-secondary claude auth login",
+            "login_cmd": f"unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN; CLAUDE_CONFIG_DIR={HOME}/.claude-secondary claude auth login",
         },
         {
             "id": "codex-1",
@@ -285,7 +285,7 @@ def get_accounts_status() -> list[dict[str, Any]]:
             "logged_in": codex_2_ok,
             "updated_at": codex_2_ts,
             "detail": "auth.json fundet" if codex_2_ok else "Mangler login",
-            "login_cmd": "CODEX_HOME=/home/aihub/.codex-secondary codex login",
+            "login_cmd": f"CODEX_HOME={HOME}/.codex-secondary codex login",
         },
         {
             "id": "agy",

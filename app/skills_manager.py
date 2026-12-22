@@ -44,7 +44,7 @@ DEFAULT_SKILLS: list[dict[str, Any]] = [
         "name": "Home Assistant Ekspert",
         "description": "Følg alle HA-regler: læs PROJECTS.md, ingen genstart uden OK, tjek .js.gz.",
         "prompt": (
-            "Læs først /home/aihub/PROJECTS.md og relevante projektregler. "
+            f"Læs først {HOME}/PROJECTS.md og relevante projektregler. "
             "Genstart ALDRIG Home Assistant uden udtrykkelig tilladelse. "
             "Ved redigering af .js i /mnt/ha-config/www/ skal eventuel .js.gz altid genkomprimeres og verificeres. "
             "Hold personlige data ude af offentlige repos."

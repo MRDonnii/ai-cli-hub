@@ -23,7 +23,7 @@ CLI_PRESETS: dict[str, dict[str, str]] = {
     },
     "claude-secondary": {
         "label": "Claude (Secondary)",
-        "cmd": "unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN; export CLAUDE_CONFIG_DIR=/home/aihub/.claude-secondary; exec claude",
+        "cmd": f"unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN; export CLAUDE_CONFIG_DIR={HOME}/.claude-secondary; exec claude",
         "color": "#c084fc",
     },
     "codex": {
@@ -33,7 +33,7 @@ CLI_PRESETS: dict[str, dict[str, str]] = {
     },
     "codex-2": {
         "label": "Codex (Secondary)",
-        "cmd": "export CODEX_HOME=/home/aihub/.codex-secondary; exec codex",
+        "cmd": f"export CODEX_HOME={HOME}/.codex-secondary; exec codex",
         "color": "#14b8a6",
     },
     "agy": {

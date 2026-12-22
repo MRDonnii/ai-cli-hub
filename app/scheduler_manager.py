@@ -73,7 +73,7 @@ def upsert_task(
     prompt: str,
     provider: str = "claude-primary",
     model: str = "",
-    cwd: str = "/home/aihub/projects",
+    cwd: str = f"{Path.home()}/projects",
     hour: int = 7,
     minute: int = 30,
     enabled: bool = True,

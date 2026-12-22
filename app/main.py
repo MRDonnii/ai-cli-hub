@@ -130,6 +130,12 @@ from app.session_manager import (
 )
 
 STATIC_DIR = Path(__file__).parent / "static"
+HOME = str(Path.home())
+
+
+def _page(text: str) -> str:
+    """Siderne er skrevet med standardmappen. Har hubben en anden hjemmemappe, bruges den."""
+    return text.replace("/home/aihub", HOME)
 BOOT_TIME = time.time()
 
 
@@ -229,7 +235,7 @@ async def static_bundle_js():
         f = STATIC_DIR / name
         if f.is_file():
             parts.append(f"\n;/* === {name} === */\n" + f.read_text(encoding="utf-8"))
-    return Response(content="\n".join(parts), media_type="application/javascript; charset=utf-8")
+    return Response(content=_page("\n".join(parts)), media_type="application/javascript; charset=utf-8")
 
 
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -361,7 +367,7 @@ class ScheduledTaskBody(BaseModel):
     prompt: str
     provider: str = "claude-primary"
     model: str = ""
-    cwd: str = "/home/aihub/projects"
+    cwd: str = f"{HOME}/projects"
     hour: int = 7
     minute: int = 30
     enabled: bool = True
@@ -408,7 +414,7 @@ class HubUpdateBody(BaseModel):
 
 @app.get("/")
 async def index():
-    return FileResponse(STATIC_DIR / "index.html")
+    return Response(content=_page((STATIC_DIR / "index.html").read_text(encoding="utf-8")), media_type="text/html; charset=utf-8")
 
 
 @app.get("/api/health")
@@ -481,7 +487,7 @@ def _tcp_check(host: str, port: int, timeout: float = 0.8) -> bool:
 @app.get("/api/system")
 def system_info(_user: str = Depends(get_current_user)):
     vm = psutil.virtual_memory()
-    disk = psutil.disk_usage("/home/aihub")
+    disk = psutil.disk_usage(HOME)
     cpu_pct = psutil.cpu_percent(interval=0.1)
     load1, load5, load15 = os.getloadavg()
     return {
@@ -584,7 +590,7 @@ async def api_account_login(account_id: str, _user: str = Depends(get_current_us
         raise HTTPException(status_code=404, detail="Ukendt konto")
     session = create_tmux_session(
         preset="bash",
-        cwd="/home/aihub",
+        cwd=HOME,
         title=f"Login · {acc['name']}",
         custom_cmd=acc["login_cmd"],
         kind="login",
