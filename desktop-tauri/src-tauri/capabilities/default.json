@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Default capability for AI CLI Hub Desktop",
+  "windows": ["main"],
+  "permissions": [
+    "core:default"
+  ]
+}

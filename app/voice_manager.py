@@ -8,7 +8,11 @@ from typing import Any
 
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
 MODEL_CACHE_DIR = DATA_DIR / "whisper-models"
-WHISPER_MODEL_NAME = os.environ.get("AI_HUB_WHISPER_MODEL", "small")
+WHISPER_MODEL_NAME = os.environ.get("AI_HUB_WHISPER_MODEL", "large-v3-turbo")
+WHISPER_INITIAL_PROMPT = os.environ.get(
+    "AI_HUB_WHISPER_PROMPT",
+    "AI CLI Hub, Claude, Codex, Antigravity, Home Assistant, Unraid, Tailscale, Docker, GitHub, Mac, Apple Silicon, Windows, Whisper, Zigbee, HACS.",
+)
 
 _MODEL = None
 _MODEL_LOCK = threading.Lock()
@@ -24,7 +28,7 @@ def _get_model():
         from faster_whisper import WhisperModel
 
         MODEL_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        threads = min(8, max(2, (os.cpu_count() or 4) // 2))
+        threads = min(12, max(4, (os.cpu_count() or 4) // 2))
         _MODEL = WhisperModel(
             WHISPER_MODEL_NAME,
             device="cpu",
@@ -63,8 +67,10 @@ def transcribe_audio_bytes(data: bytes, filename: str = "voice.webm", language: 
         segments, info = model.transcribe(
             tmp_path,
             language=lang,
+            initial_prompt=WHISPER_INITIAL_PROMPT if lang == "da" else None,
             vad_filter=True,
-            beam_size=3,
+            beam_size=2,
+            condition_on_previous_text=False,
         )
         text = " ".join(seg.text.strip() for seg in segments if seg.text and seg.text.strip()).strip()
         return {

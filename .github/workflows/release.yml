@@ -30,44 +30,63 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
 
-  desktop-mac:
+  desktop-tauri-mac:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Build & Ad-Hoc Sign macOS Desktop Packages
-        working-directory: desktop
-        env:
-          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Build Native Tauri v2 macOS Apps (Apple Silicon & Intel)
+        working-directory: desktop-tauri
         run: |
           VER="${GITHUB_REF_NAME#v}"
-          npm version "$VER" --no-git-tag-version --allow-same-version
-          npm install --no-audit --no-fund
-          npx electron-builder --mac zip --arm64 --x64 --config.mac.identity="-"
-      - name: Upload macOS Builds to Release
+          BASE_VER="${VER%%-*}"
+          sed -i '' "s/\"version\": \"[^\"]*\"/\"version\": \"$BASE_VER\"/" src-tauri/tauri.conf.json
+          sed -i '' "s/^version = \"[^\"]*\"/version = \"$BASE_VER\"/" src-tauri/Cargo.toml
+          npx --yes @tauri-apps/cli@2 icon app-icon.png
+          npx --yes @tauri-apps/cli@2 build --target aarch64-apple-darwin --bundles dmg
+          npx --yes @tauri-apps/cli@2 build --target x86_64-apple-darwin --bundles dmg
+          mkdir -p dist-upload
+          for f in src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg; do
+            cp "$f" "dist-upload/AI.CLI.Hub-${VER}-arm64-mac.dmg"
+          done
+          for f in src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg; do
+            cp "$f" "dist-upload/AI.CLI.Hub-${VER}-intel-mac.dmg"
+          done
+      - name: Upload macOS Tauri DMGs to Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            desktop/dist/*mac*.zip
+            desktop-tauri/dist-upload/*.dmg
 
-  desktop-win:
-    runs-on: ubuntu-latest
+  desktop-tauri-win:
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Build Windows Desktop Package
-        working-directory: desktop
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build Native Tauri v2 Windows Installer
+        working-directory: desktop-tauri
+        shell: bash
         run: |
           VER="${GITHUB_REF_NAME#v}"
-          npm version "$VER" --no-git-tag-version --allow-same-version
-          npm install --no-audit --no-fund
-          npx electron-builder --win zip --x64
-      - name: Upload Windows Builds to Release
+          BASE_VER="${VER%%-*}"
+          sed -i "s/\"version\": \"[^\"]*\"/\"version\": \"$BASE_VER\"/" src-tauri/tauri.conf.json
+          sed -i "s/^version = \"[^\"]*\"/version = \"$BASE_VER\"/" src-tauri/Cargo.toml
+          npx --yes @tauri-apps/cli@2 icon app-icon.png
+          npx --yes @tauri-apps/cli@2 build --bundles nsis
+          mkdir -p dist-upload
+          for f in src-tauri/target/release/bundle/nsis/*.exe; do
+            cp "$f" "dist-upload/AI.CLI.Hub-${VER}-win-setup.exe"
+          done
+      - name: Upload Windows Tauri Installer to Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            desktop/dist/*win*.zip
+            desktop-tauri/dist-upload/*.exe

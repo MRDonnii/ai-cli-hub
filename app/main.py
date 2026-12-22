@@ -830,27 +830,22 @@ async def api_history_import_recent(body: HistoryBulkBody, _user: str = Depends(
 @app.get("/api/downloads/{platform_name}")
 async def api_download_desktop(platform_name: str, _user: str = Depends(get_current_user)):
     rel_dir = Path(os.environ.get("AI_HUB_RELEASES_DIR", "/data/releases"))
+    all_files = [p for p in rel_dir.iterdir() if p.is_file() and p.suffix.lower() in (".dmg", ".zip", ".exe", ".msi")] if rel_dir.is_dir() else []
     if platform_name in ("mac-arm64", "mac"):
-        matches = sorted(rel_dir.glob("*arm64*mac*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
+        matches = sorted([p for p in all_files if "arm64" in p.name.lower() and "mac" in p.name.lower()], key=lambda p: p.stat().st_mtime, reverse=True)
         if not matches and platform_name == "mac":
-            matches = sorted(rel_dir.glob("*mac*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
+            matches = sorted([p for p in all_files if "mac" in p.name.lower()], key=lambda p: p.stat().st_mtime, reverse=True)
     elif platform_name == "mac-x64":
-        matches = sorted(
-            [p for p in rel_dir.glob("*mac*.zip") if "arm64" not in p.name.lower()],
-            key=lambda p: p.stat().st_mtime,
-            reverse=True,
-        )
+        matches = sorted([p for p in all_files if "mac" in p.name.lower() and "arm64" not in p.name.lower()], key=lambda p: p.stat().st_mtime, reverse=True)
     elif platform_name == "windows":
-        matches = sorted(
-            [p for p in rel_dir.glob("*win*.zip") if "arm64" not in p.name.lower()],
-            key=lambda p: p.stat().st_mtime,
-            reverse=True,
-        ) or sorted(rel_dir.glob("*win*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
+        matches = sorted([p for p in all_files if "win" in p.name.lower() and "arm64" not in p.name.lower()], key=lambda p: p.stat().st_mtime, reverse=True)
     else:
         raise HTTPException(status_code=404, detail="Ukendt platform")
     if not matches:
         raise HTTPException(status_code=404, detail="Installationspakke er ikke bygget endnu")
-    return FileResponse(matches[0], filename=matches[0].name, media_type="application/zip")
+    f = matches[0]
+    media = "application/x-apple-diskimage" if f.suffix.lower() == ".dmg" else ("application/octet-stream" if f.suffix.lower() == ".exe" else "application/zip")
+    return FileResponse(f, filename=f.name, media_type=media)
 
 
 # --- Chat Projects (Workspaces / Folders) ---
