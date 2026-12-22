@@ -15,11 +15,23 @@ WHISPER_INITIAL_PROMPT = os.environ.get(
 )
 
 _MODEL = None
+_ACTIVE_DEVICE = "cpu"
 _MODEL_LOCK = threading.Lock()
 
 
+def _detect_cuda_available() -> bool:
+    forced = (os.environ.get("AI_HUB_WHISPER_DEVICE") or "auto").strip().lower()
+    if forced == "cpu":
+        return False
+    try:
+        import ctranslate2
+        return int(ctranslate2.get_cuda_device_count()) > 0
+    except Exception:
+        return False
+
+
 def _get_model():
-    global _MODEL
+    global _MODEL, _ACTIVE_DEVICE
     if _MODEL is not None:
         return _MODEL
     with _MODEL_LOCK:
@@ -28,6 +40,19 @@ def _get_model():
         from faster_whisper import WhisperModel
 
         MODEL_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        if _detect_cuda_available():
+            try:
+                _MODEL = WhisperModel(
+                    WHISPER_MODEL_NAME,
+                    device="cuda",
+                    compute_type=os.environ.get("AI_HUB_WHISPER_COMPUTE", "float16"),
+                    download_root=str(MODEL_CACHE_DIR),
+                )
+                _ACTIVE_DEVICE = "cuda"
+                return _MODEL
+            except Exception:
+                pass
+
         threads = min(12, max(4, (os.cpu_count() or 4) // 2))
         _MODEL = WhisperModel(
             WHISPER_MODEL_NAME,
@@ -36,6 +61,7 @@ def _get_model():
             cpu_threads=threads,
             download_root=str(MODEL_CACHE_DIR),
         )
+        _ACTIVE_DEVICE = "cpu"
         return _MODEL
 
 
@@ -77,6 +103,8 @@ def transcribe_audio_bytes(data: bytes, filename: str = "voice.webm", language: 
             "text": text,
             "language": getattr(info, "language", lang or "da"),
             "duration": round(float(getattr(info, "duration", 0.0) or 0.0), 2),
+            "device": _ACTIVE_DEVICE,
+            "model": WHISPER_MODEL_NAME,
         }
     finally:
         if tmp_path:

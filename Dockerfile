@@ -75,6 +75,7 @@ ENV HOME=/home/aihub \
     USER=aihub \
     TERM=xterm-256color \
     PATH=/home/aihub/.local/bin:/home/aihub/.npm-global/bin:/usr/local/bin:/usr/bin:/bin \
+    LD_LIBRARY_PATH=/opt/ai-cli-hub/venv/lib/python3.12/site-packages/nvidia/cublas/lib:/opt/ai-cli-hub/venv/lib/python3.12/site-packages/nvidia/cudnn/lib \
     AI_HUB_DATA_DIR=/data \
     AI_HUB_PORT=8560
 

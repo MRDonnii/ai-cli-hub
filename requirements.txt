@@ -6,3 +6,5 @@ psutil>=6.0.0
 python-multipart>=0.0.12
 av>=11,<14
 faster-whisper>=1.1.0
+nvidia-cublas-cu12
+nvidia-cudnn-cu12
