@@ -327,6 +327,11 @@ async function createWindow() {
 }
 
 app.whenReady().then(() => {
+  try {
+    session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => {
+      cb(['media', 'microphone', 'audioCapture', 'notifications'].includes(permission));
+    });
+  } catch {}
   createMenu();
   createWindow();
   app.on('activate', () => {

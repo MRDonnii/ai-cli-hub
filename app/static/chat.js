@@ -1277,20 +1277,35 @@
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideCtxMenu(); });
   window.addEventListener('blur', hideCtxMenu);
 
-  window.__renameChat = async (cid) => {
+  window.__renameChat = (cid) => {
     hideCtxMenu();
     const c = chatState.chats.find((x) => x.id === cid) || (chatState.activeChatId === cid ? chatState.activeChat : null);
-    const next = prompt('Nyt navn til samtalen:', c?.title || '');
-    if (next === null || !next.trim()) return;
+    if ($('rc-id')) $('rc-id').value = cid;
+    if ($('rc-title')) $('rc-title').value = c?.title || '';
+    $('rename-chat-modal')?.classList.remove('hidden');
+    setTimeout(() => {
+      $('rc-title')?.focus();
+      $('rc-title')?.select();
+    }, 30);
+  };
+
+  $('rename-chat-close')?.addEventListener('click', () => $('rename-chat-modal')?.classList.add('hidden'));
+  $('rename-chat-cancel')?.addEventListener('click', () => $('rename-chat-modal')?.classList.add('hidden'));
+  $('rename-chat-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const cid = $('rc-id')?.value;
+    const next = ($('rc-title')?.value || '').trim();
+    if (!cid || !next) return;
+    $('rename-chat-modal')?.classList.add('hidden');
     await api(`/api/chats/${cid}`, {
       method: 'PATCH',
-      body: JSON.stringify({ title: next.trim() }),
+      body: JSON.stringify({ title: next }),
     });
     if (chatState.activeChatId === cid && chatState.activeChat) {
-      chatState.activeChat.title = next.trim();
+      chatState.activeChat.title = next;
     }
     await loadChats();
-  };
+  });
 
   window.__moveChatToProj = async (cid, projId) => {
     hideCtxMenu();
@@ -1529,29 +1544,95 @@
     });
   }
 
-  // Stemme-diktering (Web Speech API)
+  // Stemme-diktering (Web Speech API + tydelig feedback i Electron / HTTP)
+  function showVoiceNotice(msg) {
+    let el = $('voice-notice');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'voice-notice';
+      el.style.cssText = 'position:fixed;bottom:84px;right:22px;max-width:380px;z-index:1300;background:#1e293b;color:#e2e8f0;border:1px solid rgba(96,165,250,0.45);border-radius:12px;padding:10px 14px;font-size:12.5px;line-height:1.45;box-shadow:0 12px 32px rgba(0,0,0,0.45);';
+      document.body.appendChild(el);
+    }
+    el.innerHTML = msg;
+    el.classList.remove('hidden');
+    clearTimeout(el._t);
+    el._t = setTimeout(() => el.classList.add('hidden'), 8500);
+  }
+
   $('chat-voice-btn')?.addEventListener('click', () => {
+    const inp = $('chat-input');
+    const isElectron = /Electron/i.test(navigator.userAgent || '');
+    const isMac = /Mac/i.test(navigator.platform || navigator.userAgent || '');
+
+    if (isElectron && isMac) {
+      inp?.focus();
+      showVoiceNotice('<strong>🎤 Mac-diktering klar i tekstfeltet!</strong><br>Electron understøtter ikke Googles tale-API, men Apples indbyggede danske diktering virker direkte her: tryk <strong>🎤-tasten</strong> (eller <strong>Fn × 2</strong>) på tastaturet.<br><span style="opacity:0.75;">(Eller brug Chrome/Safari på <code>https://your-ai-hub-domain</code> for browser-mikrofon.)</span>');
+      return;
+    }
+
+    if (!window.isSecureContext) {
+      showVoiceNotice('<strong>🔒 Mikrofon kræver HTTPS</strong><br>Åbn AI CLI Hub over HTTPS (f.eks. <code>https://your-ai-hub-domain</code> eller <code>https://ai-hub.local</code>) for at bruge stemme-diktering i browseren.');
+      return;
+    }
+
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SR) { alert('Stemme-diktering er ikke understøttet i denne browser.'); return; }
+    if (!SR) {
+      showVoiceNotice('Stemme-diktering er ikke understøttet i denne browser. Prøv Chrome, Safari eller Edge.');
+      return;
+    }
+
     if (chatState.recognition) {
       chatState.recognition.stop();
       chatState.recognition = null;
       $('chat-voice-btn').textContent = '🎤';
       return;
     }
+
     const rec = new SR();
     rec.lang = 'da-DK';
-    rec.interimResults = false;
+    rec.interimResults = true;
+    rec.continuous = true;
+    const baseText = inp ? inp.value : '';
+    let finalChunk = '';
+
     rec.onresult = (ev) => {
-      const txt = ev.results[0][0].transcript;
-      const inp = $('chat-input');
-      inp.value = (inp.value ? inp.value + ' ' : '') + txt;
-      inp.focus();
+      let interim = '';
+      for (let i = ev.resultIndex; i < ev.results.length; i++) {
+        const res = ev.results[i];
+        if (res.isFinal) finalChunk += res[0].transcript + ' ';
+        else interim += res[0].transcript;
+      }
+      if (inp) {
+        const prefix = baseText ? baseText + ' ' : '';
+        inp.value = (prefix + finalChunk + interim).trimStart();
+        inp.focus();
+      }
     };
-    rec.onend = () => { chatState.recognition = null; $('chat-voice-btn').textContent = '🎤'; };
+    rec.onerror = (ev) => {
+      chatState.recognition = null;
+      $('chat-voice-btn').textContent = '🎤';
+      const err = ev?.error || 'ukendt';
+      if (err === 'not-allowed' || err === 'service-not-allowed') {
+        showVoiceNotice('<strong>🎤 Mikrofon-adgang blokeret</strong><br>Tillad mikrofon for siden i browserens adresselinje (🔒-ikonet) og prøv igen.');
+      } else if (err === 'network') {
+        showVoiceNotice('<strong>🎤 Tale-tjeneste ikke tilgængelig</strong><br>Brug Chrome/Safari over HTTPS — eller tryk <strong>Fn × 2</strong> på Mac for indbygget dansk diktering.');
+      } else if (err !== 'no-speech' && err !== 'aborted') {
+        showVoiceNotice(`🎤 Stemme-fejl: <code>${esc(err)}</code>`);
+      }
+    };
+    rec.onend = () => {
+      chatState.recognition = null;
+      $('chat-voice-btn').textContent = '🎤';
+    };
     chatState.recognition = rec;
     $('chat-voice-btn').textContent = '⏹';
-    rec.start();
+    try {
+      rec.start();
+    } catch (e) {
+      chatState.recognition = null;
+      $('chat-voice-btn').textContent = '🎤';
+      showVoiceNotice(`Kunne ikke starte mikrofon: ${esc(e.message || e)}`);
+    }
   });
 
   // Skills form

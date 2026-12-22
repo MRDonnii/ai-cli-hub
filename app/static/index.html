@@ -9,7 +9,7 @@
   <meta name="theme-color" content="#0b0f17" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <link rel="stylesheet" href="/static/bundle.css?v=444" />
+  <link rel="stylesheet" href="/static/bundle.css?v=445" />
 </head>
 <body>
   <div id="boot-splash" style="position:fixed;inset:0;display:grid;place-items:center;background:#0b0f17;color:#94a3b8;font:14px system-ui,sans-serif;z-index:999;">
@@ -702,6 +702,27 @@
     </div>
   </div>
 
+  <!-- MODAL: OMDØB SAMTALE (virker i både Electron og browser — uden window.prompt) -->
+  <div id="rename-chat-modal" class="modal hidden">
+    <div class="modal-card" style="max-width:440px;">
+      <div class="panel-head">
+        <h2>✏️ Omdøb samtale</h2>
+        <button class="icon-btn" id="rename-chat-close">✕</button>
+      </div>
+      <form id="rename-chat-form" class="form-stack">
+        <input id="rc-id" type="hidden" value="" />
+        <label>
+          <span>Nyt navn</span>
+          <input id="rc-title" class="input" type="text" placeholder="Skriv nyt navn..." required />
+        </label>
+        <div class="btn-row" style="justify-content:flex-end;">
+          <button type="button" class="btn btn-ghost btn-sm" id="rename-chat-cancel">Annullér</button>
+          <button type="submit" class="btn btn-primary btn-sm">Gem navn</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- HØJREKLIK-KONTEKSTMENU TIL SAMTALER & PROJEKTER -->
   <div id="chat-ctx-menu" class="ctx-menu hidden"></div>
 
@@ -821,6 +842,6 @@
   <script src="/static/vendor/xterm.js" defer></script>
   <script src="/static/vendor/addon-fit.js" defer></script>
   <script src="/static/vendor/addon-web-links.js" defer></script>
-  <script src="/static/bundle.js?v=444" defer></script>
+  <script src="/static/bundle.js?v=445" defer></script>
 </body>
 </html>
