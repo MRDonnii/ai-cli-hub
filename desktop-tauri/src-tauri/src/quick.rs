@@ -12,7 +12,11 @@ use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::webview::WebviewWindowBuilder;
-use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, Url, WebviewUrl, WebviewWindow, WindowEvent};
+#[cfg(target_os = "macos")]
+use tauri::LogicalPosition;
+#[cfg(not(target_os = "macos"))]
+use tauri::PhysicalPosition;
+use tauri::{AppHandle, LogicalSize, Manager, Url, WebviewUrl, WebviewWindow, WindowEvent};
 
 use crate::update;
 
@@ -21,6 +25,8 @@ const WIDTH: f64 = 800.0;
 const HEIGHT: f64 = 420.0;
 /// A click on the icon first takes the focus from the bar, which closes it. The same click must not open it again.
 const SAME_CLICK: Duration = Duration::from_millis(400);
+/// Windows reports a double click as two clicks. The second must not close what the first opened.
+const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 #[cfg(target_os = "macos")]
 const MENU_BAR_ICON: Image<'_> = tauri::include_image!("./tray/mac.png");
 
@@ -31,9 +37,12 @@ pub struct Quick(Mutex<Inner>);
 struct Inner {
     /// The page has said that it runs. An older hub has no such page, and an unreachable one shows nothing.
     ready: bool,
+    shown_at: Option<Instant>,
     hidden_at: Option<Instant>,
     /// A picture of the screen is being taken.
     shooting: bool,
+    /// The user chose to quit. Otherwise the computer may be shutting down.
+    quitting: bool,
 }
 
 fn state(app: &AppHandle) -> MutexGuard<'_, Inner> {
@@ -73,10 +82,18 @@ pub fn menu(app: &AppHandle, id: &str) -> bool {
     match id {
         "quick_ask" => show(app),
         "quick_main" => show_main(app),
-        "quick_quit" => app.exit(0),
+        "quick_quit" => {
+            state(app).quitting = true;
+            app.exit(0);
+        }
         _ => return false,
     }
     true
+}
+
+/// An update is not started while Windows shuts down. There the app is only quit from its own menus.
+pub fn may_install(app: &AppHandle) -> bool {
+    !cfg!(windows) || state(app).quitting
 }
 
 fn address(app: &AppHandle) -> Option<Url> {
@@ -85,7 +102,13 @@ fn address(app: &AppHandle) -> Option<Url> {
 }
 
 /// Loads the page out of sight, so the bar is there at the first click. Also used when the address of the hub changes.
+/// Never on the caller's thread: a window made inside a command or a menu click hangs the app on Windows.
 pub fn load(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || make(&app));
+}
+
+fn make(app: &AppHandle) {
     state(app).ready = false;
     let Some(url) = address(app) else {
         return;
@@ -115,6 +138,9 @@ pub fn load(app: &AppHandle) {
         .on_navigation(move |url| allow_navigation(&nav_app, url))
         .build();
     if let Ok(win) = built {
+        // It would inherit the menu of the app, which also makes it taller than asked.
+        #[cfg(windows)]
+        let _ = win.remove_menu();
         let app = app.clone();
         win.on_window_event(move |event| match event {
             // The page decides: it stays when something is written, so one can fetch text or a picture from another window.
@@ -136,19 +162,28 @@ fn call(app: &AppHandle, what: &str) {
 
 fn toggle(app: &AppHandle) {
     let open = app.get_webview_window(LABEL).is_some_and(|w| w.is_visible().unwrap_or(false));
-    let just_closed = state(app).hidden_at.is_some_and(|t| t.elapsed() < SAME_CLICK);
+    let (just_opened, just_closed) = {
+        let s = state(app);
+        (s.shown_at.is_some_and(|t| t.elapsed() < DOUBLE_CLICK), s.hidden_at.is_some_and(|t| t.elapsed() < SAME_CLICK))
+    };
     if open {
-        hide(app);
+        if !just_opened {
+            hide(app);
+        }
     } else if !just_closed {
         show(app);
     }
 }
 
 fn show(app: &AppHandle) {
-    if state(app).shooting {
-        return;
-    }
-    let win = app.get_webview_window(LABEL).filter(|_| state(app).ready);
+    let ready = {
+        let mut s = state(app);
+        // Asked for while a picture was being taken: the picture was given up.
+        s.shooting = false;
+        s.shown_at = Some(Instant::now());
+        s.ready
+    };
+    let win = app.get_webview_window(LABEL).filter(|_| ready);
     let Some(win) = win else {
         // No hub chosen, no connection or an older hub: the main window tells more. The bar gets another try.
         load(app);
@@ -168,9 +203,16 @@ fn hide(app: &AppHandle) {
     }
 }
 
+/// Where the mouse is, in the units `monitor_from_point` wants: points on macOS, pixels elsewhere.
+fn mouse(app: &AppHandle) -> Option<(f64, f64)> {
+    let at = app.cursor_position().ok()?;
+    let scale = if cfg!(target_os = "macos") { app.primary_monitor().ok()??.scale_factor() } else { 1.0 };
+    Some((at.x / scale, at.y / scale))
+}
+
 /// At the bottom of the screen the mouse is on, just above the Dock or the taskbar.
 fn place(app: &AppHandle, win: &WebviewWindow) {
-    let at_mouse = app.cursor_position().ok().and_then(|p| app.monitor_from_point(p.x, p.y).ok().flatten());
+    let at_mouse = mouse(app).and_then(|(x, y)| app.monitor_from_point(x, y).ok().flatten());
     let Some(screen) = at_mouse.or_else(|| app.primary_monitor().ok().flatten()) else {
         return;
     };
@@ -179,11 +221,18 @@ fn place(app: &AppHandle, win: &WebviewWindow) {
     let size = LogicalSize::new(WIDTH.min(room.width), HEIGHT.min(room.height));
     // Moved first, because the new screen may have another scale.
     let put = || {
-        let (w, h) = ((size.width * scale) as i32, (size.height * scale) as i32);
-        let _ = win.set_position(PhysicalPosition::new(
-            area.position.x + (area.size.width as i32 - w) / 2,
-            area.position.y + area.size.height as i32 - h,
-        ));
+        // In points on macOS, because pixels would be converted with the scale of the screen the window is leaving.
+        #[cfg(target_os = "macos")]
+        let spot = {
+            let corner = area.position.to_logical::<f64>(scale);
+            LogicalPosition::new(corner.x + (room.width - size.width) / 2.0, corner.y + room.height - size.height)
+        };
+        #[cfg(not(target_os = "macos"))]
+        let spot = PhysicalPosition::new(
+            area.position.x + (area.size.width as i32 - (size.width * scale) as i32) / 2,
+            area.position.y + area.size.height as i32 - (size.height * scale) as i32,
+        );
+        let _ = win.set_position(spot);
     };
     put();
     let _ = win.set_size(size);
@@ -248,7 +297,10 @@ fn shot(app: &AppHandle) {
     hide(app);
     std::thread::sleep(Duration::from_millis(250));
     let then = take_picture(app);
-    state(app).shooting = false;
+    // Opened again by the user in the meantime
+    if !state(app).shooting && then.is_none() {
+        return;
+    }
     show(app);
     if let Some(then) = then {
         call(app, &then);
@@ -268,27 +320,32 @@ fn take_picture(app: &AppHandle) -> Option<String> {
 
 /// Windows' own tool puts the picture on the clipboard. The bar comes back when it is there, or when one gives up.
 #[cfg(windows)]
-fn take_picture(_app: &AppHandle) -> Option<String> {
+fn take_picture(app: &AppHandle) -> Option<String> {
     #[link(name = "user32")]
     extern "system" {
         fn GetClipboardSequenceNumber() -> u32;
         fn GetAsyncKeyState(key: i32) -> i16;
     }
     const ESCAPE: i32 = 0x1B;
-    // Safety: neither call takes a pointer or changes anything.
+    // Safety: neither call takes a pointer.
     let count = || unsafe { GetClipboardSequenceNumber() };
     let before = count();
     tauri_plugin_opener::open_url("ms-screenclip:", None::<&str>).ok()?;
+    // Whether Escape has been pressed since the last look. The first look forgets what came before.
+    let escape = || unsafe { GetAsyncKeyState(ESCAPE) } != 0;
+    escape();
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(60) {
         std::thread::sleep(Duration::from_millis(50));
         if count() != before {
             return Some("say('Tryk Ctrl+V for at sætte skærmbilledet ind')".into());
         }
-        if unsafe { GetAsyncKeyState(ESCAPE) } < 0 {
+        if escape() || !state(app).shooting {
             return None;
         }
     }
+    // Given up long ago: do not take the focus from what the user is doing now.
+    state(app).shooting = false;
     None
 }
 

@@ -146,7 +146,7 @@ fn ready_message(app: &AppHandle, version: &str) -> Option<Value> {
     message(
         &format!("Der er en ny udgave af appen ({version})"),
         if installs_on_exit(app, version) {
-            "Den er hentet og klar. Vælger du Senere, lægges den på, når du lukker appen."
+            "Den er hentet og klar. Vælger du Senere, lægges den på, når du afslutter appen fra ikonet."
         } else {
             "Den er hentet og klar. Vælger du Senere, spørger appen igen, næste gang du åbner den."
         },
@@ -283,6 +283,9 @@ fn install_now(app: &AppHandle) {
 /// Puts a waiting update in place when the app is closed. Never asks for a password here, and only
 /// tries once per version, so a machine that refuses does not get a failed install at every exit.
 pub fn install_on_exit(app: &AppHandle) {
+    if !crate::quick::may_install(app) {
+        return;
+    }
     let Some((update, bytes)) = state(app).ready.take() else {
         return;
     };

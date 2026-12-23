@@ -125,6 +125,11 @@ pub fn run() {
             )?;
 
             let search = MenuItem::with_id(handle, "check_update", "Søg efter opdatering…", true, None::<&str>)?;
+            // macOS has its own way to quit. On Windows the app must know that the user asked.
+            #[cfg(target_os = "macos")]
+            let quit = PredefinedMenuItem::quit(handle, Some("Afslut AI CLI Hub"))?;
+            #[cfg(not(target_os = "macos"))]
+            let quit = MenuItem::with_id(handle, "quick_quit", "Afslut AI CLI Hub", true, None::<&str>)?;
             let app_menu = Submenu::with_items(
                 handle,
                 "AI CLI Hub",
@@ -137,7 +142,7 @@ pub fn run() {
                     &PredefinedMenuItem::hide_others(handle, None)?,
                     &PredefinedMenuItem::show_all(handle, None)?,
                     &PredefinedMenuItem::separator(handle)?,
-                    &PredefinedMenuItem::quit(handle, Some("Afslut AI CLI Hub"))?,
+                    &quit,
                 ],
             )?;
 
@@ -157,6 +162,10 @@ pub fn run() {
             app.set_menu(menu)?;
 
             app.on_menu_event(|app_h, ev| {
+                // What these do is shown in the main window, which may be closed
+                if matches!(ev.id().as_ref(), "check_update" | "change_server" | "reload_page") {
+                    quick::show_main(app_h);
+                }
                 if ev.id().as_ref() == "check_update" {
                     update::check(app_h, true);
                     return;
