@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="da">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>AI CLI Hub</title>
+<style>
+  :root { color-scheme:dark; --card:#262624; --line:rgba(222,220,209,.13); --edge:rgba(222,220,209,.2); --text:#faf9f5; --muted:#b0ada3; --hover:rgba(222,220,209,.1); --track:rgba(222,220,209,.15); --fill:#c9c5b8; --lead:#c6613f; --ok:#8fd6a4; --warn:#d9a441; --warn-text:#e8c37a; --bad:#e0685a; --bad-text:#f0a08c; }
+  :root[data-theme="light"] { color-scheme:light; --card:#fff; --line:#e8e5de; --edge:#d6d2c9; --text:#1c1b19; --muted:#6b6862; --hover:#f0eee8; --track:#e9e6de; --fill:#77736a; --lead:#b9532f; --ok:#1f6a37; --warn:#b97d0f; --warn-text:#7a4e00; --bad:#c4402e; --bad-text:#a8321a; }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  html, body { height:100%; margin:0; background:transparent; overflow:hidden; }
+  /* Vinduet er gennemsigtigt. De 10 px udenom er til skyggen. */
+  body { padding:10px; color:var(--text); font:13px/1.4 -apple-system, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; cursor:default; user-select:none; -webkit-user-select:none; }
+  main { display:flex; flex-direction:column; width:100%; max-width:352px; max-height:100%; margin:0 auto; border:1px solid var(--edge); border-radius:14px; background:var(--card); box-shadow:0 3px 9px rgba(0,0,0,.26); outline:0; overflow:hidden; }
+  .roll { min-height:0; overflow-y:auto; scrollbar-width:none; }
+  section { padding:11px 14px 12px; border-bottom:1px solid var(--line); }
+  h2, p { margin:0; font:inherit; }
+  .head { display:flex; align-items:center; justify-content:space-between; min-height:22px; margin-bottom:6px; color:var(--muted); font-size:12px; font-weight:600; }
+  button { font:inherit; color:inherit; cursor:default; }
+  button:focus-visible { outline:2px solid var(--lead); outline-offset:1px; }
+  [aria-disabled="true"] { opacity:.55; }
+  .soft { color:var(--muted); font-size:12px; }
+  .bad { color:var(--bad-text); }
+
+  .acc + .acc { margin-top:11px; }
+  .who { display:flex; align-items:center; gap:7px; font-weight:600; }
+  .who i { flex:none; width:8px; height:8px; border-radius:50%; }
+  .who span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .acc > .soft { margin-left:15px; }
+  .limits { display:grid; grid-template-columns:1fr 1fr; gap:7px 16px; margin:5px 0 0 15px; }
+  .limits > :only-child { grid-column:1 / -1; }
+  .limit { min-width:0; font-size:12px; font-variant-numeric:tabular-nums; }
+  .limit p { display:flex; justify-content:space-between; gap:6px; }
+  .limit span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .limit b { font-weight:600; }
+  .limit small { display:block; color:var(--muted); font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .bar { display:block; height:4px; margin:4px 0 3px; border-radius:4px; background:var(--track); overflow:hidden; }
+  .bar i { display:block; height:100%; border-radius:4px; background:var(--fill); }
+  .warn .bar i { background:var(--warn); } .warn b { color:var(--warn-text); }
+  .crit .bar i { background:var(--bad); } .crit b { color:var(--bad-text); }
+  .bar.wait { margin:3px 0 6px; }
+  .bar.wait i { width:34%; background:var(--lead); animation:wait 1.4s ease-in-out infinite alternate; }
+  @keyframes wait { to { transform:translateX(194%); } }
+
+  .up { padding:3px 0; }
+  .up:last-child { padding-bottom:0; }
+  .up > div:first-child { display:flex; align-items:center; gap:10px; min-height:30px; }
+  .up .words { display:flex; flex-wrap:wrap; align-items:baseline; gap:0 8px; flex:1; min-width:0; }
+  .up .name { font-weight:600; }
+  .up .sub { color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:4; overflow:hidden; }
+  .up .sub.bad { color:var(--bad-text); }
+  .btns { display:flex; gap:8px; margin:8px 0 6px; }
+  .btns button { flex:1; }
+  .btn { flex:none; min-height:28px; padding:0 12px; border:0; border-radius:8px; background:var(--hover); font-size:12.5px; font-weight:600; white-space:nowrap; }
+  .btn:hover { background:var(--track); }
+  .btn.lead { background:var(--lead); color:#fff; }
+  .btn.lead:hover { filter:brightness(1.08); }
+  .link { margin:0 -7px; padding:2px 7px; border:0; border-radius:6px; background:none; color:var(--muted); font-size:12px; font-weight:500; }
+  .link:hover { background:var(--hover); color:var(--text); }
+  .calm { display:flex; align-items:center; gap:7px; color:var(--muted); }
+  .calm svg { flex:none; width:15px; height:15px; color:var(--ok); }
+
+  .rows { padding:5px; border-bottom:1px solid var(--line); }
+  #box > :last-child { border-bottom:0; }
+  nav { flex:none; padding:5px; border-top:1px solid var(--line); }
+  .row { display:flex; align-items:center; gap:10px; width:100%; min-height:32px; padding:4px 9px; border:0; border-radius:8px; background:none; text-align:left; }
+  .row:hover, .row:focus-visible { background:var(--hover); }
+  .row:focus-visible { outline:0; box-shadow:inset 0 0 0 1.5px var(--lead); }
+  .row svg { flex:none; width:17px; height:17px; color:var(--muted); }
+  .row .dot { flex:none; width:8px; height:8px; margin:0 4.5px; border-radius:50%; background:var(--ok); }
+  .row .dot.ask { background:var(--warn); }
+  @media (prefers-reduced-motion:reduce) { .bar.wait i { animation:none; width:100%; opacity:.6; } }
+</style>
+</head>
+<body>
+<main tabindex="-1" aria-label="AI CLI Hub">
+  <div class="roll"><div id="box"></div></div>
+  <nav id="menu" aria-label="Genveje"></nav>
+</main>
+<script src="/static/bakke.js?v=42700"></script>
+</body>
+</html>

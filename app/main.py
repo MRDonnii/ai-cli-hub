@@ -467,6 +467,12 @@ async def quick_page():
     return FileResponse(STATIC_DIR / "hurtig.html", headers={"Cache-Control": "no-store"})
 
 
+@app.get("/bakke", include_in_schema=False)
+async def tray_page():
+    """Den lille rude, som computer-appen viser ved højreklik på sit ikon. Heller ikke den rummer data."""
+    return FileResponse(STATIC_DIR / "bakke.html", headers={"Cache-Control": "no-store"})
+
+
 @app.get("/api/health")
 async def health():
     return {"ok": True, "version": APP_VERSION, "uptime_s": int(time.time() - BOOT_TIME)}

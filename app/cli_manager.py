@@ -13,6 +13,7 @@ from typing import Any
 import httpx
 
 from app import account_names
+from app.self_update import _parse_version
 
 HOME = Path(os.environ.get("HOME", "/home/aihub"))
 LOCAL_BIN = HOME / ".local" / "bin"
@@ -82,6 +83,11 @@ def _version(out: str) -> str | None:
     return m[1].rstrip(".") if m else None
 
 
+def _newer(latest: str | None, installed: str | None) -> bool:
+    """Programmerne opdaterer også sig selv og kan være foran det nummer, hubben kender."""
+    return bool(latest and installed) and _parse_version(latest) > _parse_version(installed)
+
+
 async def get_cli_status(force_refresh: bool = False) -> list[dict[str, Any]]:
     if force_refresh:
         _VERSION_CACHE.clear()
@@ -111,7 +117,7 @@ async def get_cli_status(force_refresh: bool = False) -> list[dict[str, Any]]:
             "path": claude_bin,
             "version": claude_ver,
             "latest": claude_latest,
-            "update_available": bool(claude_ver and claude_latest and claude_ver != claude_latest),
+            "update_available": _newer(claude_latest, claude_ver),
             "can_update": bool(claude_bin),
             "job": _UPDATE_JOBS.get("claude"),
         },
@@ -123,7 +129,7 @@ async def get_cli_status(force_refresh: bool = False) -> list[dict[str, Any]]:
             "path": codex_bin,
             "version": codex_ver,
             "latest": codex_latest,
-            "update_available": bool(codex_ver and codex_latest and codex_ver != codex_latest),
+            "update_available": _newer(codex_latest, codex_ver),
             "can_update": bool(codex_bin),
             "job": _UPDATE_JOBS.get("codex"),
         },

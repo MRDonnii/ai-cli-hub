@@ -16,7 +16,7 @@ from typing import Any
 
 from app import handover, slots
 
-APP_VERSION = "4.26.1"
+APP_VERSION = "4.27.0"
 
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
 STATUS_FILE = DATA_DIR / "self_update.json"

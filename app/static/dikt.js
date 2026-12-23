@@ -62,6 +62,8 @@
     show(me, 'klar');
     draw(me);
     ctx.resume().catch(() => {});
+    // Slukker skærmen, stopper telefonen mikrofonen. iPhone-appen klarer det også selv.
+    navigator.wakeLock?.request('screen').then((w) => { if (now === me && !me.ending) me.wake = w; else w.release(); }).catch(() => {});
     try {
       try { navigator.audioSession.type = 'play-and-record'; } catch {}
       const stream = await window.__lyd.mic.open({ echoCancellation: true, noiseSuppression: false, autoGainControl: true, channelCount: 1 });
@@ -81,6 +83,8 @@
     }
   }
   function hush(me) {
+    me.wake?.release().catch(() => {});
+    me.wake = null;
     if (me.node) { me.node.port.onmessage = null; me.node.disconnect(); }
     window.__lyd.mic.close(me.stream);
     me.stream = me.node = null;

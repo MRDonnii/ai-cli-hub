@@ -317,7 +317,7 @@
     const job = hub.job || {}, waiting = job.status === 'waiting_for_agents', busy = hubBusy();
     ui.draw(hubBox, [hub, channel], () => [
       el('div', 'u-card u-hero',
-        el('h2', '', waiting ? 'Venter på, at agenterne bliver færdige' : busy ? 'Opdaterer hubben …' : hub.update_available ? `Version ${hub.latest_version} er klar` : 'Hubben er helt opdateret'),
+        el('h2', '', waiting ? 'Venter på, at agenterne bliver færdige' : busy ? 'Opdaterer hubben …' : hub.update_available ? `Version ${hub.local_rebuild_available ? hub.local_src_version : hub.latest_version} er klar` : 'Hubben er helt opdateret'),
         note([`Du har version ${hub.current_version}.`, busy ? '' : hub.no_downtime ? 'En opdatering kan ikke mærkes. Alt, der er i gang, kører videre.' : 'Alle samtaler bliver gemt, når hubben starter igen.'].filter(Boolean).join(' '), 'soft'),
         job.phase && note(job.phase, job.status === 'error' ? 'bad' : ''),
         busy && !waiting && el('span', 'u-bar wait', el('i', '')),
@@ -571,6 +571,31 @@
   // --- Programmet til Mac og Windows ---
   // Det fortæller selv, hvem det er. De ældre udgaver kan kun kendes på det, Tauri lægger på alle sider.
   const app = window.__AIHUB_APP;
+  // Før `links` kunne det ikke åbne nye vinduer, så et tryk på et link gjorde ingenting. På Mac kunne det heller ikke hente filer.
+  if (app && !app.links) {
+    const giveLink = (url) => window.__story.copyText(url).then(
+      () => ui.toast('Linket er kopieret. Sæt det ind i din browser. Opdatér appen, så åbner links af sig selv.', false, 'Opdatér appen', () => app.check()),
+      () => ui.toast('Linket kunne ikke åbnes her. Opdatér appen, så virker det.', true, 'Opdatér appen', () => app.check()));
+    const mac = /^mac/.test(app.platform);
+    const help = (url) => {
+      if (/^(https?|mailto):/.test(url)) giveLink(url);
+      // En fil, siden selv har lavet, har ingen adresse, der virker andre steder.
+      else if (mac && url.startsWith('blob:')) ui.toast('Den her udgave af appen kan ikke hente filer. Opdatér appen, så virker det.', true, 'Opdatér appen', () => app.check());
+    };
+    document.addEventListener('click', (e) => {
+      const a = e.target.closest?.(`a[target=_blank]${mac ? ', a[download]' : ''}`);
+      if (!a) return;
+      const url = a.href;
+      // Først når siden selv har haft trykket, for nogle links vises inde i hubben.
+      setTimeout(() => { if (!e.defaultPrevented) help(url); });
+    }, true);
+    // Hent-knapper, der laver deres eget link uden at sætte det på siden, når aldrig frem til dokumentet.
+    if (mac) {
+      const click = HTMLAnchorElement.prototype.click;
+      HTMLAnchorElement.prototype.click = function () { if (this.download && !this.isConnected) help(this.href); else click.call(this); };
+    }
+    window.open = (url) => { giveLink(new URL(url, location.href).href); return null; };
+  }
   const oldApp = !app && window.__TAURI_INTERNALS__ && (/Macintosh/.test(navigator.userAgent) ? 'mac' : /Windows/.test(navigator.userAgent) ? 'windows' : '');
   let canRenew = false;
   async function lookForNewApp() {

@@ -257,15 +257,21 @@ window.__ui = (() => {
   }
 
   let toastTimer;
-  function toast(text, bad) {
+  function toast(text, bad, label, run) {
     let t = $('u-toast');
     if (!t) { t = el('div', ''); t.id = 'u-toast'; t.setAttribute('role', 'alert'); }
     // Skal ligge i det øverste vindue, ellers er den skjult bag det.
     ([...document.querySelectorAll('dialog[open]')].pop() || document.body).append(t);
     t.textContent = text;
+    if (label) {
+      const b = el('button', '', label);
+      b.type = 'button';
+      b.onclick = () => { t.remove(); run(); };
+      t.append(b);
+    }
     t.className = bad ? 'bad' : '';
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => t.remove(), bad ? 9000 : 4000);
+    toastTimer = setTimeout(() => t.remove(), bad || label ? 9000 : 4000);
     follow(t);
   }
   // Beskeden holder sig over knappen i et ark, også mens arket glider ind eller ud, og tastaturet kommer frem.

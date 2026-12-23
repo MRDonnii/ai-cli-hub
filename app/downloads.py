@@ -70,8 +70,14 @@ def _on_github(platform: str) -> dict[str, Any] | None:
 
 
 def _renews(version: str) -> bool:
-    """Kan appen i denne udgave opdatere sig selv? Så ligger latest.json på udgivelsen, og den lægges først op, når alt er klar."""
-    return bool(version) and any(r.get("tag_name", "").removeprefix("v") == version and any(a["name"] == "latest.json" for a in r.get("assets", []))
+    """Kan appen i denne udgave opdatere sig selv? Så ligger latest.json på udgivelsen sammen med apperne.
+
+    Under bygget ligger den forriges latest.json der, så appen altid kan søge. Derfor skal alle filerne også være på plads.
+    """
+    def ready(names: list[str]) -> bool:
+        return "latest.json" in names and all(any(n.endswith(end) for n in names) for end in ("arm64-mac.app.tar.gz", "intel-mac.app.tar.gz", "win-setup.exe"))
+
+    return bool(version) and any(r.get("tag_name", "").removeprefix("v") == version and ready([a["name"] for a in r.get("assets", [])])
                                  for r in _api("releases?per_page=20", 300) or [] if not r.get("draft"))
 
 

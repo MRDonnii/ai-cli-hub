@@ -143,6 +143,7 @@ select.u-pick { appearance:none; text-align-last:right; }
 @keyframes u-rise { from { opacity:0; transform:translateY(12px) scale(.985); } }
 #u-toast { position:fixed; z-index:130; left:50%; bottom:max(var(--sab, 0px) + 28px, var(--over, 0px)); width:max-content; max-width:min(480px, 100vw - 32px); padding:13px 20px; transform:translateX(-50%); border-radius:20px; background:var(--panel-2); box-shadow:0 0 0 1px var(--border), 0 10px 34px var(--shadow-c); color:var(--text); overflow-wrap:anywhere; animation:u-toast .24s var(--ease); }
 #u-toast.bad { color:var(--err-text); }
+#u-toast button { display:block; min-height:44px; margin:2px 0 -10px; padding:0; border:0; background:none; color:var(--text); font:inherit; font-weight:600; text-decoration:underline; text-underline-offset:4px; cursor:pointer; }
 @keyframes u-toast { from { opacity:0; transform:translate(-50%, 14px); } }
 
 /* --- Selve siden --- */
