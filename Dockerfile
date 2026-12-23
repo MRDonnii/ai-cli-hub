@@ -103,3 +103,6 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
 
 # The supervisor keeps the port open and runs the hub from a slot, so a new version can take over without downtime.
 ENTRYPOINT ["/usr/bin/tini", "-s", "--", "/opt/ai-cli-hub/venv/bin/python", "-P", "/opt/ai-cli-hub/supervisor.py"]
+
+# Ikonet på Unraids Docker-side
+LABEL net.unraid.docker.icon="https://raw.githubusercontent.com/MRDonnii/ai-cli-hub/main/app/static/icon-512.png"
