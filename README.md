@@ -23,7 +23,7 @@ A self-hosted Docker workstation and web/desktop UI for running **Claude Code**,
 - **1-Click CLI Updates & Remote Control Manager:**
   - Keep `claude`, `codex`, and `agy` updated on persistent storage and manage background remote-control processes with live logs.
 - **Desktop App (macOS & Windows) + PWA:**
-  - The native app (`desktop-tauri/`) keeps itself up to date: it fetches new versions in the background and asks before it restarts. Version 4.22.0 and older must be replaced by hand once.
+  - The native app (`desktop-tauri/`) keeps itself up to date: it fetches new versions in the background and asks before it restarts. Apps from before self-update was added must be replaced by hand once, and the hub says so inside the app.
   - Includes an Electron wrapper in `desktop/` for macOS (`arm64` + `x64`) and Windows (`x64`), plus PWA support for iOS/Android.
 
 ## Quick Start (Docker Compose)

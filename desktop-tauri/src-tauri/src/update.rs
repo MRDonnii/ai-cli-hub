@@ -12,13 +12,18 @@ use std::time::{Duration, SystemTime};
 use serde_json::{json, Value};
 use tauri::plugin::TauriPlugin;
 use tauri::{AppHandle, Manager, Url, Wry};
-use tauri_plugin_updater::{Update, UpdaterExt};
+use tauri_plugin_updater::{Error, Update, UpdaterExt};
 
 const HOST: &str = "aihub-app.invalid";
 const RELEASES: &str = "https://github.com/MRDonnii/ai-cli-hub/releases";
 const BOX_JS: &str = include_str!("update_box.js");
 const FIRST_CHECK: Duration = Duration::from_secs(10);
 const CHECK_EVERY: Duration = Duration::from_secs(4 * 60 * 60);
+/// The first failed download is tried again soon and in silence. After the second the user is told.
+const RETRY_AFTER: Duration = Duration::from_secs(10 * 60);
+const TELL_AFTER: u32 = 2;
+/// A connection that has been silent for this long is given up.
+const STALLED: Duration = Duration::from_secs(60);
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 const PLATFORM: &str = "mac-arm64";
@@ -44,6 +49,8 @@ struct Inner {
     told: Option<String>,
     /// Where that version can be downloaded by hand.
     page: Option<String>,
+    /// Downloads in a row that failed although a new version was found.
+    failed: u32,
     /// What the box shows now. Drawn again when the page is reloaded.
     view: Option<Value>,
 }
@@ -53,6 +60,10 @@ enum Outcome {
     Ready(String),
     /// The app runs from a disk image or a place it cannot change.
     Stuck(String),
+    /// Found, but it could not be downloaded.
+    NotFetched(String),
+    /// Downloaded, but not signed with our key for this version. The file is thrown away.
+    Rejected(String),
 }
 
 fn state(app: &AppHandle) -> MutexGuard<'_, Inner> {
@@ -80,7 +91,8 @@ pub fn start(app: &AppHandle) {
             check(&app, false);
             // Short naps against the wall clock, because a long sleep stands still while the machine sleeps.
             let last = SystemTime::now();
-            while last.elapsed().is_ok_and(|t| t < CHECK_EVERY) {
+            let pause = if state(&app).failed == 1 { RETRY_AFTER } else { CHECK_EVERY };
+            while last.elapsed().is_ok_and(|t| t < pause) {
                 std::thread::sleep(Duration::from_secs(60));
             }
         }
@@ -130,10 +142,14 @@ fn message(title: &str, text: &str, buttons: &[(&str, &str)]) -> Option<Value> {
     Some(json!({ "title": title, "text": text, "buttons": buttons }))
 }
 
-fn ready_message(version: &str) -> Option<Value> {
+fn ready_message(app: &AppHandle, version: &str) -> Option<Value> {
     message(
         &format!("Der er en ny udgave af appen ({version})"),
-        "Den er hentet og klar. Vælger du Senere, lægges den på, når du lukker appen.",
+        if installs_on_exit(app, version) {
+            "Den er hentet og klar. Vælger du Senere, lægges den på, når du lukker appen."
+        } else {
+            "Den er hentet og klar. Vælger du Senere, spørger appen igen, næste gang du åbner den."
+        },
         &[("restart", "Genstart nu"), ("later", "Senere")],
     )
 }
@@ -147,7 +163,7 @@ pub fn check(app: &AppHandle, asked: bool) {
         }
     }
     if asked {
-        show(app, message("Søger efter en ny udgave", "Er der en, bliver den hentet nu.", &[]));
+        show(app, message("Søger efter en ny udgave", "Er der en, bliver den hentet nu.", &[("later", "Skjul")]));
     }
     {
         let mut s = state(app);
@@ -161,21 +177,38 @@ pub fn check(app: &AppHandle, asked: bool) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let result = look(&app).await;
-        let (asked, told) = {
+        let (asked, told, failed) = {
             let mut s = state(&app);
             s.busy = false;
+            match &result {
+                Ok(Outcome::NotFetched(_) | Outcome::Rejected(_)) => s.failed += 1,
+                // Without a network nothing is known, so the count stays.
+                Err(_) => {}
+                Ok(_) => s.failed = 0,
+            }
             let told = s.told.clone();
             if let Ok(Outcome::Ready(v) | Outcome::Stuck(v)) = &result {
                 s.told = Some(v.clone());
             }
-            (std::mem::take(&mut s.asked), told)
+            (std::mem::take(&mut s.asked), told, s.failed)
         };
         let view = match result {
-            Ok(Outcome::Ready(v)) if asked || told.as_ref() != Some(&v) => ready_message(&v),
+            Ok(Outcome::Ready(v)) if asked || told.as_ref() != Some(&v) => ready_message(&app, &v),
             Ok(Outcome::Stuck(v)) if asked || told.as_ref() != Some(&v) => message(
                 &format!("Der er en ny udgave af appen ({v})"),
                 "Appen kan ikke opdatere sig selv herfra. Hent den nye, åbn filen, og træk AI CLI Hub over i mappen Programmer. Åbn den derfra bagefter, så klarer den det selv næste gang.",
                 &[("download", "Hent den nye"), ("later", "Senere")],
+            ),
+            Ok(Outcome::NotFetched(v)) if asked || failed == TELL_AFTER => message(
+                &format!("Der er en ny udgave af appen ({v})"),
+                "Appen kunne ikke hente den. Du kan prøve igen eller selv hente den og lægge den på. Du beholder dine indstillinger.",
+                &[("check", "Prøv igen"), ("download", "Hent den nye"), ("later", "Senere")],
+            ),
+            // No direct link to the file here: it is the one that just failed the check.
+            Ok(Outcome::Rejected(v)) if asked || failed == TELL_AFTER => message(
+                &format!("Den nye udgave ({v}) blev ikke godkendt"),
+                "Filen kunne ikke bekræftes som ægte, så den er ikke lagt på. Appen prøver igen senere. Du kan også se udgaven på GitHub.",
+                &[("later", "OK"), ("download", "Se udgaven")],
             ),
             Ok(Outcome::Newest) if asked => message(
                 "Du har den nyeste udgave",
@@ -194,7 +227,12 @@ pub fn check(app: &AppHandle, asked: bool) {
 }
 
 async fn look(app: &AppHandle) -> tauri_plugin_updater::Result<Outcome> {
-    let updater = app.updater_builder().timeout(Duration::from_secs(30)).build()?;
+    let updater = app
+        .updater_builder()
+        .timeout(Duration::from_secs(30))
+        // Used for the download too, which may take long but must not stand still.
+        .configure_client(|client| client.read_timeout(STALLED))
+        .build()?;
     let Some(mut update) = updater.check().await? else {
         return Ok(Outcome::Newest);
     };
@@ -208,7 +246,14 @@ async fn look(app: &AppHandle) -> tauri_plugin_updater::Result<Outcome> {
     }
     update.timeout = Some(Duration::from_secs(60 * 60));
     // `download` fails unless the file is signed with our key for exactly this version.
-    let bytes = update.download(|_, _| {}, || {}).await?;
+    let bytes = match update.download(|_, _| {}, || {}).await {
+        Ok(bytes) => bytes,
+        Err(Error::Network(_) | Error::Reqwest(_) | Error::Http(_) | Error::Io(_)) => return Ok(Outcome::NotFetched(version)),
+        Err(_) => {
+            state(app).page = release_page(update.download_url.as_str());
+            return Ok(Outcome::Rejected(version));
+        }
+    };
     state(app).ready = Some((update, bytes));
     Ok(Outcome::Ready(version))
 }
@@ -241,15 +286,21 @@ pub fn install_on_exit(app: &AppHandle) {
     let Some((update, bytes)) = state(app).ready.take() else {
         return;
     };
-    let Ok(tried) = app.path().app_config_dir().map(|d| d.join("update-tried")) else {
-        return;
-    };
-    if place() != Place::Free || std::fs::read_to_string(&tried).is_ok_and(|v| v == update.version) {
+    if !installs_on_exit(app, &update.version) {
         return;
     }
-    if std::fs::write(&tried, &update.version).is_ok() {
+    if tried_file(app).is_some_and(|f| std::fs::write(f, &update.version).is_ok()) {
         let _ = update.restart_after_install(false).install(&bytes);
     }
+}
+
+fn installs_on_exit(app: &AppHandle, version: &str) -> bool {
+    place() == Place::Free && tried_file(app).is_some_and(|f| !std::fs::read_to_string(f).is_ok_and(|v| v == version))
+}
+
+/// Holds the last version that was put in place at exit.
+fn tried_file(app: &AppHandle) -> Option<PathBuf> {
+    app.path().app_config_dir().ok().map(|d| d.join("update-tried"))
 }
 
 /// The file a person can install: the installer itself on Windows, the disk image next to the update on macOS.
@@ -257,6 +308,11 @@ fn manual_download(update_url: &str) -> Option<String> {
     update_url
         .starts_with(&format!("{RELEASES}/download/"))
         .then(|| update_url.replace(".app.tar.gz", ".dmg"))
+}
+
+fn release_page(update_url: &str) -> Option<String> {
+    let tag = update_url.strip_prefix(&format!("{RELEASES}/download/"))?.split('/').next()?;
+    Some(format!("{RELEASES}/tag/{tag}"))
 }
 
 #[derive(PartialEq)]

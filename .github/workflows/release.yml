@@ -110,6 +110,18 @@ jobs:
             fi
             hdiutil detach "$mnt" || hdiutil detach "$mnt" -force
           done
+      # In a re-run the files are replaced, and the old latest.json would hold signatures that no longer fit.
+      - name: Withdraw latest.json while the files change
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          assets="$(gh release view "$TAG" --json assets --jq '.assets[].name' || true)"
+          if grep -qx latest.json <<< "$assets"; then
+            gh release delete-asset "$TAG" latest.json --yes
+          fi
       - name: Upload macOS Tauri DMGs to Release
         uses: softprops/action-gh-release@v2
         with:
@@ -156,6 +168,18 @@ jobs:
               cp "$f.sig" "signatures/AI.CLI.Hub-${VER}-win-setup.exe.sig"
             fi
           done
+      # In a re-run the files are replaced, and the old latest.json would hold signatures that no longer fit.
+      - name: Withdraw latest.json while the files change
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          assets="$(gh release view "$TAG" --json assets --jq '.assets[].name' || true)"
+          if grep -qx latest.json <<< "$assets"; then
+            gh release delete-asset "$TAG" latest.json --yes
+          fi
       - name: Upload Windows Tauri Installer to Release
         uses: softprops/action-gh-release@v2
         with:

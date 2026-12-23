@@ -1,6 +1,8 @@
 (view, address) => {
   // Drawn by the app on whatever page is open. Only plain elements and style properties, so a strict page policy cannot stop it.
   const ID = 'aihub-app-box';
+  const TIMER = Symbol.for(ID);
+  clearInterval(document[TIMER]);
   document.getElementById(ID)?.remove();
   if (!view) return;
   const make = (tag, css, text) => {
@@ -29,5 +31,18 @@
     card.append(row);
   }
   host.attachShadow({ mode: 'closed' }).append(card);
-  (document.body || document.documentElement).append(host);
+  // An open dialog covers the rest of the page and makes it dead to clicks, so the box moves into the topmost one
+  // and out again when it closes. As a popover it is never clipped by the dialog.
+  host.popover = 'manual';
+  const put = () => {
+    const open = document.querySelector('dialog:modal') && [...document.querySelectorAll('dialog:modal')];
+    // Only the topmost dialog can be hit, because its backdrop covers everything else.
+    const top = open && (document.elementFromPoint(1, 1)?.closest('dialog:modal') || open.at(-1));
+    const home = top || document.body || document.documentElement;
+    if (host.parentNode === home) return;
+    home.append(host);
+    try { host.showPopover?.(); } catch { /* an old webview shows it as a plain element */ }
+  };
+  put();
+  document[TIMER] = setInterval(put, 400);
 }
