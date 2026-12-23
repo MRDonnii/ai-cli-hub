@@ -179,7 +179,7 @@ fn control_held() -> bool {
     false
 }
 
-fn visible(app: &AppHandle) -> bool {
+pub fn visible(app: &AppHandle) -> bool {
     app.get_webview_window(LABEL).is_some_and(|w| w.is_visible().unwrap_or(false))
 }
 
@@ -426,7 +426,7 @@ fn open_updates(app: &AppHandle) {
         return;
     };
     // The main window may be a guest at another hub, or on the page where the address is typed.
-    if win.url().is_ok_and(|u| u.origin() == home.origin()) {
+    if win.url().is_ok_and(|u| same_hub(&u, &home)) {
         show_updates(&win);
     } else {
         state(app).to_updates = true;
@@ -436,12 +436,17 @@ fn open_updates(app: &AppHandle) {
 }
 
 pub fn main_loaded(app: &AppHandle, url: &Url) {
-    let at_home = quick::page(app, "").is_some_and(|home| home.origin() == url.origin());
+    let at_home = quick::page(app, "").is_some_and(|home| same_hub(&home, url));
     if at_home && std::mem::take(&mut state(app).to_updates) {
         if let Some(win) = app.get_webview_window("main") {
             show_updates(&win);
         }
     }
+}
+
+/// The hub may send an http address on to https, which is another scheme and port but the same hub.
+fn same_hub(a: &Url, b: &Url) -> bool {
+    a.host_str() == b.host_str() && (a.scheme() != b.scheme() || a.port_or_known_default() == b.port_or_known_default())
 }
 
 /// The page may still be starting, so it is given some seconds. Without a login nothing happens.
@@ -453,7 +458,7 @@ fn show_updates(win: &WebviewWindow) {
 
 #[cfg(test)]
 mod tests {
-    use super::{height, spot, Frame};
+    use super::{height, same_hub, spot, Frame, Url};
 
     fn f(x: f64, y: f64, w: f64, h: f64) -> Frame {
         Frame { x, y, w, h }
@@ -475,6 +480,15 @@ mod tests {
         assert_eq!(spot(f(2200.0, 1290.0, 48.0, 48.0), f(0.0, 0.0, 2560.0, 1368.0), w, h), (1945.0, 690.0));
         // As tall as the whole area
         assert_eq!(spot(f(2200.0, 1300.0, 48.0, 48.0), f(0.0, 0.0, 2560.0, 1368.0), w, 1368.0), (1945.0, 0.0));
+    }
+
+    #[test]
+    fn a_hub_that_moves_to_https_is_the_same_hub() {
+        let same = |a: &str, b: &str| same_hub(&Url::parse(a).unwrap(), &Url::parse(b).unwrap());
+        assert!(same("http://hub.example.com/", "https://hub.example.com/login"));
+        assert!(same("http://hub.example.com:8560/", "https://hub.example.com/"));
+        assert!(!same("http://hub.example.com:8560/", "http://hub.example.com:8561/"));
+        assert!(!same("https://hub.example.com/", "https://other.example.com/"));
     }
 
     #[test]

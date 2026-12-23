@@ -145,7 +145,7 @@ pub fn app_state(app: &AppHandle) -> Value {
     json!({ "version": app.package_info().version.to_string(), "platform": PLATFORM, "state": name, "new_version": version })
 }
 
-/// A check whose answer only the panel shows.
+/// A check whose answer only the panel shows, as long as it is open.
 pub fn check_for_panel(app: &AppHandle) {
     state(app).panel = true;
     check(app, false);
@@ -217,10 +217,17 @@ pub fn check(app: &AppHandle, asked: bool) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let result = look(&app).await;
-        let (asked, panel, told, failed) = {
+        // Asked before the lock is taken, because it waits for the main thread.
+        let panel_open = crate::panel::visible(&app);
+        let (seen, asked, told, failed) = {
             let mut s = state(&app);
             s.busy = false;
+            let (asked, panel) = (std::mem::take(&mut s.asked), std::mem::take(&mut s.panel));
+            // The panel shows the answer. Closed in the meantime, the box tells it as after any other check.
+            let seen = panel && panel_open && !asked;
             match &result {
+                // Not counted, or the box would never get to tell that it keeps failing.
+                Ok(Outcome::NotFetched(_) | Outcome::Rejected(_)) if seen => {}
                 Ok(Outcome::NotFetched(_) | Outcome::Rejected(_)) => s.failed += 1,
                 // Without a network nothing is known, so the count stays.
                 Err(_) => {}
@@ -230,7 +237,6 @@ pub fn check(app: &AppHandle, asked: bool) {
             if let Ok(Outcome::Ready(v) | Outcome::Stuck(v)) = &result {
                 s.told = Some(v.clone());
             }
-            let (asked, panel) = (std::mem::take(&mut s.asked), std::mem::take(&mut s.panel));
             match &result {
                 Ok(Outcome::Newest) => s.last = Some(("newest", None)),
                 Ok(Outcome::Ready(v)) => s.last = Some(("ready", Some(v.clone()))),
@@ -241,11 +247,11 @@ pub fn check(app: &AppHandle, asked: bool) {
                 // Nobody asked, so what was known before still stands.
                 Err(_) => {}
             }
-            (asked, panel, told, s.failed)
+            (seen, asked, told, s.failed)
         };
         crate::panel::app_changed(&app);
         let view = match result {
-            _ if panel && !asked => return,
+            _ if seen => return,
             Ok(Outcome::Ready(v)) if asked || told.as_ref() != Some(&v) => ready_message(&app, &v),
             Ok(Outcome::Stuck(v)) if asked || told.as_ref() != Some(&v) => message(
                 &format!("Der er en ny udgave af appen ({v})"),
