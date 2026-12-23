@@ -132,7 +132,7 @@ def take_error(chat_id: str, item_id: str, text: str) -> None:
     with CHAT_LOCK:
         line = (load_chat(chat_id) or {}).get("queue") or []
         if any(q["id"] == item_id for q in line):
-            save_changes(chat_id, {"queue": [{**q, "error": text} if q["id"] == item_id else q for q in line]})
+            save_changes(chat_id, {"queue": [{**q, "error": text, "now": False} if q["id"] == item_id else q for q in line]})
 
 
 def start() -> None:

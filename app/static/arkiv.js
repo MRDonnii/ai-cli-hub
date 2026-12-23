@@ -8,6 +8,11 @@
   const busy = (c) => Boolean(c.running || S.activeRuns[c.id]);
   const stuck = () => window.__pages.toast('Det gik ikke. Prøv igen.');
 
+  function openChat(id) {
+    if (ui.phone.matches && window.__mobile) return window.__mobile.openChat(id);
+    document.querySelector('.nav-item[data-view="chat"]')?.click();
+    return window.__openChat(id);
+  }
   // Samtalen forsvinder straks. Er den åben, går man tilbage til forsiden.
   function takeAway(c) {
     const open = S.activeChatId === c.id;
@@ -96,7 +101,7 @@
       const row = (c, gone) => {
         const act = (run) => async () => { try { await run(); await window.__reloadChats(); } catch (err) { ui.toast(err.message, true); } await draw(); };
         const title = c.title && c.title !== 'Ny opgave' ? c.title : 'Ny samtale';
-        const main = button('ar-open', '', () => { me.close(); window.__openChat(c.id); });
+        const main = button('ar-open', '', () => { me.close(); openChat(c.id); });
         main.append(el('span', 'ar-title', title), el('small', '', gone ? left(c.deleted) : `Arkiveret ${day(c.archived)}`));
         main.disabled = gone; // en slettet samtale hentes frem, før den kan åbnes
         const back = button('ar-act', 'Hent frem', act(() => (gone ? restore(c.id) : setArchived(c.id, false))));

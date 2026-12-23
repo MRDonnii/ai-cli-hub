@@ -56,12 +56,15 @@
     const now = wording(alts.list[alts.at]);
     return alts.list.filter((x) => wording(x) === now);
   }
+  // Før 4.18.1 blev en fejl kun gemt som tekst. Samme mønster står i branch.py.
+  const OLD_ERROR = /^⚠️ (?:[^\n]+ svarede med en fejl:\n```|Mappen .+ findes ikke\.|Programmet .+ er ikke installeret|Ingen af agenterne kunne svare\.)|(?:^|\n\n)⚠️ (?:Svaret blev afbrudt:\n```|Ollama svarede ikke\.|Ollama på \S+ svarer ikke\.|Ollama afviste forbindelsen\.|Ollama meldte en fejl: |Der er ikke forbindelse til Ollama på |Der svarer noget på \S+, men det er ikke Ollama\.|Forbindelsen til Ollama blev afbrudt|Modellen findes ikke længere i Ollama\.|Der er ikke plads til modellen på maskinen)/;
+  const bust = (m) => m.failed || OLD_ERROR.test(String(m.content || '').trim());
   function under(alts) {
     if (!alts) return '';
     const bad = (S.activeChat?.panels?.[alts.of]?.agents || []).filter((a) => a.state === 'failed' || a.state === 'stopped');
     const shown = alts.list[alts.at];
     const notes = shown.merged || !bad.length ? '' : `<div class="rd-notes">${bad.map((a) => `<p${a.detail ? ` title="${esc(a.detail)}"` : ''}>${svg('obs')}<span>${esc(a.name)} ${a.state === 'stopped' ? 'blev stoppet' : a.error === 'Blev afbrudt' ? 'blev afbrudt' : `svarede ikke · ${esc(a.error)}`}</span></p>`).join('')}</div>`;
-    const same = peers(alts), answers = new Set(same.filter((x) => !x.live && !x.merged && !x.turn.at(-1).failed).map((x) => x.provider));
+    const same = peers(alts), answers = new Set(same.filter((x) => !x.live && !x.merged && !bust(x.turn.at(-1))).map((x) => x.provider));
     if (!alts.newest || alts.busy || answers.size < 2 || same.some((x) => x.merged)) return notes;
     return `${notes}<div class="rd-do"><button type="button" class="rd-merge" data-rd="merge">${svg('saml')}<span>Saml det bedste</span></button><button type="button" class="rd-by" data-rd="by" aria-label="Vælg, hvem der samler">med ${esc(nameOf(mergeBy(alts).provider))}${svg('ned')}</button></div>`;
   }

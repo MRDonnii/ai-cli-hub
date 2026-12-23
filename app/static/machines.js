@@ -200,8 +200,9 @@
         if (e.code === 'password_wrong') { pass.focus(); pass.select(); }
         if (e.code === 'key_needed') {
           f.say('');
-          const command = e.command || (await api('/api/machines/key')).command;
-          extra.replaceChildren(note(e.message), copyRow('Linjen til maskinen', command, true));
+          extra.replaceChildren(note(e.message), copyRow('Linjen til Linux og Mac', e.command, true),
+            copyRow('Linjen til Windows', e.commandWindows, true),
+            note('På Windows sættes den ind i PowerShell, mens du er logget ind som den bruger, hubben skal bruge.', 'soft'));
           f.setSubmit('Prøv igen');
         }
         if (e.code === 'host_changed') {

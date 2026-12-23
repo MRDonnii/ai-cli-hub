@@ -1106,7 +1106,7 @@ def save_upload(chat_id: str, filename: str, content: bytes) -> dict[str, Any]:
     chat = load_chat(chat_id)
     if not chat or chat.get("deleted"):
         raise ValueError("Samtalen er slettet")
-    safe_name = re.sub(r"[^a-zA-Z0-9._-]+", "_", Path(filename).name)[:80] or "upload.bin"
+    safe_name = re.sub(r"\.{2,}", ".", re.sub(r"[^a-zA-Z0-9._-]+", "_", Path(filename).name))[:80] or "upload.bin"
     dest_dir = UPLOADS_DIR / chat_id
     dest_dir.mkdir(parents=True, exist_ok=True)
     saved_name = f"{int(time.time())}_{secrets.token_hex(3)}_{safe_name}"
@@ -1232,7 +1232,7 @@ def receive(chat_id: str, message_id: str | None, from_queue: bool, changes: dic
         if from_queue and all(q["id"] != message_id for q in queue):
             return {}, "Beskeden er taget ud af køen"
         if message_id:
-            changes["received_ids"] = [*(fresh.get("received_ids") or []), message_id][-50:]
+            changes["received_ids"] = [*(fresh.get("received_ids") or []), message_id]
         if from_queue:
             changes["queue"] = [q for q in queue if q["id"] != message_id]
         if fresh.get("archived"):
@@ -1258,9 +1258,10 @@ async def stream_chat_turn(
     from_queue: bool = False,
     note: str = "",
     spoken: bool | None = False,
+    only_cwd: bool = False,
 ) -> AsyncGenerator[str, None]:
     """Kører én tur mod valgt CLI+model+mode, streamer SSE-events og gemmer historik + resume-ID.
-    note: en besked til agenten, som ikke står i samtalen."""
+    note: en besked til agenten, som ikke står i samtalen. only_cwd: findes mappen ikke, så meld fejl i stedet for at bruge samtalens."""
     usage: dict[str, Any] = {}
     ollama_alias = ""
     saved = load_chat(chat_id) or {}
@@ -1316,7 +1317,8 @@ async def stream_chat_turn(
     is_chat = active_surface == "chat"
     # Chat og agent har hver deres samtale hos udbyderen, så agentens adgang aldrig følger med over i chatten.
     sessions_key = "chat_sessions" if is_chat else "provider_sessions"
-    active_cwd = cwd if (cwd and Path(cwd).is_dir()) else chat.get("cwd", str(HOME / "projects"))
+    chat_cwd = cwd if (cwd and Path(cwd).is_dir()) else chat.get("cwd", str(HOME / "projects"))
+    active_cwd = cwd if cwd and only_cwd else chat_cwd
 
     # Smart Auto-Router: vælger bedste udbyder & model ud fra opgavetype og live kvote!
     chosen = {"provider": active_provider, "model": active_model, "effort": active_effort}
@@ -1419,7 +1421,7 @@ async def stream_chat_turn(
     aside = bool(alt and alt["aside"])
     changes: dict[str, Any] = {"updated_at": now, **({"title": short} if short else {})}
     if not aside and not merging:
-        changes.update(**chosen, mode=active_mode, surface=active_surface, cwd=active_cwd)
+        changes.update(**chosen, mode=active_mode, surface=active_surface, cwd=chat_cwd)
     # Et ekstra svar har ikke altid sit eget spørgsmål med. Så hører det til det spørgsmål, der allerede står der.
     asked = user_msg["id"] if not alt or alt["own"] else alt["of"]
 

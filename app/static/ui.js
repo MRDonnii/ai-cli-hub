@@ -69,7 +69,7 @@ window.__ui = (() => {
     const d = data.detail;
     const err = new Error((typeof d === 'string' ? d : d?.message)
       || (res.status === 401 ? 'Du er logget ud. Log ind igen.' : res.status === 422 ? 'Et af felterne er ikke udfyldt rigtigt.' : `Det gik ikke (fejl ${res.status}).`));
-    if (d && !Array.isArray(d) && typeof d === 'object') Object.assign(err, { code: d.code, command: d.command });
+    if (d && !Array.isArray(d) && typeof d === 'object') Object.assign(err, { code: d.code, command: d.command, commandWindows: d.command_windows });
     throw err;
   }
 
@@ -273,7 +273,7 @@ window.__ui = (() => {
   function follow(t) {
     cancelAnimationFrame(following);
     if (!t.isConnected) return;
-    const foot = [...document.querySelectorAll('.u-form-foot, .u-foot-bar')].map((n) => n.getBoundingClientRect()).filter((r) => r.height).pop();
+    const foot = [...document.querySelectorAll('.chat-composer-wrap, .u-form-foot, .u-foot-bar')].map((n) => n.getBoundingClientRect()).filter((r) => r.height).pop();
     const low = foot && foot.bottom > innerHeight - t.offsetHeight - 40;
     t.style.setProperty('--over', `${low ? Math.max(0, innerHeight - foot.top + 12) : 0}px`);
     following = requestAnimationFrame(() => follow(t));

@@ -380,6 +380,7 @@
   const turn = (frames) => [...frames].reverse();
 
   function go2(next) {
+    if (leaving) { leaving = false; window.__closeChat(); } // skiftet afbryder turen ud af samtalen, så den ryddes nu
     const from = shown, fromTab = shownTab;
     shown = next; shownTab = tab;
     if (fromTab !== tab) { if (fromTab !== 'chat') hidePage(fromTab); if (tab !== 'chat') showPage(tab); }
@@ -942,7 +943,11 @@
     artifacts: ['Ny visning', () => newChat({ text: 'Lav en side, der viser ' })],
   };
   let recentViews = [];
-  const loadViews = () => get('/api/media/recent?limit=4').then((d) => { recentViews = d.items || []; }).catch(() => {});
+  let loadingViews = null;
+  const loadViews = () => loadingViews ||= get('/api/media/recent?limit=4').then((d) => {
+    // Uændret liste beholdes: et åbent kort peger på dens elementer
+    if (JSON.stringify(d.items || []) !== JSON.stringify(recentViews)) recentViews = d.items || [];
+  }).catch(() => {}).finally(() => { loadingViews = null; });
   function openProject(id) {
     if (window.__pages?.openProject) { go('projects'); window.__pages.openProject(id); return; }
     const p = state.chatProjects.find((x) => x.id === id);
@@ -971,8 +976,9 @@
     b.classList.add('held');
     const r = inLayer(b);
     const [words, run] = NEW[name];
-    card({
-      dim: 'deep', cls: 'hold', items: [...lastFour(name), { icon: 'plus', text: words, run }],
+    const items = () => [...lastFour(name), { icon: 'plus', text: words, run }];
+    const me = card({
+      dim: 'deep', cls: 'hold', items: items(),
       origin: `${r.left + r.w / 2 - 16}px 100%`,
       place: (node) => {
         const left = Math.min(layer.clientWidth - node.offsetWidth - 12, Math.max(12, r.left + r.w / 2 - node.offsetWidth / 2));
@@ -983,6 +989,8 @@
       onClose: () => { b.classList.remove('held'); holding = ''; },
     });
     holding = name;
+    const had = recentViews;
+    if (name === 'artifacts') loadViews().then(() => { if (openCard === me && had !== recentViews) me.fill(items()); });
   }
   function tapTab(name) {
     if (name === tab) {
@@ -1282,7 +1290,7 @@
   }).observe(home);
   document.addEventListener('touchstart', () => {}, { passive: true }); // giver :active på iPhone
 
-  window.__mobile = { repaint: () => { sideKey = ''; sync(); if (side.open) paintSide(); }, icon: svg, go, home: () => { go('chat'); window.__closeChat(); setProject(''); }, sheet, openChat, card, layer: overlay, newChat, back: goBack };
+  window.__mobile = { repaint: () => { sideKey = ''; sync(); if (side.open) paintSide(); }, icon: svg, go, home: () => { go('chat'); window.__closeChat(); setProject(''); }, sheet, openChat, card, layer: overlay, newChat, back: goBack, closeAll };
   paintChip();
   watchPanes();
   sync();

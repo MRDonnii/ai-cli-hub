@@ -172,7 +172,7 @@
     const of = rootOf(q), alt = newName(), aside = !current, pick = shown(cid);
     choose(of, alt);
     if (aside) story.letGo();
-    const variant = { of, alt, kind, aside, asked: q.alt_of ? q : null };
+    const variant = { of, alt, kind, aside, asked: q.alt_of ? q : null, ...(aside && { from: row.__row.msg.alt || '' }) };
     await window.__send({ ...again, pick, variant });
     await settle(cid, variant);
   }
@@ -288,10 +288,10 @@
       stopEdit();
       return { ...payload, variant };
     }
-    const { id } = await api(`/api/chats/${e.cid}/branch`, 'POST', { message_id: e.msg.id, before: true });
+    const { id, attachments } = await api(`/api/chats/${e.cid}/branch`, 'POST', { message_id: e.msg.id, before: true, attachments: payload.attachments });
     await window.__openChat(id);
     stopEdit();
-    return { ...payload, chatId: id };
+    return { ...payload, chatId: id, attachments };
   }
 
   // ==================== Læs højt ====================

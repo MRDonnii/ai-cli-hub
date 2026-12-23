@@ -398,10 +398,11 @@
     chatState.chatProjects = data.projects || [];
     const sel = $('chat-project-sel');
     if (sel) {
+      const picked = chatState.activeChat ? chatState.activeChat.project_id || '' : sel.value; // forsidens valg bliver stående
       sel.innerHTML = '<option value="">Uden projekt</option>' + chatState.chatProjects.map((p) =>
         `<option value="${esc(p.id)}">${esc(p.name)}</option>`
       ).join('');
-      if (chatState.activeChat) sel.value = chatState.activeChat.project_id || '';
+      sel.value = chatState.chatProjects.some((p) => p.id === picked) ? picked : '';
     }
     renderChatThreads();
   }
@@ -804,7 +805,7 @@
       delete chatState.draftsByChat[cid];
       delete chatState.attachmentsByChat[cid];
       window.__husk?.forget(cid);
-      if (text && !input.value) { input.value = text; input.dispatchEvent(new Event('input', { bubbles: true })); }
+      if (text.trim()) { input.value = [input.value, text].filter((t) => t.trim()).join('\n\n'); input.dispatchEvent(new Event('input', { bubbles: true })); }
     }
     window.__ui.toast('Samtalen er slettet');
   }
@@ -917,7 +918,7 @@
     if (item.panel) window.__raad?.use(item.panel, cid);
     const both = (now) => [item.prompt, now].filter((t) => t && t.trim()).join('\n\n');
     const input = $('chat-input');
-    if (chatState.activeChatId === cid && input) {
+    if ((!cid || (window.__draftKey() || cid) === cid) && input) {
       input.value = both(input.value);
       chatState.attachments = [...(item.attachments || []), ...chatState.attachments];
       renderAttachments();
@@ -950,6 +951,28 @@
     pollSoon();
   };
 
+  // Venter på de filer, der er ved at blive hentet ind, så de kommer med beskeden. Falsk: den skal ikke sendes alligevel.
+  const uploads = new Set();
+  const holding = new Set(); // samtaler, hvor en besked allerede venter på sine filer
+  async function filesReady() {
+    const from = chatState.activeChatId;
+    const mine = () => [...uploads].filter((u) => u.cid === chatState.activeChatId);
+    if (!mine().length) return true;
+    if (holding.has(from)) return false;
+    holding.add(from);
+    window.__ui?.toast('Sendes, så snart filen er klar');
+    let at = from; // en fil på forsiden opretter selv samtalen
+    try {
+      while (mine().length) {
+        const [u] = mine();
+        if (!(await u.done)) return false;
+        if (!from) at = u.cid;
+        if (chatState.activeChatId !== at) return false;
+      }
+    } finally { holding.delete(from); }
+    return true;
+  }
+
   let asking = false;
   // spoken: beskeden er sagt højt (voice.js), så agenten skal svare, som man taler.
   window.__sendSpoken = (now) => sendMessage(now, true);
@@ -957,8 +980,13 @@
   async function sendMessage(forceNow = false, spoken = false) {
     if (typeof stopVoiceRecording === 'function') stopVoiceRecording(true);
     const input = $('chat-input');
-    const prompt = (input.value || '').trim();
+    if (!input.value.trim() || asking) return;
+    // Uden filer på vej må der ikke ventes her: voice.js lægger kladden tilbage i feltet lige efter kaldet.
+    if (!spoken && uploads.size && !(await filesReady())) return;
+    const prompt = input.value.trim();
     if (!prompt || asking) return;
+    // Feltet følger først med, når samtalen er hentet. Indtil da hører teksten til den forrige samtale eller forsiden.
+    if (!spoken && opening && opening.cid !== chatState.activeChatId && window.__draftKey()) { window.__ui.toast('Samtalen hentes stadig. Prøv igen om lidt.'); return; }
     if (!canAnswer()) {
       // Man kan være logget ind et andet sted fra, siden listen blev hentet
       asking = true;
@@ -969,24 +997,23 @@
 
     // Feltet tømmes med det samme, så samme besked ikke kan sendes to gange, mens der ventes.
     const attachments = chatState.attachments;
+    const draftKey = window.__draftKey();
     input.value = '';
     chatState.attachments = [];
     window.__husk?.capture();
     if (!opening) window.__onSend?.(prompt);
     if (atHome) keepHomePick();
-    let targetChatId, home;
+    let targetChatId, home, fromHome;
     try {
       // Har man lige valgt en samtale, skal beskeden i den og ikke i den forrige.
       if (opening) await Promise.race([opening.done, new Promise((_, no) => setTimeout(() => no(new Error('Samtalen kunne ikke hentes. Prøv igen.')), 15000))]);
-      // En genbrugt tom samtale kan have sin egen kladde, så forsidens valg af Spørg alle flyttes her.
-      home = chatState.activeChatId || spoken ? null : window.__raad?.take('');
+      // En genbrugt tom samtale kan have sin egen kladde med sit eget valg af Spørg alle. Det gælder ikke for beskeden herfra.
+      fromHome = !chatState.activeChatId && !spoken;
+      if (fromHome) home = window.__raad?.take('');
       targetChatId = chatState.activeChatId || await createNewChat();
-      if (home) window.__raad.use(home, targetChatId);
     } catch (err) {
-      if (!input.value) input.value = prompt;
       if (home) window.__raad.use(home, '');
-      if (!chatState.attachments.length) chatState.attachments = attachments;
-      renderAttachments();
+      giveBack(draftKey, { prompt, attachments });
       window.__onSend?.(null);
       alert(err.message);
       return;
@@ -1017,7 +1044,7 @@
       try { payload = await window.__actions.resend(payload); } catch (err) { giveBack(targetChatId, payload); alert(err.message); return; }
     }
 
-    if (!spoken && !payload.variant && payload.chatId === targetChatId) payload.panel = window.__raad?.take(targetChatId);
+    if (!spoken && !payload.variant && payload.chatId === targetChatId) payload.panel = fromHome ? home : window.__raad?.take(targetChatId);
 
     if (isChatBusy(payload.chatId)) {
       const id = await enqueue(targetChatId, payload, forceNow);
@@ -1107,7 +1134,7 @@
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message_id: messageId, prompt, provider, model, effort, mode, surface: sf, cwd, skill_ids, attachments, panel, spoken, pick, variant: variant && { of: variant.of, alt: variant.alt, kind: variant.kind } }),
+        body: JSON.stringify({ message_id: messageId, prompt, provider, model, effort, mode, surface: sf, cwd, skill_ids, attachments, panel, spoken, pick, variant: variant && { of: variant.of, alt: variant.alt, kind: variant.kind, from: variant.from } }),
         signal: ac.signal,
       });
       if (!res.ok) {
@@ -1145,6 +1172,7 @@
             addText(runObj, `\n\n⚠️ ${ev.message}`);
             syncLiveDom();
           } else if (ev.type === 'done') {
+            runObj.over = true;
             if (chatState.activeChatId === runChatId) await window.__story.finish();
             delete chatState.activeRuns[runChatId];
             if (window.__notifyTaskDone) window.__notifyTaskDone(ev.title || chatState.activeChat?.title, runChatId);
@@ -1262,7 +1290,7 @@
   async function followRun(cid) {
     if (following?.cid === cid || chatState.streamingChats.has(cid)) return;
     following?.ac.abort();
-    const mine = following = { cid, ac: new AbortController() };
+    const mine = following = { cid, ac: new AbortController(), heard: Date.now() };
     let run = null;
     try {
       const res = await fetch(`/api/chats/${cid}/stream`, { credentials: 'same-origin', signal: mine.ac.signal });
@@ -1272,6 +1300,7 @@
       let buf = '';
       for (;;) {
         const { done, value } = await reader.read();
+        mine.heard = done ? Infinity : Date.now(); // er det sagt færdigt, er tavsheden ikke en fejl
         if (done || following !== mine) break;
         buf += decoder.decode(value, { stream: true });
         const chunks = buf.split('\n\n');
@@ -1298,6 +1327,9 @@
   function leaveRun(cid) {
     if (following && following.cid !== cid) { following.left = true; following.ac.abort(); following = null; }
   }
+
+  // Forbindelsen til svaret kan være gået i stå uden at sige det (fx telefon i dvale). Så slippes den, og poll henter det hele igen.
+  const leaveQuiet = (ms) => { if (following && Date.now() - following.heard > ms) leaveRun(''); };
 
   // Venter, til hubben svarer igen, og fortæller, om beskeden nåede frem. Så sendes den hverken to gange eller slet ikke.
   async function waitForServerCopy(chatId, ac, messageId) {
@@ -1449,18 +1481,25 @@
     const files = [...(fileList || [])];
     if (!files.length) return;
     window.__onUpload?.(files);
+    let settled;
+    const up = { cid: chatState.activeChatId, done: new Promise((ok) => { settled = ok; }) };
+    uploads.add(up);
+    let all = false;
     try {
-      const cid = chatState.activeChatId || await createNewChat();
+      const cid = up.cid ||= await createNewChat();
       for (const f of files) {
         const fd = new FormData();
         fd.append('file', f, f.name || `billede_${Date.now()}.png`);
         const res = await api(`/api/chats/${cid}/upload`, { method: 'POST', body: fd });
         window.__pushChatAttachment(res.attachment, cid);
       }
+      all = true;
     } catch (err) {
       alert(`Filen kom ikke med: ${err.message}`);
     } finally {
-      window.__onUpload?.(null);
+      uploads.delete(up);
+      settled(all);
+      if (!uploads.size) window.__onUpload?.(null);
       renderAttachments();
     }
   }
@@ -1526,12 +1565,20 @@
   });
 
   $('chat-project-sel')?.addEventListener('change', async () => {
-    if (!chatState.activeChatId) return;
+    const cid = chatState.activeChatId;
+    if (!cid) return;
     const pid = $('chat-project-sel').value;
-    await api(`/api/chats/${chatState.activeChatId}`, {
+    const failed = await api(`/api/chats/${cid}`, {
       method: 'PATCH',
       body: JSON.stringify({ project_id: pid }),
-    }).catch(() => {});
+    }).then(() => false, () => true);
+    if (chatState.activeChatId !== cid) { await loadChats(); return; } // en anden samtale er åbnet imens
+    if (failed) {
+      $('chat-project-sel').value = chatState.activeChat?.project_id || '';
+      window.__ui.toast('Projektet blev ikke skiftet. Prøv igen.', true);
+      window.__mobile?.repaint();
+      return;
+    }
     if (chatState.activeChat) chatState.activeChat.project_id = pid;
     // En ny, tom samtale følger projektets mappe, så projekt og mappe ikke peger hver sin vej.
     const folder = chatState.chatProjects.find((p) => p.id === pid)?.cwd;
@@ -2136,6 +2183,16 @@
   // Automatisk live-synk af aktiv chat, igangværende server-proces (active_run) + samtaleliste (hvert 1,5 sek)
   let syncing = false, skipped = 0;
   const pollSoon = () => setTimeout(poll, 60);
+  // Mens siden selv får svaret, hentes kun køen, for den kan være ændret på en anden enhed.
+  async function syncQueue(cid) {
+    const chat = chatState.activeChat, had = chat?.queue;
+    const { queue } = await api(`/api/chats/${cid}/queue`, { signal: AbortSignal.timeout(10000) });
+    // Er køen ændret her imens, eller er svaret slut, er det her forældet.
+    if (chatState.activeChat !== chat || chat?.queue !== had || !chatState.streamingChats.has(cid) || chatState.activeRuns[cid]?.over) return;
+    if (JSON.stringify(queue) === JSON.stringify(had || [])) return;
+    chat.queue = queue;
+    renderQueue();
+  }
   async function poll() {
     if (document.hidden || syncing) return;
     // Uden login spørges kun hvert 15. sekund.
@@ -2179,8 +2236,10 @@
       }
       chatState.listSig = listData.sig;
       // Opdatér aktiv chat + serverens live active_run (hvis vi ikke selv ejer SSE-streamen for denne chat, fx efter F5!)
-      if (chatState.activeChatId && !chatState.streamingChats.has(chatState.activeChatId)) {
+      if (chatState.streamingChats.has(chatState.activeChatId)) await syncQueue(chatState.activeChatId);
+      else if (chatState.activeChatId) {
         const cid = chatState.activeChatId;
+        leaveQuiet(30000);
         const sent = chatState.sendCount[cid];
         const direct = following?.cid === cid;
         const cdata = await api(`/api/chats/${cid}?have=${encodeURIComponent(chatState.sigs[cid] || '')}${direct ? '&following=1' : ''}`, { signal: AbortSignal.timeout(10000) })
@@ -2197,6 +2256,7 @@
           chatState.lastMsgCountByChat[cid] = cdata.chat.messages?.length || 0;
           changed = true;
         }
+        if (!srvRun && prev) leaveQuiet(3000); // svaret er slut, men det blev aldrig sagt
         if (srvRun && direct && following?.cid !== cid) followRun(cid); // forbindelsen røg imens
         else if (srvRun && following?.cid !== cid) {
           const next = runFrom(srvRun);
@@ -2218,5 +2278,5 @@
     }
   }
   setInterval(poll, 1500);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { leaveQuiet(3000); poll(); } });
 })();

@@ -188,7 +188,7 @@
     { name: 'Hold øje med nye fejl', repeat: 'hourly', every: 4, hour: 8, minute: 15, only_news: true, same_chat: true, prompt: 'Se efter nye fejl i loggene, siden du kiggede sidst. Skriv kun om dem, der kræver, at nogen gør noget, og hvad du vil foreslå.' },
   ];
   function planRow(t) {
-    const r = row({ icon: 'clock', title: t.name, sub: t.running ? 'Arbejder nu' : next(t), on: t.enabled, onToggle: (enabled) => saveTask({ ...t, enabled }), run: () => editTask(t) });
+    const r = row({ icon: 'clock', title: t.name, sub: t.running ? 'Arbejder nu' : next(t), on: t.enabled, onToggle: (enabled) => api(`/api/schedules/tasks/${t.id}/enabled`, { enabled }).then(loadPlan), run: () => editTask(t) });
     r.querySelector('.u-lines').append(ui.el('span', 'u-facts', `${pattern(t)}${t.running || !t.last_run_at ? '' : ` · ${lastRun(t)}`}`));
     return r;
   }

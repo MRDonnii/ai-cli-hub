@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import re
 import time
 from datetime import datetime
 from typing import Any
@@ -57,8 +58,9 @@ def ask(url: str, key: str, query: str, variables: dict[str, Any] | None = None,
         data = res.json()
     except ValueError:
         data = None
+    not_unraid = MachineError("offline", f"Der svarer noget på adressen, men det er ikke Unraids API (svar {res.status_code}). Det kræver Unraid 7.2 eller nyere.")
     if not isinstance(data, dict):
-        raise MachineError("offline", f"Der svarer noget på adressen, men det er ikke Unraids API (svar {res.status_code}). Det kræver Unraid 7.2 eller nyere.")
+        raise not_unraid
     errors = data.get("errors") or []
     if errors:
         first = errors[0] if isinstance(errors[0], dict) else {}
@@ -70,7 +72,11 @@ def ask(url: str, key: str, query: str, variables: dict[str, Any] | None = None,
             raise MachineError("denied", "Nøglen har ikke lov til det. Giv den flere rettigheder i Unraid.")
         if not data.get("data") or not any(data["data"].values()):
             raise RuntimeError(f"Unraid svarede: {text}")
-    return data.get("data") or {}
+    elif res.status_code in (401, 403):  # f.eks. en server foran Unraid, der selv siger nej
+        raise MachineError("auth", f"Adressen afviste nøglen (svar {res.status_code})")
+    if res.status_code >= 400 and not errors or not isinstance(data.get("data"), dict):
+        raise not_unraid
+    return data["data"]
 
 
 def clean_host(location: str) -> str:
@@ -93,8 +99,12 @@ def query(machine: dict[str, Any], text: str, variables: dict[str, Any] | None =
 
 def detect(url: str, key: str) -> str:
     """Prøver nøglen og svarer med serverens navn."""
-    info = ask(url, key, "{ info { os { hostname } } docker { containers { id } } }").get("info") or {}
-    return str((info.get("os") or {}).get("hostname") or "")
+    from app.machines_manager import MachineError
+
+    info = ask(url, key, "{ info { os { hostname } } docker { containers { id } } }").get("info")
+    if not isinstance(info, dict) or not isinstance(info.get("os"), dict):
+        raise MachineError("offline", "Adressen svarer, men fortæller ikke, hvilken Unraid det er. Er det den rigtige adresse?")
+    return str(info["os"].get("hostname") or "")
 
 
 def probe(machine: dict[str, Any]) -> dict[str, Any]:
@@ -116,10 +126,19 @@ def probe(machine: dict[str, Any]) -> dict[str, Any]:
 
 # --- Containere og virtuelle maskiner ---
 
+def _is_hub(cid: str, name: str) -> bool:
+    """Er det containeren, hubben selv kører i? Unraid skriver serverens id foran containerens: <server>:<container>."""
+    from app.machines_manager import SELF_CONTAINER, _own_container_id
+
+    own, cid = _own_container_id(), cid.rsplit(":", 1)[-1]
+    return cid.startswith(own) if own and re.fullmatch(r"[0-9a-f]{12,64}", cid) else name == SELF_CONTAINER
+
+
 def containers(machine: dict[str, Any]) -> list[dict[str, Any]]:
     rows = (query(machine, "{ docker { containers { id names image state status } } }", timeout=40).get("docker") or {}).get("containers") or []
-    return [{"id": r["id"], "name": str((r.get("names") or [""])[0]).lstrip("/"), "image": r.get("image") or "",
-             "state": str(r.get("state") or "").lower(), "status": r.get("status") or "", "self": False} for r in rows]
+    items = [{"id": r["id"], "name": str((r.get("names") or [""])[0]).lstrip("/"), "image": r.get("image") or "",
+              "state": str(r.get("state") or "").lower(), "status": r.get("status") or ""} for r in rows]
+    return [{**c, "self": _is_hub(c["id"], c["name"])} for c in items]
 
 
 def _container(machine: dict[str, Any], name: str) -> dict[str, Any]:
@@ -139,7 +158,10 @@ def logs(machine: dict[str, Any], name: str, tail: int) -> str:
 def action(machine: dict[str, Any], name: str, what: str) -> None:
     if what not in ACTIONS:
         raise ValueError("Ukendt handling")
-    cid = _container(machine, name)["id"]
+    found = _container(machine, name)
+    if found["self"]:
+        raise ValueError("Hubben kan ikke stoppe sig selv herfra. Brug Opdateringer.")
+    cid = found["id"]
     run = lambda step: query(machine, f"mutation($id: PrefixedID!) {{ docker {{ {step}(id: $id) {{ id state }} }} }}", {"id": cid}, timeout=90)
     try:
         run(what)

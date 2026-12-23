@@ -300,11 +300,23 @@
   for (const ev of ['visibilitychange', 'pagehide']) document.addEventListener(ev, report);
 
   // ==================== Tryk på en besked ====================
+  const typed = new WeakSet();
+  document.addEventListener('input', (e) => typed.add(e.target), true);
+  const TEXT = 'textarea, input:not([type=search], [type=checkbox], [type=radio], [type=range])';
+  // Lukker ark og vinduer, så samtalen kan ses. Har man skrevet noget i et af dem, bliver de stående.
+  function clearWindows() {
+    const fields = document.querySelectorAll(`:is(dialog[open], .mb-sheet) :is(${TEXT})`);
+    if ([...fields].some((f) => typed.has(f) && f.value.trim())) return false;
+    window.__mobile?.closeAll();
+    document.querySelectorAll('dialog[open]').forEach((d) => d.close());
+    return true;
+  }
   function openWhenReady(id, tries = 0) {
     if (!id) return;
     if (loggedIn() && window.__chatState?.chats.length) {
       closeFind(false);
-      openChat(id).catch(() => {});
+      const seen = clearWindows();
+      openChat(id).then(() => { if (!seen) window.__ui.toast('Samtalen ligger klar bag vinduet'); }).catch(() => {});
     } else if (tries < 100) setTimeout(() => openWhenReady(id, tries + 1), 200);
   }
   const wanted = new URLSearchParams(location.search).get('samtale');

@@ -176,6 +176,15 @@ def upsert_task(
     return t
 
 
+def set_enabled(task_id: str, enabled: bool) -> dict[str, Any]:
+    """Kun til eller fra. Resten kan være rettet på en anden enhed, siden listen blev vist."""
+    t = next((t for t in _load()["tasks"] if t["id"] == task_id), None)
+    if t is None:
+        raise ValueError("Opgaven er slettet i mellemtiden.")
+    fields = ("name", "prompt", "provider", "model", "cwd", "hour", "minute", *NEW_FIELDS)
+    return upsert_task(**{k: t[k] for k in fields if k in t}, enabled=enabled, task_id=task_id)
+
+
 def delete_task(task_id: str) -> bool:
     data = _load()
     before = len(data["tasks"])
@@ -218,7 +227,7 @@ async def _run(t: dict[str, Any], chat_id: str) -> None:
     status, planned = "", push.planned_chats[chat_id]
     try:
         async for chunk in stream_chat_turn(
-            chat_id=chat_id, raw_prompt=t["prompt"], provider=t.get("provider"), model=t.get("model") or None, cwd=t.get("cwd"), **_rights(t),
+            chat_id=chat_id, raw_prompt=t["prompt"], provider=t.get("provider"), model=t.get("model") or None, cwd=t.get("cwd"), only_cwd=True, **_rights(t),
             note=ONLY_NEWS if t.get("only_news") else "",
         ):
             if chunk.startswith("data: ") and (event := json.loads(chunk[6:])).get("type") == "error":
@@ -246,8 +255,8 @@ def _start(t: dict[str, Any], **reached: Any) -> str:
     chat = load_chat(chat_id) if chat_id else None
     if not chat or chat.get("deleted"):
         chat_id = create_chat(title=t["name"], cwd=t.get("cwd"), provider=t.get("provider", "claude-primary"), model=t.get("model", ""), **_rights(t))["id"]
-    if t.get("cwd"):  # findes mappen ikke, skal opgaven melde fejl og ikke arbejde i en anden
-        save_changes(chat_id, {"cwd": t["cwd"]})
+        if t.get("cwd"):  # en ny samtale hører til opgavens mappe, også når den mangler
+            save_changes(chat_id, {"cwd": t["cwd"]})
     _change(t["id"], last_chat_id=chat_id, last_status=WORKING, **reached)
     push.planned_chats[chat_id] = {"only_news": bool(t.get("only_news")), "failed": False}  # samtalen er optaget herfra
     _running[t["id"]] = asyncio.create_task(_run(t, chat_id))

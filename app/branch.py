@@ -83,7 +83,11 @@ def begin(chat: dict[str, Any], want: dict[str, Any], provider: str, surface: st
     of, alt, kind = str(want.get("of") or ""), str(want.get("alt") or ""), want.get("kind")
     if kind not in ("retry", "ask", "edit", "merge") or not re.fullmatch(r"[a-z0-9-]{4,40}", alt):
         raise ValueError("Ukendt valg")
-    view = visible(chat)
+    # Under et ældre spørgsmål kan siden vise et andet svar end det, samtalen fortsætter fra. Så er det dét, der spørges ud fra.
+    source = want.get("from")
+    if source and not any(m.get("alt_of") == of and m.get("alt") == source for m in chat["messages"]):
+        raise ValueError("Svaret findes ikke mere")
+    view = visible(chat if source is None else {**chat, "picks": {**(chat.get("picks") or {}), of: source}})
     at, end = _turn(view, of)
     last = end == len(view)
     if kind != "ask" and not last:
@@ -124,6 +128,10 @@ Begynd direkte med svaret. Skriv det, som om det var dit eget, og lad være med 
 Slut med en kort linje eller højst tre punkter under overskriften "Her var de uenige": hvem mente hvad, og hvad du har valgt og hvorfor. Var de enige om det vigtige, så skriv det i én sætning uden overskrift."""
 
 
+# Før 4.18.1 blev en fejl kun gemt som tekst. Samme mønster står i raad.js.
+_OLD_ERROR = re.compile(r"^⚠️ (?:[^\n]+ svarede med en fejl:\n```|Mappen .+ findes ikke\.|Programmet .+ er ikke installeret|Ingen af agenterne kunne svare\.)|(?:^|\n\n)⚠️ (?:Svaret blev afbrudt:\n```|Ollama svarede ikke\.|Ollama på \S+ svarer ikke\.|Ollama afviste forbindelsen\.|Ollama meldte en fejl: |Der er ikke forbindelse til Ollama på |Der svarer noget på \S+, men det er ikke Ollama\.|Forbindelsen til Ollama blev afbrudt|Modellen findes ikke længere i Ollama\.|Der er ikke plads til modellen på maskinen)")
+
+
 def _answers(chat: dict[str, Any], of: str, question: Message) -> list[tuple[str, str]]:
     """De svar på netop det spørgsmål, der kan samles til ét: hver agents navn og tekst. Fejl og tidligere samlede svar er ikke med."""
     def wording(q: Message) -> tuple[str, list[Any]]:
@@ -139,7 +147,7 @@ def _answers(chat: dict[str, Any], of: str, question: Message) -> list[tuple[str
         if m["role"] == "assistant" and not m.get("merged") and m.get("alt_of") in (None, of):
             tries.setdefault(m.get("alt") or "", []).append(m)
     said = [(_name(t[-1].get("provider")), _said(t).replace("*Stoppet.*", "").strip()) for alt, t in tries.items()
-            if not t[-1].get("failed") and wording(asked.get(alt) or msgs[at]) == wording(question)]
+            if not t[-1].get("failed") and not _OLD_ERROR.search(_said(t)) and wording(asked.get(alt) or msgs[at]) == wording(question)]
     return [(name, text) for name, text in said if text]
 
 
@@ -398,6 +406,7 @@ class PickBody(BaseModel):
 class PointBody(BaseModel):
     message_id: str
     before: bool = False
+    attachments: list[dict[str, Any]] = []  # filerne på den rettede besked, som skal med over i grenen
 
 
 @router.post("/api/chats/{chat_id}/pick")
@@ -435,15 +444,19 @@ def api_branch(chat_id: str, body: PointBody, _user: str = Depends(get_current_u
         title=title, cwd=chat.get("cwd"), provider=by.get("provider") or chat["provider"], model=by.get("model") or chat.get("model"),
         effort=chat.get("effort", ""), mode=chat.get("mode", ""), project_id=chat.get("project_id", ""), surface=chat.get("surface", "agent"),
     )
+
+    def bring(files: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [(lend([a], chats.UPLOADS_DIR / new["id"]) or [a])[0] for a in files]
+
     for m in kept:
         if files := m.get("attachments"):
-            m["attachments"] = [(lend([a], chats.UPLOADS_DIR / new["id"]) or [a])[0] for a in files]
+            m["attachments"] = bring(files)
     ids = {m.get("id") for m in kept}
     chats.save_changes(new["id"], {
         "messages": kept, "custom_title": True, "branch_of": {"id": chat_id, "title": chat.get("title") or ""},
         "checks": {mid: c for mid, c in (chat.get("checks") or {}).items() if mid in ids and c.get("state") == "done"},
     })
-    return {"id": new["id"], "title": title}
+    return {"id": new["id"], "title": title, "attachments": bring(body.attachments)}
 
 
 @router.post("/api/chats/{chat_id}/check")

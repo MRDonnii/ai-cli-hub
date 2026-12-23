@@ -367,14 +367,19 @@ def _key_body() -> str:
 
 def public_key() -> dict[str, str]:
     key = f"{_key_body()} ai-cli-hub"
-    return {"public_key": key, "command": f"mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '{key}' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"}
+    return {"public_key": key, "command": _install_script("linux"), "command_windows": _install_script("windows", by_hand=True)}
 
 
-def _install_script(system: str) -> str:
+def _install_script(system: str, by_hand: bool = False) -> str:
     body = _key_body()
     if system == "windows":
-        return _powershell(f"""$ErrorActionPreference = 'Stop'; $k = '{body}'
+        # I et almindeligt vindue ligner en administrator en almindelig bruger, og så ville nøglen havne i den forkerte fil.
+        guard = """if (-not $admin -and ((whoami /groups) -match 'S-1-5-32-544')) {
+  Write-Host 'Højreklik på PowerShell, vælg Kør som administrator, og sæt linjen ind igen.'; exit 1 }""" if by_hand else ""
+        done = "if (-not $LASTEXITCODE) { Write-Host 'Færdig. Gå tilbage til hubben, og tryk Prøv igen.' }" if by_hand else ""
+        line = _powershell(f"""$ErrorActionPreference = 'Stop'; $k = '{body}'
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+{guard}
 $f = if ($admin) {{ "$env:ProgramData\\ssh\\administrators_authorized_keys" }} else {{ "$env:USERPROFILE\\.ssh\\authorized_keys" }}
 New-Item -Force -ItemType Directory (Split-Path $f) | Out-Null
 $old = if (Test-Path $f) {{ [IO.File]::ReadAllText($f) }} else {{ '' }}
@@ -382,7 +387,9 @@ if (-not $old.Contains($k)) {{
   if ($old -and -not $old.EndsWith("`n")) {{ $old += "`r`n" }}
   [IO.File]::WriteAllText($f, $old + $k + " ai-cli-hub`r`n")
 }}
-if ($admin) {{ icacls $f /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F' | Out-Null }}""")
+if ($admin) {{ icacls $f /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F' | Out-Null }}
+{done}""")
+        return line.split("\nexit")[0] if by_hand else line  # "exit" ville lukke brugerens eget vindue
     # chmod må gerne fejle: på nogle maskiner (f.eks. Unraid) ligger mappen på en USB-nøgle uden rettigheder.
     return "sh -c " + shlex.quote(
         f"umask 077; f=$HOME/.ssh/authorized_keys; mkdir -p \"$HOME/.ssh\" && touch \"$f\" || exit 1; chmod 700 \"$HOME/.ssh\"; chmod 600 \"$f\"; "
@@ -499,7 +506,7 @@ def add_machine(spec: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("Koden må ikke indeholde linjeskift")
 
     machine: dict[str, Any] = {"id": "", "name": name or host, "ssh": f"{user}@{host}"} | ({"port": port} if port != 22 else {})
-    command = public_key()["command"]
+    command = public_key()
     if spec.get("trust"):
         _forget_host(machine)
     secret = ""
@@ -535,9 +542,9 @@ def add_machine(spec: dict[str, Any]) -> dict[str, Any]:
     return _save_machine(machine, secret)
 
 
-def _need(code: str, message: str, command: str) -> MachineError:
+def _need(code: str, message: str, command: dict[str, str]) -> MachineError:
     exc = MachineError(code, message)
-    exc.command = command
+    exc.command = {k: command[k] for k in ("command", "command_windows")}
     return exc
 
 

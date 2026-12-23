@@ -60,6 +60,7 @@ let mainWindow = null;
 let activeBaseUrl = '';
 let companionWs = null;
 let companionTimer = null;
+let lastTryWithoutLogin = 0;
 
 // ==================== LOCAL PC CONTROL COMPANION ====================
 async function captureScreenBase64() {
@@ -72,13 +73,13 @@ async function captureScreenBase64() {
   return png.toString('base64');
 }
 
-function runLocalCommand(command, cwd) {
+function runLocalCommand(command, cwd, timeout) {
   return new Promise((resolve) => {
     exec(
       command,
       {
         cwd: cwd || os.homedir(),
-        timeout: 25000,
+        timeout,
         maxBuffer: 2 * 1024 * 1024,
       },
       (error, stdout, stderr) => {
@@ -93,12 +94,14 @@ function runLocalCommand(command, cwd) {
   });
 }
 
-async function handleCompanionCommand(msg) {
+async function handleCompanionCommand(ws, msg) {
   const cfg = loadConfig();
   const { req_id, action, payload } = msg;
+  // Hubben venter kun så længe. Ældre hubber sender ingen frist med og venter 30 sekunder.
+  const deadline = Date.now() + (Number(msg.timeout_s) || 30) * 1000 - 1000;
   const sendReply = (data) => {
-    if (companionWs && companionWs.readyState === WebSocket.OPEN) {
-      companionWs.send(JSON.stringify({ type: 'response', req_id, ...data }));
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'response', req_id, ...data }));
     }
   };
 
@@ -121,15 +124,21 @@ async function handleCompanionCommand(msg) {
           type: 'question',
           buttons: ['Tillad', 'Afvis'],
           defaultId: 0,
+          cancelId: 1,
+          signal: AbortSignal.timeout(Math.max(0, deadline - Date.now())),
           title: 'AI CLI Hub · Lokal kommando',
           message: 'AI-agenten vil køre denne kommando på din PC:',
           detail: cmd,
         });
-        if (ans.response !== 0) {
+        if (ans.response !== 0 && Date.now() < deadline) {
           return sendReply({ ok: false, error: 'Afvist af bruger' });
         }
       }
-      const res = await runLocalCommand(cmd, payload?.cwd);
+      // Er der logget ud eller skiftet server, mens der blev spurgt, må den heller ikke køres.
+      if (ws !== companionWs) return;
+      const left = deadline - Date.now();
+      if (left <= 0) return sendReply({ ok: false, error: 'Der blev ikke svaret i tide, så kommandoen er ikke kørt' });
+      const res = await runLocalCommand(cmd, payload?.cwd, Math.min(25000, left));
       return sendReply(res);
     }
     if (action === 'open') {
@@ -143,18 +152,28 @@ async function handleCompanionCommand(msg) {
   }
 }
 
-async function connectCompanion() {
-  if (!activeBaseUrl) return;
-  if (companionWs && (companionWs.readyState === WebSocket.OPEN || companionWs.readyState === WebSocket.CONNECTING)) {
-    return;
-  }
-  try {
-    const cookies = await session.defaultSession.cookies.get({ url: activeBaseUrl });
-    const cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
-    if (!cookieHeader.includes('ai_hub_session=')) return; // Venter til brugeren er logget ind
+function closeCompanion() {
+  const ws = companionWs;
+  companionWs = null;
+  lastTryWithoutLogin = 0;
+  if (ws) ws.terminate();
+}
 
-    const wsUrl = activeBaseUrl.replace(/^http/, 'ws').replace(/\/$/, '') + '/ws/companion';
-    const ws = new WebSocket(wsUrl, { headers: { Cookie: cookieHeader } });
+async function connectCompanion() {
+  const baseUrl = activeBaseUrl;
+  if (!baseUrl || companionWs) return;
+  try {
+    const cookies = await session.defaultSession.cookies.get({ url: baseUrl });
+    if (companionWs || baseUrl !== activeBaseUrl) return; // skiftet imens
+    const cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
+    if (!cookieHeader.includes('ai_hub_session=')) {
+      // Med Tailscale er der ingen login-cookie, så hubben må selv afgøre det. Uden login prøves kun en gang i minuttet.
+      if (Date.now() - lastTryWithoutLogin < 60000) return;
+      lastTryWithoutLogin = Date.now();
+    }
+
+    const wsUrl = baseUrl.replace(/^http/, 'ws').replace(/\/$/, '') + '/ws/companion';
+    const ws = new WebSocket(wsUrl, { headers: cookieHeader ? { Cookie: cookieHeader } : {} });
     companionWs = ws;
 
     ws.on('open', () => {
@@ -167,13 +186,15 @@ async function connectCompanion() {
       }));
     });
     ws.on('message', (raw) => {
+      if (ws !== companionWs) return;
       try {
         const msg = JSON.parse(String(raw));
-        if (msg.type === 'command') handleCompanionCommand(msg);
+        if (msg.type === 'command') handleCompanionCommand(ws, msg);
       } catch {}
     });
-    ws.on('close', () => { companionWs = null; });
-    ws.on('error', () => { companionWs = null; });
+    const gone = () => { if (companionWs === ws) companionWs = null; };
+    ws.on('close', gone);
+    ws.on('error', gone);
   } catch {}
 }
 
@@ -265,7 +286,9 @@ function createMenu() {
 }
 
 function openServer(url) {
-  activeBaseUrl = url.replace(/\/$/, '');
+  const next = url.replace(/\/$/, '');
+  if (next !== activeBaseUrl) closeCompanion();
+  activeBaseUrl = next;
   if (mainWindow) mainWindow.loadURL(activeBaseUrl);
   setTimeout(connectCompanion, 1500);
 }
@@ -340,6 +363,11 @@ app.whenReady().then(() => {
       cb(['media', 'microphone', 'audioCapture', 'notifications'].includes(permission));
     });
   } catch {}
+  // Log ud i vinduet lukker også hubbens adgang til pc'en. "overwrite" er et nyt login oven i det gamle.
+  session.defaultSession.cookies.on('changed', (_ev, cookie, cause, removed) => {
+    if (cookie.name !== 'ai_hub_session' || !removed || cause === 'overwrite' || !activeBaseUrl) return;
+    if (cookie.domain.replace(/^\./, '') === new URL(activeBaseUrl).hostname) closeCompanion();
+  });
   createMenu();
   createWindow();
   app.on('activate', () => {

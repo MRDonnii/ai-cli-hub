@@ -37,6 +37,7 @@ from app.auth import (
     get_ws_user,
     relay_localhost_oauth_callback,
     revoke_session,
+    validate_token,
     verify_credentials,
 )
 from app.chat_manager import (
@@ -66,6 +67,7 @@ from app.chat_manager import (
 from app import account_names, app_projects, branch, changes, claude_live, downloads, gallery, handover, machines_api, media, ollama_manager, prefs, push, putaway, raad, search, since, speech, tailscale_manager, vms, waiting, welcome
 from app.companion_manager import (
     capture_companion_screenshot,
+    close_logged_out,
     handle_companion_message,
     list_companions,
     register_companion,
@@ -90,6 +92,7 @@ from app.scheduler_manager import (
     get_schedules,
     run_task_now,
     set_auto_update,
+    set_enabled as set_scheduled_enabled,
     start_scheduler,
     upsert_task as upsert_scheduled_task,
 )
@@ -399,6 +402,10 @@ class ScheduledTaskBody(BaseModel):
     surface: Literal["agent", "chat"] | None = None
 
 
+class EnabledBody(BaseModel):
+    enabled: bool
+
+
 class CompanionExecBody(BaseModel):
     command: str
     cwd: str | None = None
@@ -494,6 +501,7 @@ async def auth_login(body: LoginBody, request: Request, response: Response):
 @app.post("/api/auth/logout")
 async def auth_logout(request: Request, response: Response):
     revoke_session(request.cookies.get(SESSION_COOKIE))
+    await close_logged_out()
     response.delete_cookie(SESSION_COOKIE, path="/")
     return {"ok": True}
 
@@ -501,6 +509,7 @@ async def auth_logout(request: Request, response: Response):
 @app.post("/api/auth/password")
 async def auth_change_password(body: PasswordBody, _user: str = Depends(get_current_user)):
     change_password(body.current_password, body.new_password, body.new_username)
+    await close_logged_out()
     return {"ok": True}
 
 
@@ -760,6 +769,11 @@ async def api_chats_queue_add(chat_id: str, body: ChatMessageBody, first: bool =
     if line is None:
         raise HTTPException(status_code=404, detail="Chat findes ikke")
     return {"queue": line}
+
+
+@app.get("/api/chats/{chat_id}/queue")
+async def api_chats_queue_get(chat_id: str, _user: str = Depends(get_current_user)):
+    return {"queue": (await asyncio.to_thread(load_chat, chat_id) or {}).get("queue") or []}
 
 
 @app.delete("/api/chats/{chat_id}/queue/{message_id}")
@@ -1182,6 +1196,14 @@ async def api_schedules_upsert(body: ScheduledTaskBody, _user: str = Depends(get
     return {"task": task}
 
 
+@app.post("/api/schedules/tasks/{task_id}/enabled")
+async def api_schedules_enabled(task_id: str, body: EnabledBody, _user: str = Depends(get_current_user)):
+    try:
+        return {"task": set_scheduled_enabled(task_id, body.enabled)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 @app.delete("/api/schedules/tasks/{task_id}")
 async def api_schedules_delete(task_id: str, _user: str = Depends(get_current_user)):
     return {"ok": delete_scheduled_task(task_id)}
@@ -1242,7 +1264,8 @@ async def ws_companion(websocket: WebSocket):
     try:
         hello_raw = await asyncio.wait_for(websocket.receive_text(), timeout=10.0)
         hello = json.loads(hello_raw)
-        client = register_companion(websocket, hello)
+        session = websocket.cookies.get(SESSION_COOKIE)
+        client = register_companion(websocket, hello, session if validate_token(session) else None)
         await websocket.send_text(json.dumps({"type": "registered", "id": client.id}))
         while True:
             raw = await websocket.receive_text()

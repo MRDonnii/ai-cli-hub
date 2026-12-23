@@ -9,12 +9,14 @@ from typing import Any
 
 from fastapi import WebSocket
 
+from app.auth import validate_token
 from app.chat_manager import save_upload
 
 
 class CompanionClient:
-    def __init__(self, cid: str, ws: WebSocket, info: dict[str, Any]):
+    def __init__(self, cid: str, ws: WebSocket, info: dict[str, Any], session: str | None = None):
         self.id = cid
+        self.session = session  # login-cookien, hvis pc'en er logget ind med en
         self.ws = ws
         self.name = str(info.get("hostname") or "Desktop PC")
         self.platform = str(info.get("platform") or "unknown")
@@ -35,9 +37,9 @@ class CompanionClient:
 _CLIENTS: dict[str, CompanionClient] = {}
 
 
-def register_companion(ws: WebSocket, info: dict[str, Any]) -> CompanionClient:
+def register_companion(ws: WebSocket, info: dict[str, Any], session: str | None = None) -> CompanionClient:
     cid = secrets.token_hex(4)
-    client = CompanionClient(cid, ws, info)
+    client = CompanionClient(cid, ws, info, session)
     _CLIENTS[cid] = client
     return client
 
@@ -48,6 +50,15 @@ def unregister_companion(cid: str) -> None:
         for fut in c.pending.values():
             if not fut.done():
                 fut.set_exception(RuntimeError("Desktop-forbindelsen blev lukket"))
+
+
+async def close_logged_out() -> None:
+    """Lukker forbindelsen til de pc'er, hvis login er trukket tilbage."""
+    gone = [c for c in _CLIENTS.values() if c.session and not validate_token(c.session)]
+    for client in gone:
+        unregister_companion(client.id)
+    # En pc, der ikke svarer, må ikke holde "Log ud" tilbage.
+    await asyncio.gather(*(asyncio.wait_for(c.ws.close(code=4401), 2) for c in gone), return_exceptions=True)
 
 
 def list_companions() -> list[dict[str, Any]]:
@@ -87,7 +98,7 @@ async def send_companion_command(cid: str, action: str, payload: dict[str, Any] 
     client.pending[req_id] = fut
 
     try:
-        await client.ws.send_text(json.dumps({"type": "command", "req_id": req_id, "action": action, "payload": payload or {}}))
+        await client.ws.send_text(json.dumps({"type": "command", "req_id": req_id, "action": action, "payload": payload or {}, "timeout_s": timeout}))
         return await asyncio.wait_for(fut, timeout=timeout)
     except asyncio.TimeoutError:
         client.pending.pop(req_id, None)

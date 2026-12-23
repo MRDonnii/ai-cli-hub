@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from app import branch, changes, push
@@ -51,7 +51,7 @@ def rows() -> list[dict[str, Any]]:
 
 
 class SeenBody(BaseModel):
-    seen: dict[str, int]  # samtale: hvor langt listen på skærmen nåede (upto)
+    seen: dict[str, int] | None = None  # samtale: hvor langt listen på skærmen nåede (upto)
 
 
 @router.get("/api/since")
@@ -61,5 +61,7 @@ def api_since(_user: str = Depends(get_current_user)):
 
 @router.post("/api/since/seen")
 def api_since_seen(body: SeenBody, _user: str = Depends(get_current_user)):
+    if body.seen is None:  # sider fra før 4.18.1 siger ikke, hvor langt de nåede
+        raise HTTPException(status_code=409, detail="Hubben er opdateret imens. Genindlæs siden, og prøv igen.")
     push.all_seen(body.seen)
     return {"left": list(push.news())}

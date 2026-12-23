@@ -103,7 +103,7 @@ async def api_machine_add(body: MachineBody, _user: str = Depends(get_current_us
         except mm.MachineError as exc:
             if exc.code not in _ADD_CODES:
                 raise
-            raise HTTPException(status_code=409, detail={"code": exc.code, "message": str(exc), "command": getattr(exc, "command", "")})
+            raise HTTPException(status_code=409, detail={"code": exc.code, "message": str(exc), "command": "", **getattr(exc, "command", {})})
 
     return {"machine": await _call(add)}
 
