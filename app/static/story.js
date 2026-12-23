@@ -273,7 +273,7 @@
         + `${(q.now && !q.error) || q.pending ? '' : `${run?.external ? '' : `<button type="button" data-q="now">${q.error ? 'Prøv igen' : 'Send nu'}</button>`}<button type="button" data-q="edit">Ret</button><button type="button" data-q="drop">Fjern</button>`}</div>`;
       out.push({ key: `u${q.id}`, cls: 'user queued', q: q.id, html: userHtml({ content: q.prompt, attachments: q.attachments }, acts) });
     }
-    // Den sidste række fylder resten af skærmen, så spørgsmålet står øverst, mens svaret vokser under det.
+    // Det nyeste svar har sine knapper fremme.
     const tail = out.findLast((r) => !r.q);
     if (tail) tail.cls += ' last';
     return out;
@@ -382,7 +382,7 @@
   box.addEventListener('wheel', (e) => { if (e.deltaY < 0 && box.scrollTop > 0) stick = false; }, { passive: true });
   box.addEventListener('touchstart', () => { touching = true; }, { passive: true });
   for (const ev of ['touchend', 'touchcancel']) box.addEventListener(ev, () => { touching = false; follow(); }, { passive: true });
-  new ResizeObserver(() => { fit(); if (stick) { note(); follow(); } }).observe(box);
+  new ResizeObserver(() => { if (stick) { note(); follow(); } }).observe(box);
 
   // Ændrer noget højde, fordi man trykkede på det, bliver toppen af det stående. Med show kommer toppen frem, hvis den er rullet forbi.
   function steady(el, change, show) {
@@ -409,24 +409,6 @@
       if (now) box.scrollTop += now.getBoundingClientRect().top - at;
       note();
     };
-  }
-
-  // Den nye besked glider op i toppen, og svaret skrives under den.
-  let turn = '';
-  function fit() {
-    const list = [...box.children];
-    const last = list.findIndex((n) => n.classList.contains('last'));
-    const asked = list.findLastIndex((n) => n.matches('.user:not(.queued)'));
-    if (box.querySelector('.live.last')) turn = list[asked]?.dataset.key || '';
-    let room = 0;
-    if (asked >= 0 && last > asked && list[asked].dataset.key === turn) {
-      const css = getComputedStyle(box);
-      const gap = parseFloat(css.rowGap) || 0;
-      room = box.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom);
-      list.forEach((n, i) => { if (i >= asked && i !== last) room -= n.offsetHeight + gap; });
-    }
-    const next = `${Math.max(0, Math.floor(room))}px`;
-    if (box.style.getPropertyValue('--turn-h') !== next) box.style.setProperty('--turn-h', next);
   }
 
   function paint(list) {
@@ -463,7 +445,6 @@
       el.__copy = row.copy; el.__q = row.q; el.__row = row;
       if (el !== at) box.insertBefore(el, at); else at = at.nextElementSibling;
     }
-    fit();
     if (still) { still(); return; }
     if (crew) {
       // Svar fra flere kommer på én gang. De skal læses fra begyndelsen, så spørgsmålet bliver stående øverst.
@@ -694,5 +675,5 @@
     }
   });
 
-  window.__story = { copyText, keyOf, rows, paint, paintLive: syncLive, finish, follow, steady, fit, toEnd, letGo: () => { stick = false; }, spark, time, svg, ICON, COPY, doing, now, past, summary };
+  window.__story = { copyText, keyOf, rows, paint, paintLive: syncLive, finish, follow, steady, toEnd, letGo: () => { stick = false; }, spark, time, svg, ICON, COPY, doing, now, past, summary };
 })();

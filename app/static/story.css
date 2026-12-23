@@ -3,7 +3,6 @@
 
 .msg-row { flex:0 0 auto; display:flex; flex-direction:column; width:100%; max-width:760px; margin:0 auto; }
 .msg-row.user { align-items:flex-end; }
-.msg-row.last { min-height:var(--turn-h, 0px); }
 .msg-bubble { max-width:100%; font-size:16px; line-height:1.6; overflow-wrap:anywhere; }
 .msg-row.assistant .msg-bubble { width:100%; color:var(--text); }
 .msg-row.serif .md-body { font-family:var(--serif); font-size:17px; line-height:1.58; }
