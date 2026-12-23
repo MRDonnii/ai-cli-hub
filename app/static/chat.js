@@ -72,7 +72,20 @@
 
   // Letvægts sikker Markdown-renderer. Kodeblokke og tabeller tegnes af code.js
   // Tekst i en linje. Input er allerede escapet, så der kan ikke komme HTML med ind.
+  // Et link til en fil, man henter, bliver en knap. Navnet på filen siger, hvad den er til.
+  const FILES = { dmg: 'Mac', pkg: 'Mac', exe: 'Windows', msi: 'Windows', msix: 'Windows', appimage: 'Linux', deb: 'Linux', rpm: 'Linux', apk: 'Android', ipa: 'iPhone og iPad', zip: '', '7z': '', rar: '', tar: '', gz: '', tgz: '', xz: '', bz2: '', zst: '', iso: '', img: '', bin: '', uf2: '', hex: '', jar: '', whl: '', vsix: '', docx: '', xlsx: '', pptx: '', csv: '', epub: '' };
+  const HENT = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4.5v10M7.5 10.500 12 15l4.500-4.500M5 19.500h14"/></svg>';
+  function fileLink(url, label, alone) {
+    const m = url.replace(/(?:[?#]|&amp;).*$/, '').match(/^https?:\/\/([^/]+)\/(?:.*\/)?([^/]+\.([a-z0-9]{2,8}))$/i), ext = m?.[3].toLowerCase();
+    if (!m || !Object.hasOwn(FILES, ext) || /\/(?:blob|tree)\//.test(url)) return ''; // blob og tree er GitHubs sider om filen, ikke filen selv
+    let file = m[2];
+    try { file = esc(decodeURIComponent(m[2].replace(/&amp;/g, '&').replace(/&#39;/g, "'"))); } catch {}
+    const said = label || file, sub = [FILES[ext], label ? file : '', m[1].replace(/^www\./, '')].filter(Boolean).join(' · ');
+    return `<a class="dl${alone ? ' alone' : ''}" href="${url}" target="_blank" rel="noopener" title="Hent ${file}"><span class="dl-ic">${HENT}</span><span class="dl-t"><span class="dl-n">${said}</span>${alone ? `<span class="dl-s">${sub}</span>` : ''}</span>${alone ? '<span class="dl-go">Hent</span>' : ''}</a>`;
+  }
+
   function renderInline(txt) {
+    const alone = /^\s*(?:\*\*)?(?:\[[^\]]+\]\(\S+\)|https?:\/\/\S+)(?:\*\*)?\s*$/.test(txt);
     const keep = [];
     const hold = (html) => `\x01${keep.push(html) - 1}\x01`;
     let out = txt.replace(/`([^`]+)`/g, (_, c) => hold(`<code>${c}</code>`));
@@ -81,10 +94,10 @@
       const real = u.replace(/&amp;/g, '&').replace(/&#39;/g, "'"), site = u.replace(/^https?:\/\/(?:www\.)?/, '').replace(/[/?#].*$/, '');
       return hold(`<a class="goods" href="${u}" target="_blank" rel="noopener"><span class="goods-pic"><img src="/api/picture?url=${encodeURIComponent(real)}" alt="" loading="lazy"></span><span class="goods-t">${t.replace(/\x01\d+\x01/g, '') || site}</span><span class="goods-s">${site}</span></a>`);
     });
-    out = out.replace(/\[([^\]]+)\]\((https?:\/\/(?:[^\s()\x01]|\([^\s()\x01]*\))+)\)/g, (_, t, u) => hold(`<a href="${u}" target="_blank" rel="noopener">${t}</a>`));
+    out = out.replace(/\[([^\]]+)\]\((https?:\/\/(?:[^\s()\x01]|\([^\s()\x01]*\))+)\)/g, (_, t, u) => hold(fileLink(u, t, alone) || `<a href="${u}" target="_blank" rel="noopener">${t}</a>`));
     out = out.replace(/https?:\/\/[^\s<\x01]+/g, (m) => {
       const url = m.replace(/(?:&(?:quot|gt|lt|#39);|[.,;:!?)\]*])+$/, '');
-      return hold(`<a href="${url}" target="_blank" rel="noopener">${url}</a>`) + m.slice(url.length);
+      return hold(fileLink(url, '', alone) || `<a href="${url}" target="_blank" rel="noopener">${url}</a>`) + m.slice(url.length);
     });
     out = out.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/(^|[\s(])\*([^\s*][^*]*)\*(?=[\s.,;:!?)]|$)/g, '$1<em>$2</em>');
     for (let i = 0; i < 3 && out.includes('\x01'); i += 1) out = out.replace(/\x01(\d+)\x01/g, (_, n) => keep[n]);

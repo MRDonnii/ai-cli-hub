@@ -43,3 +43,18 @@ button.media-card { display: flex; align-items: center; gap: 12px; width: 100%; 
 .goods.bare .goods-pic { display:none; }
 @media (hover:hover) { .goods:hover { border-color:var(--border-2); } }
 @media (prefers-reduced-motion:reduce) { .goods { transition:none; } }
+
+/* Link til en fil, man henter: en knap for sig selv, en lille én inde i en sætning */
+.md-body .dl { display:inline-flex; align-items:baseline; gap:5px; max-width:100%; padding:1px 10px 1px 7px; border-radius:999px; background:var(--active); color:var(--text); font-family:-apple-system, "Segoe UI", Inter, Roboto, sans-serif; font-size:.92em; line-height:1.5; text-decoration:none; vertical-align:baseline; }
+.dl-ic { flex:none; align-self:center; display:grid; width:1.1em; height:1.1em; }
+.dl-ic svg { width:100%; height:100%; }
+.dl-t { min-width:0; overflow-wrap:anywhere; }
+.md-body .dl.alone { display:flex; align-items:center; gap:12px; box-sizing:border-box; width:100%; max-width:460px; min-height:60px; margin:8px 0; padding:9px 12px; border:1px solid var(--border); border-radius:16px; background:var(--panel); font-size:15px; line-height:1.35; }
+.alone > .dl-ic { width:22px; height:22px; margin:0 2px; color:var(--muted); }
+.alone > .dl-t { flex:1; display:flex; flex-direction:column; }
+.dl-n { font-weight:500; }
+.dl-s { font-weight:400; overflow:hidden; color:var(--muted); font-size:13px; text-overflow:ellipsis; white-space:nowrap; }
+.dl-go { flex:none; padding:7px 15px; border-radius:999px; background:var(--text); color:var(--bg); font-size:14px; font-weight:500; }
+.md-body li:has(> .dl.alone, > strong > .dl.alone) { margin-left:-24px; padding-left:0; list-style:none; }
+@media (hover:hover) { .md-body .dl:hover { background:var(--hover); } .md-body .dl.alone:hover { border-color:var(--border-2); background:var(--panel); } }
+@media print { .dl-go { display:none; } }

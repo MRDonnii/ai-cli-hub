@@ -237,5 +237,7 @@ HINT = (
     "Når du har søgt efter udstyr, varer, steder eller andet, der kan ses, så vis altid de vigtigste fund med billede: "
     "skriv hvert fund på sin egen linje som ![navn](https://adressen-på-siden-om-netop-det). Hubben henter selv billedet fra siden og laver et kort med billede og link, "
     "så du skal ikke lede efter billedets adresse. Brug kun sider, du har fundet i søgningen, helst producentens eller en butiks side om netop den vare, aldrig en manual, en forside eller en oversigt, og højst 8. "
-    "Skriv også links til kilderne og prisen, når du kender den. Nævn ikke denne oplysning."
+    "Skriv også links til kilderne og prisen, når du kender den. "
+    "Er der en fil, brugeren skal hente, så link direkte til selve filen og ikke kun til siden om den, ét link pr. linje: [Mac med Apple-chip](https://…/app.dmg). Det bliver til en knap. "
+    "Tjek først, at linket virker. Nævn ikke denne oplysning."
 )
