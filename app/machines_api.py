@@ -7,10 +7,11 @@ import time
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, WebSocket
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from app import machines_manager as mm
-from app import handover, vms
+from app import container_looks, handover, vms
 from app.auth import _own_page, get_current_user, get_ws_user
 from app.session_manager import create_session
 
@@ -40,6 +41,11 @@ class MachinePatch(BaseModel):
 
 class ActionBody(BaseModel):
     action: str
+
+
+class LookBody(BaseModel):
+    text: str | None = Field(None, max_length=500)
+    icon: str | None = Field(None, max_length=1_400_000, repr=False)  # base64, og tom sætter det tilbage
 
 
 class MachineTerminalBody(BaseModel):
@@ -149,7 +155,21 @@ async def api_machine_remove(mid: str, revoke: bool = False, _user: str = Depend
 
 @router.get("/api/machines/{mid}/containers")
 async def api_machine_containers(mid: str, _user: str = Depends(get_current_user)):
-    return {"containers": await _call(mm.list_containers, mid)}
+    return {"containers": container_looks.dress(mid, await _call(mm.list_containers, mid))}
+
+
+@router.get("/api/container-icons/{icon}")
+async def api_container_icon(icon: str, _user: str = Depends(get_current_user)):
+    file = await asyncio.to_thread(container_looks.picture, icon)
+    if not file:
+        raise HTTPException(status_code=404, detail="Der er intet ikon")
+    return FileResponse(file, headers={"Cache-Control": "private, max-age=604800", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox"})
+
+
+@router.put("/api/machines/{mid}/containers/{name}/look")
+async def api_machine_container_look(mid: str, name: str, body: LookBody, _user: str = Depends(get_current_user)):
+    await _call(container_looks.save, mid, name, body.text, body.icon)
+    return {"ok": True}
 
 
 @router.get("/api/machines/{mid}/containers/{name}/logs")

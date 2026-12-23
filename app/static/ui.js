@@ -121,8 +121,8 @@ window.__ui = (() => {
   }
 
   // En række: ikon eller prik, navn, grå linje under, værdi til højre og en pil, når den fører et sted hen.
-  function row({ icon: ic, dot, color, title, sub, value, tone, bar, live, arrow, on, onToggle, run, href, danger, quiet, key, wrap }) {
-    const lead = dot ? el('i', `u-dot ${dot}`) : color ? el('i', 'u-dot') : ic ? icon(ic) : null;
+  function row({ icon: ic, dot, color, title, sub, value, tone, bar, live, arrow, on, onToggle, run, href, danger, quiet, key, wrap, lead: own }) {
+    const lead = own ? own : dot ? el('i', `u-dot ${dot}`) : color ? el('i', 'u-dot') : ic ? icon(ic) : null;
     if (color) lead.style.background = color;
     let val = value === undefined || value === null || value === '' ? null : el('span', `u-v${tone ? ` ${tone}` : ''}`, value);
     const name = el('span', 'u-t', title);

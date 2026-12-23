@@ -44,3 +44,18 @@
   .mach-screen-tools { order:1; flex:1 0 100%; overflow-x:auto; scrollbar-width:none; }
   .mach-screen-tools .u-btn { flex:none; padding:8px 14px; font-size:15px; }
 }
+
+/* Containernes ikoner */
+.cont-pic { position:relative; flex:none; display:grid; place-items:center; width:36px; height:36px; }
+.cont-pic img { width:100%; height:100%; object-fit:contain; border-radius:8px; }
+.cont-pic img.light { padding:3px; background:#fff; }
+.cont-pic .cont-none { width:24px; height:24px; }
+.cont-pic .u-dot { position:absolute; right:-3px; bottom:-3px; border:2px solid var(--panel, var(--bg)); box-sizing:content-box; width:8px; height:8px; }
+.cont-pic .u-dot.off { background:var(--faint); box-shadow:none; }
+.cont-pic.big { width:56px; height:56px; }
+.cont-pic.big img { border-radius:12px; }
+.cont-pic.big .cont-none { width:36px; height:36px; }
+.cont-top { display:flex; align-items:center; gap:14px; }
+.cont-top > div { min-width:0; overflow-wrap:anywhere; }
+.cont-look { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.u-list > * + .u-row:has(> .cont-pic:first-child)::before { left:68px; }

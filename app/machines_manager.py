@@ -593,7 +593,7 @@ def trust_machine(mid: str) -> dict[str, Any]:
 
 
 def remove_machine(mid: str, revoke: bool = False) -> None:
-    from app import vms
+    from app import container_looks, vms
 
     machine = _get(mid)
     vms.check_idle(mid)
@@ -609,6 +609,7 @@ def remove_machine(mid: str, revoke: bool = False) -> None:
         if gone:
             (SECRETS_DIR / mid).unlink(missing_ok=True)
             vms.forget_machine(mid)
+            container_looks.forget_machine(mid)
     if not is_local(machine):
         _close_mux(machine)
     sync_skills()

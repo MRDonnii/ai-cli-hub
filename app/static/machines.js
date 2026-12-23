@@ -688,6 +688,55 @@
   }
 
   // --- Containere ---
+  // Programmets ikon med en prik for, om det kører. Uden ikon vises en kasse.
+  function picture(c, big) {
+    const pic = el('span', `cont-pic${big ? ' big' : ''}`), box = () => { const i = ui.icon('box'); i.classList.add('cont-none'); return i; };
+    if (c.icon || c.self) {
+      const img = el('img', '');
+      Object.assign(img, { alt: '', loading: 'lazy', decoding: 'async', className: ['ollama', 'valkey', 'mosquitto'].includes(c.icon) ? 'light' : '', src: !c.icon ? '/static/icon-192.png' : c.icon.startsWith('data:') ? c.icon : `/api/container-icons/${enc(c.icon)}` });
+      img.addEventListener('error', () => img.replaceWith(box()), { once: true });
+      pic.append(img);
+    } else pic.append(box());
+    if (!big) pic.append(el('i', `u-dot ${c.state === 'running' ? 'ok' : 'off'}`));
+    return pic;
+  }
+
+  // Et valgt billede gøres lille og firkantet, før det sendes.
+  async function shrink(file) {
+    const url = URL.createObjectURL(file);
+    try {
+      const img = new Image();
+      img.src = url;
+      await img.decode().catch(() => { throw new Error('Billedet kunne ikke læses. Prøv et andet.'); });
+      const c = document.createElement('canvas'), w = img.naturalWidth || 256, h = img.naturalHeight || 256, k = 256 / Math.max(w, h);
+      c.width = c.height = 256;
+      c.getContext('2d').drawImage(img, (256 - w * k) / 2, (256 - h * k) / 2, w * k, h * k);
+      return c.toDataURL('image/png');
+    } finally { URL.revokeObjectURL(url); }
+  }
+
+  function editLook(id, c, done) {
+    let icon = null; // null: uændret, tom: hubbens eget
+    const text = field('Beskrivelse', { value: c.own_text || c.text || '', maxLength: 200, placeholder: 'Hvad bruger du den til?', autocapitalize: 'sentences', spellcheck: true });
+    const show = el('div', 'cont-look'), pick = el('input', '');
+    Object.assign(pick, { type: 'file', accept: 'image/*', hidden: true });
+    const paint = () => show.replaceChildren(picture({ ...c, icon: icon === null ? c.icon : icon }, true), ui.button('Vælg billede', () => pick.click()), (icon || (icon === null && c.own_icon)) ? ui.button('Fjern', () => { icon = ''; paint(); }) : '', pick);
+    pick.addEventListener('change', async () => {
+      const file = pick.files[0];
+      pick.value = '';
+      if (!file) return;
+      try { icon = await shrink(file); paint(); } catch (err) { toast(err.message, true); }
+    });
+    paint();
+    form({ title: 'Ikon og beskrivelse', fields: [show, text.box, note('Lad feltet være tomt for at bruge hubbens eget forslag.', 'soft')], submit: async () => {
+      const said = text.value.trim(), body = {};
+      if (said !== (c.own_text || c.text || '')) body.text = said;
+      if (icon !== null) body.icon = icon;
+      if (Object.keys(body).length) await api(`/api/machines/${enc(id)}/containers/${enc(c.name)}/look`, body, 'PUT');
+      await done();
+    } });
+  }
+
   function openContainers(id) {
     let all = null, find = '';
     const list = el('div', ''), msg = note('Henter …', 'soft');
@@ -698,8 +747,8 @@
       paint();
     };
     const paint = () => all && ui.draw(list, [find, all], () => {
-      const shown = all.filter((c) => !find || `${c.name} ${c.image}`.toLowerCase().includes(find));
-      return shown.length ? ui.list(...shown.map((c) => row({ dot: c.state === 'running' ? 'ok' : 'off', title: c.name, sub: c.status, run: () => openContainer(id, c, load) }))) : ui.empty('box', find ? 'Ingen containere passer på det, du har skrevet.' : 'Der er ingen containere på maskinen.');
+      const shown = all.filter((c) => !find || `${c.name} ${c.image} ${c.text || ''}`.toLowerCase().includes(find));
+      return shown.length ? ui.list(...shown.map((c) => row({ lead: picture(c), title: c.name, sub: c.text ? `${c.state === 'running' ? '' : 'Stoppet · '}${c.text}` : c.status, wrap: true, key: `c ${c.name}`, run: () => openContainer(id, c, load) }))) : ui.empty('box', find ? 'Ingen containere passer på det, du har skrevet.' : 'Der er ingen containere på maskinen.');
     });
     ui.sheet({ title: `Containere på ${machine(id).name}`, body: el('div', '', ui.search('Søg i containere', (q) => { find = q; paint(); }), msg, list) });
     load().catch((e) => { msg.textContent = e.message; });
@@ -709,9 +758,10 @@
     const base = `/api/machines/${enc(id)}/containers/${enc(c.name)}`, on = c.state === 'running';
     const run = async (action) => { await api(`${base}/action`, { action }); me.close(); await reload(); };
     const sure = (action, yes, text) => () => ask({ title: `${yes} ${c.name}?`, text, yes, submit: async (f) => { f.say('Øjeblik …', 'work'); await run(action); } });
-    const me = ui.sheet({ title: c.name, body: el('div', '', note(`${c.status} · ${c.image}`, 'soft'), group('', [
+    const me = ui.sheet({ title: c.name, body: el('div', '', el('div', 'cont-top', picture(c, true), el('div', '', c.text && note(c.text), note(`${c.status} · ${c.image}`, 'soft'))), group('', [
       row({ icon: 'log', title: 'Se, hvad den har skrevet', run: async () => ui.showLog(c.name, (await api(`${base}/logs?tail=300`)).logs) }),
       on && machine(id)?.kind !== 'unraid' && row({ icon: 'terminal', title: 'Terminal', run: async () => { await openTerminal(`/api/machines/${enc(id)}/terminal`, { container: c.name }); me.close(); } }),
+      row({ icon: 'look', title: 'Ikon og beskrivelse', run: () => { me.close(); editLook(id, c, reload); } }),
       !c.self && on && row({ icon: 'refresh', title: 'Genstart', arrow: false, run: sure('restart', 'Genstart', 'Den er væk et øjeblik, mens den starter igen.') }),
       !c.self && on && row({ icon: 'stop', title: 'Stop', arrow: false, run: sure('stop', 'Stop', 'Den kører ikke, før du starter den igen.') }),
       !c.self && !on && row({ icon: 'play', title: 'Start', arrow: false, run: () => run('start') }),
