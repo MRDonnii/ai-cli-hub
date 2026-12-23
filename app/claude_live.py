@@ -535,6 +535,18 @@ async def start_turn(chat: dict[str, Any], account: str, cmd: list[str], cwd: st
     return turn
 
 
+async def stop_current(chat_id: str) -> None:
+    """Stopper det, hubbens egen Claude selv er gået i gang med, eller som er skrevet til den i appen."""
+    live = _live.get(chat_id)
+    if not live or live.turn is not None or live.idle.is_set():
+        return
+    live._send({"type": "control_request", "request_id": f"stop-{uuid.uuid4().hex}", "request": {"subtype": "interrupt"}})
+    try:
+        await asyncio.wait_for(live.idle.wait(), 8)
+    except asyncio.TimeoutError:
+        await live.close(force=True)
+
+
 async def forget(chat_id: str) -> None:
     """Samtalen er slettet i hubben."""
     live = _live.get(chat_id)

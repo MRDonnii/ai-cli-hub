@@ -207,3 +207,5 @@ details[open] > summary > .chev { transform:rotate(90deg); }
 @media (prefers-reduced-motion:reduce) {
   .shine { background:none; color:inherit; }
 }
+
+.q-play { margin-right:6px; vertical-align:-1px; }

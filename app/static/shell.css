@@ -198,8 +198,8 @@
 .sh-pick h3 { margin:0 0 5px 8px; font-size:12.5px; font-weight:400; color:var(--faint); }
 .sh-pick button { position:relative; min-width:0; min-height:34px; border:0; border-radius:10px; background:none; color:var(--text); font-size:14px; text-align:left; cursor:pointer; }
 .sh-pick button:hover { background:var(--hover); }
-.sh-seg { display:flex; gap:2px; padding:3px; border-radius:12px; background:var(--hover); }
-.sh-seg button { flex:1 1 auto; min-height:30px; padding:0 6px; border-radius:9px; color:var(--muted); font-size:13px; text-align:center; white-space:nowrap; }
+.sh-seg { display:flex; flex-wrap:wrap; gap:2px; padding:3px; border-radius:12px; background:var(--hover); }
+.sh-seg button { flex:1 0 auto; min-height:30px; padding:0 6px; border-radius:9px; color:var(--muted); font-size:13px; text-align:center; white-space:nowrap; }
 .sh-seg [aria-checked="true"] { background:color-mix(in srgb, var(--text) 13%, transparent); color:var(--text); }
 .sh-list { display:flex; flex-direction:column; gap:1px; max-height:var(--models, 160px); overflow-y:auto; overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:var(--border) transparent; }
 .sh-list.more { mask-image:linear-gradient(#000 calc(100% - 30px), transparent); -webkit-mask-image:linear-gradient(#000 calc(100% - 30px), transparent); }

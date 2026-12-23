@@ -799,7 +799,11 @@ async def api_chats_queue_remove(chat_id: str, message_id: str, _user: str = Dep
 
 @app.post("/api/chats/{chat_id}/queue/{message_id}/now")
 async def api_chats_queue_now(chat_id: str, message_id: str, _user: str = Depends(get_current_user)):
-    if not await waiting.send_now(chat_id, message_id):
+    try:
+        sent = await waiting.send_now(chat_id, message_id)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    if not sent:
         raise HTTPException(status_code=409, detail="Beskeden er allerede sendt")
     return {"ok": True}
 

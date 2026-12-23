@@ -57,6 +57,13 @@ async def send_now(chat_id: str, message_id: str) -> bool:
         save_changes(chat_id, {"queue": [{**item, "now": True}, *(q for q in line if q["id"] != message_id)]})
     if is_running(chat_id):
         await cancel_and_wait(chat_id)
+    else:
+        await claude_live.stop_current(chat_id)
+        chat = load_chat(chat_id) or {}
+        if busy_in_app(chat, await asyncio.to_thread(claude_live.working_elsewhere)):
+            # En Claude, hubben ikke selv har startet, kan den ikke stoppe. Beskeden bliver stående og sendes bagefter.
+            save_changes(chat_id, {"queue": [{**q, "now": False} for q in chat.get("queue") or []]})
+            raise RuntimeError("Svaret kører i Claude-appen eller en terminal og kan kun stoppes dér. Beskeden sendes, når det er færdigt.")
     _wake.set()
     return True
 

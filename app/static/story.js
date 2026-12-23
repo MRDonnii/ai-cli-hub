@@ -270,7 +270,7 @@
     if (from) out.unshift(from);
     for (const q of queue || []) {
       const acts = `<div class="q-foot">${q.error ? `<span class="q-bad">Blev ikke sendt: ${esc(q.error)}</span>` : `<span>${q.now ? 'Sendes nu' : q.panel ? 'I kø til alle' : 'I kø'}</span>`}`
-        + `${(q.now && !q.error) || q.pending ? '' : `${run?.external ? '' : `<button type="button" data-q="now">${q.error ? 'Prøv igen' : 'Send nu'}</button>`}<button type="button" data-q="edit">Ret</button><button type="button" data-q="drop">Fjern</button>`}</div>`;
+        + `${(q.now && !q.error) || q.pending ? '' : `<button type="button" data-q="now"><svg class="q-play" aria-hidden="true" viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><path d="M7 4.5v15l12-7.500z"/></svg>${q.error ? 'Prøv igen' : 'Send nu'}</button><button type="button" data-q="edit">Ret</button><button type="button" data-q="drop">Fjern</button>`}</div>`;
       out.push({ key: `u${q.id}`, cls: 'user queued', q: q.id, html: userHtml({ content: q.prompt, attachments: q.attachments }, acts) });
     }
     // Det nyeste svar har sine knapper fremme.

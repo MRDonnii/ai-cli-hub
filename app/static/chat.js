@@ -248,6 +248,7 @@
     medium: 'Medium',
     high: 'High',
     xhigh: 'XHigh',
+    ultracode: 'Ultracode',
     max: 'Max',
     ultra: 'Ultra',
     persistent: 'Persistent',
@@ -298,7 +299,7 @@
     const pref = String(preferredEffort || '').toLowerCase();
     if (pref && efforts.includes(pref)) {
       eSel.value = pref;
-    } else if (['max', 'ultra', 'persistent', 'xhigh'].includes(pref)) {
+    } else if (['max', 'ultracode', 'ultra', 'persistent', 'xhigh'].includes(pref)) {
       eSel.value = ['xhigh', 'high', 'medium', 'low'].find((x) => efforts.includes(x)) || defEffort || efforts[0];
     } else if (pref === 'high') {
       eSel.value = ['high', 'xhigh', 'medium', 'low'].find((x) => efforts.includes(x)) || defEffort || efforts[0];

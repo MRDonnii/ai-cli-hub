@@ -269,7 +269,7 @@ def _find_bin(name: str) -> str:
     return shutil.which(name) or name
 
 
-_EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
+_EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max", "ultracode", "ultra", "persistent"]
 
 
 _LOGIN_FILES = {
@@ -720,6 +720,10 @@ def _build_catalog(found: dict[str, Any]) -> dict[str, Any]:
         ]
     }
     for prov in catalog["providers"]:
+        if prov["id"].startswith("claude"):  # Ultracode: Claudes egen "brug flere agenter"-indstilling, som et trin over Maks
+            for entry in [prov, *prov["models"]]:
+                if "xhigh" in (entry.get("efforts") or []) and "ultracode" not in entry["efforts"]:
+                    entry["efforts"] = [*entry["efforts"], "ultracode"]
         prov["connected"] = prov["id"] == "auto" or provider_connected(prov["id"])
         prov["chat_name"] = {"claude-primary": "Claude", "claude-secondary": account_names.full("Claude", "claude-secondary"), "codex": "ChatGPT", "codex-2": account_names.full("ChatGPT", "codex-2"), "agy": "Gemini"}.get(prov["id"], prov["name"])
         # Antigravity har også agent-modeller og Claude. De hører ikke til i Gemini-chatten.
@@ -1331,6 +1335,8 @@ async def stream_chat_turn(
     if merging:
         active_surface = "chat"  # et samlet svar er kun tekst
     is_chat = active_surface == "chat"
+    if is_chat and effort == "ultracode":
+        effort = "xhigh"  # Ultracode er kun for Claude Code
     # Chat og agent har hver deres samtale hos udbyderen, så agentens adgang aldrig følger med over i chatten.
     sessions_key = "chat_sessions" if is_chat else "provider_sessions"
     chat_cwd = cwd if (cwd and Path(cwd).is_dir()) else chat.get("cwd", str(HOME / "projects"))
@@ -1497,7 +1503,9 @@ async def stream_chat_turn(
             cmd.extend(["--resume", existing_session_id])
         if active_model:
             cmd.extend(["--model", active_model])
-        if active_effort:
+        if active_effort == "ultracode":
+            cmd.extend(["--effort", "xhigh", "--settings", '{"ultracode":true}'])
+        elif active_effort:
             cmd.extend(["--effort", active_effort])
         cmd.extend(["--append-system-prompt", about])
         cmd.extend(["--", final_prompt])  # "--", så en besked må begynde med en bindestreg

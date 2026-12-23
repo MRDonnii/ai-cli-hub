@@ -375,7 +375,7 @@
     plan: ['Kun plan', 'Ændrer ingenting'],
     manual: ['Spørger først', 'Du siger ja til hver ting'],
   };
-  const EFFORTS = { low: 'Lav', medium: 'Mellem', high: 'Høj', xhigh: 'Ekstra', max: 'Maks', ultra: 'Ultra', persistent: 'Vedholdende' };
+  const EFFORTS = { low: 'Lav', medium: 'Mellem', high: 'Høj', xhigh: 'Ekstra', max: 'Maks', ultracode: 'Ultracode', ultra: 'Ultra', persistent: 'Vedholdende' };
   const agentName = (p) => String(p.chat_name || p.name).replace(/^[^\p{L}]+/u, '').replace(/^Auto.*/, 'Auto').replace(/ \(Konto (\d)\)/, ' $1');
   // "Smart (vælg bedste):" bliver til navn og forklaring, og "gpt-6-mini" til "GPT-6 Mini"
   function modelName(text = '') {
@@ -703,7 +703,7 @@
         chat ? el('p', 'sh-hint', 'Almindelig samtale uden adgang til filer og servere') : '',
         group('sh-seg', 'Agent', selects.provider, agents.map((p) => [p.id, agentName(p)])),
         group('sh-list', 'Model', selects.model, [...selects.model.options].map((o) => [o.value, ...modelName(o.textContent)])),
-        selects.effort.disabled ? '' : group('sh-seg', 'Indsats', selects.effort, values(selects.effort).map((v) => [v, EFFORTS[v] || v])),
+        selects.effort.disabled ? '' : group('sh-seg', 'Indsats', selects.effort, values(selects.effort).filter((v) => !chat || v !== 'ultracode').map((v) => [v, EFFORTS[v] || v])),
         chat ? '' : group('sh-seg', 'Tilladelser', selects.mode, values(selects.mode).map((v) => [v, ...(MODES[v] || [v])])),
       );
       const models = pick.querySelector('.sh-list');
