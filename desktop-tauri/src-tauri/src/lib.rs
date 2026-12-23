@@ -92,6 +92,7 @@ pub fn run() {
                 .on_navigation(move |url| update::allow_navigation(&nav_app, url))
                 .on_page_load(|win, load| {
                     if load.event() == PageLoadEvent::Finished {
+                        quick::main_loaded(win.app_handle(), load.url());
                         update::page_loaded(win.app_handle());
                     }
                 })

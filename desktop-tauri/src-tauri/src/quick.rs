@@ -37,6 +37,8 @@ pub struct Quick(Mutex<Inner>);
 struct Inner {
     /// The page has said that it runs. An older hub has no such page, and an unreachable one shows nothing.
     ready: bool,
+    /// The main window has shown a page from the hub.
+    main_loaded: bool,
     shown_at: Option<Instant>,
     hidden_at: Option<Instant>,
     /// A picture of the screen is being taken.
@@ -73,8 +75,42 @@ pub fn start(app: &AppHandle) -> tauri::Result<()> {
         tray = tray.icon(Image::new_owned(icon.rgba().to_vec(), icon.width(), icon.height()));
     }
     tray.build(app)?;
-    load(app);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        // The computer may start before its network or the hub, so this goes on until the page answers.
+        let mut pause = 5;
+        loop {
+            if !state(&app).ready {
+                make(&app);
+            }
+            std::thread::sleep(Duration::from_secs(pause));
+            pause = (pause * 2).min(60);
+        }
+    });
     Ok(())
+}
+
+pub fn main_loaded(app: &AppHandle, url: &Url) {
+    if url.scheme().starts_with("http") && url.host_str() != Some("tauri.localhost") {
+        state(app).main_loaded = true;
+    }
+}
+
+/// The hub answers now. If the main window tried too early, it is still white and gets another go.
+fn ready(app: &AppHandle) {
+    let white = {
+        let mut s = state(app);
+        s.ready = true;
+        !std::mem::replace(&mut s.main_loaded, true)
+    };
+    let (Some(win), Some(mut home)) = (app.get_webview_window("main"), address(app)) else {
+        return;
+    };
+    let typing = win.url().is_ok_and(|u| u.query() == Some("edit=1"));
+    if white && !typing {
+        home.set_path("/");
+        let _ = win.navigate(home);
+    }
 }
 
 /// Menu choices arrive in one place for the whole app.
@@ -254,7 +290,7 @@ fn allow_navigation(app: &AppHandle, url: &Url) -> bool {
     }
     let (app, action) = (app.clone(), url.path().trim_start_matches("/quick/").to_string());
     std::thread::spawn(move || match action.as_str() {
-        "ready" => state(&app).ready = true,
+        "ready" => ready(&app),
         "hide" => hide(&app),
         "shot" => shot(&app),
         _ => {
