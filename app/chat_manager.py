@@ -1008,6 +1008,7 @@ def update_chat_settings(
             chat["provider"] = provider
         if model is not None:
             chat["model"] = model
+            chat["model_picked_at"] = int(time.time())
         if effort is not None:
             chat["effort"] = effort
         if mode is not None and mode in ("auto", "accept-edits", "plan", "manual"):

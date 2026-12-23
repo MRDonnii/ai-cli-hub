@@ -209,3 +209,7 @@ details[open] > summary > .chev { transform:rotate(90deg); }
 }
 
 .q-play { margin-right:6px; vertical-align:-1px; }
+
+.msg-row.older { justify-content: center; }
+.older-btn { margin: 4px auto 12px; display: block; padding: 6px 14px; border-radius: 999px; border: 1px solid rgba(127,127,127,.35); background: transparent; color: inherit; font: inherit; font-size: 13px; cursor: pointer; opacity: .75; }
+.older-btn:hover { opacity: 1; }

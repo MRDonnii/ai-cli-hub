@@ -885,6 +885,8 @@ async def api_chats_patch(chat_id: str, body: UpdateChatBody, _user: str = Depen
             surface=body.surface,
             pinned=body.pinned,
         )
+        if body.model:
+            claude_live.set_model(chat_id, str(chat.get("provider") or ""), body.model)
         return {"chat": chat}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

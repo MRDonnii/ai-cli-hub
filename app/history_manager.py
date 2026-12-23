@@ -334,7 +334,44 @@ def query_history(source: str = "all", q: str = "", limit: int = 80, refresh: bo
 
 
 # Kun de nyeste beskeder beholdes pr. samtale, og en fil læses kun fra det sted, vi nåede til sidst.
-_MSG_KEEP = 200
+_MSG_KEEP = 10_000  # kun et værn mod løbske filer; skærmen viser selv de nyeste og henter resten frem
+_OLD_KEEP = 200  # samtaler hentet med den gamle grænse hentes forfra én gang
+
+
+def _was_cut(chat: dict[str, Any]) -> bool:
+    return chat.get("kept") != _MSG_KEEP and len(chat.get("messages") or []) >= _OLD_KEEP - 10
+
+
+def _codex_setup(src: Path) -> dict[str, str]:
+    """Den model og indsats, Codex sidst brugte i samtalen."""
+    try:
+        with src.open("rb") as fh:
+            fh.seek(max(0, src.stat().st_size - 8_000_000))
+            lines = [ln for ln in fh.read().split(b"\n") if b'"turn_context"' in ln]
+        for line in reversed(lines):
+            ev = json.loads(line)
+            if ev.get("type") == "turn_context":
+                p = ev.get("payload") or {}
+                return {k: str(v) for k, v in (("model", p.get("model")), ("effort", p.get("effort"))) if v}
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def followed(chat: dict[str, Any], fresh: list[dict[str, Any]], src: Path | None) -> dict[str, str]:
+    """Er der svaret uden for hubben med en anden model, skifter samtalen med, så næste besked bruger den samme."""
+    provider = str(chat.get("provider") or "")
+    if provider == "auto":
+        return {}
+    known = max((m.get("created_at") or 0 for m in chat.get("messages") or []), default=0)
+    after = max(known, chat.get("model_picked_at") or 0) if chat.get("model") else 0
+    new = [m for m in fresh if m.get("role") == "assistant" and m.get("provider") == provider and (m.get("created_at") or 0) > after]
+    if not new:
+        return {}
+    if provider.startswith("codex"):
+        return _codex_setup(src) if src else {}
+    model = str(new[-1].get("model") or "")
+    return {"model": model} if model and not model.startswith("<") else {}
 _MSG_CHARS = 100_000
 _MSG_MAX_BYTES = 96_000_000
 _msg_cache: dict[tuple[str, str], dict[str, Any]] = {}
@@ -644,7 +681,7 @@ def _source_changes(chat: dict[str, Any]) -> dict[str, Any]:
     except OSError:
         return {}
 
-    if abs(float(chat.get("source_mtime") or 0.0) - mtime) < 0.01 and len(chat.get("messages", [])) > 1:
+    if abs(float(chat.get("source_mtime") or 0.0) - mtime) < 0.01 and len(chat.get("messages", [])) > 1 and not _was_cut(chat):
         return {}
 
     fake_item = {
@@ -670,6 +707,8 @@ def _source_changes(chat: dict[str, Any]) -> dict[str, Any]:
     if only_here:
         fresh_msgs = sorted([*fresh_msgs, *only_here], key=lambda m: m.get("created_at") or 0)
     return {
+        **followed(chat, fresh_msgs, src),
+        "kept": _MSG_KEEP,
         "messages": fresh_msgs,
         # Sorteres efter seneste besked. En genstart, der blot rører filen, flytter ikke samtalen.
         "updated_at": int(fresh_msgs[-1].get("created_at") or mtime),
@@ -708,7 +747,7 @@ def _chat_metas() -> list[dict[str, Any]]:
                 meta = {k: c.get(k) for k in ("id", "title", "custom_title", "project_id", "project_manual", "imported_uid", "source_path", "source_mtime", "sync_hidden", "text_version", "deleted", "brought_back")}
                 meta["uids"] = _chat_owned_uids(c)
                 # Gemt, før de interne tekster blev sorteret fra, eller af en ældre udgave, der skar lange svar over.
-                meta["cut"] = c.get("text_version") != plain_text.VERSION or any(len(str(m.get("content") or "")) == 8000 for m in c.get("messages") or [])
+                meta["cut"] = c.get("text_version") != plain_text.VERSION or _was_cut(c) or any(len(str(m.get("content") or "")) == 8000 for m in c.get("messages") or [])
                 hit = _chat_meta[key] = (st.st_mtime_ns, st.st_size, meta)
             out.append(hit[2])
         except Exception:
@@ -851,6 +890,7 @@ def _import_item(item: dict[str, Any], project_id: str, auto: bool = False) -> d
             "content": f"*Importeret fra {item['provider_label']}. Skriv videre nedenfor for at fortsætte tråden (`{item['external_id']}`).*",
             "provider": item["provider"],
             "model": "",
+            "kept": _MSG_KEEP,
             "created_at": item["updated_at"],
         }]
 

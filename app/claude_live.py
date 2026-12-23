@@ -457,7 +457,7 @@ def fetch_new(chat_id: str, path: Path | None, offset: int | None) -> int | None
     """Lægger det nye fra filen ind i samtalen og giver stedet, der er læst til. Det, der skrives imens, hentes næste gang."""
     from app.chat_manager import CHAT_LOCK, load_chat, save_changes
     from app.flow import fold
-    from app.history_manager import _parse_messages, _read_from
+    from app.history_manager import _parse_messages, _read_from, followed
 
     if not path or offset is None or _size(path) <= offset:
         return _size(path) or offset
@@ -469,7 +469,7 @@ def fetch_new(chat_id: str, path: Path | None, offset: int | None) -> int | None
         account = (chat.get("app") or {}).get("account") or ACCOUNTS[0]
         fresh = _merge(fold(_parse_messages(account, lines, {"updated_at": int(time.time())})))
         if fresh:
-            save_changes(chat_id, {"messages": [*chat["messages"], *fresh], "updated_at": int(time.time()), "app_offset": end})
+            save_changes(chat_id, {**followed(chat, fresh, path), "messages": [*chat["messages"], *fresh], "updated_at": int(time.time()), "app_offset": end})
         return end
 
 
@@ -533,6 +533,16 @@ async def start_turn(chat: dict[str, Any], account: str, cmd: list[str], cwd: st
     turn = Turn(live, text)
     live.say(turn)
     return turn
+
+
+def set_model(chat_id: str, account: str, model: str) -> None:
+    """Skifter model i den Claude, der allerede har samtalen, så Claude-appen viser det samme med det samme."""
+    live = _live.get(chat_id)
+    if not live or live.account != account or not live.idle.is_set() or "--model" not in live.args or not model:
+        return
+    live._send({"type": "control_request", "request_id": f"model-{uuid.uuid4().hex}", "request": {"subtype": "set_model", "model": model}})
+    i = live.args.index("--model") + 1
+    live.args = [*live.args[:i], model, *live.args[i + 1:]]
 
 
 async def stop_current(chat_id: str) -> None:

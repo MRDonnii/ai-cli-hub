@@ -891,10 +891,23 @@
       return;
     }
     if (box.querySelector('.chat-empty')) box.replaceChildren();
-    window.__story.paint(window.__story.rows(chatState.activeChat?.messages || [], {
+    const rows = window.__story.rows(chatState.activeChat?.messages || [], {
       run: activeRun, queue: waiting, info: providerInfo, cwd: chatState.chats.find((c) => c.id === chatState.activeChatId)?.cwd || '', surface: chatState.activeChat?.surface,
-    }));
+    });
+    // En meget lang samtale tegnes ikke på én gang. De ældre hentes frem med knappen øverst.
+    if (older.chat !== chatState.activeChatId) Object.assign(older, { chat: chatState.activeChatId, shown: PAGE });
+    const hidden = rows.length - older.shown;
+    window.__story.paint(hidden > 0
+      ? [{ key: 'older', cls: 'older', html: `<button type="button" class="older-btn">Vis ældre beskeder (${hidden})</button>` }, ...rows.slice(hidden)]
+      : rows);
   }
+  const PAGE = 200;
+  const older = { chat: null, shown: PAGE };
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest?.('.older-btn')) return;
+    older.shown += PAGE;
+    renderMessages();
+  });
   window.__repaint = () => renderMessages();
   window.__modelName = (pid, id) => {
     const m = modelsFor(providerInfo(pid) || {}).find((x) => x.id === id || x.id?.replace(/\[.*\]$/, '') === id || x.id === id.replace(/-(low|medium|high)$/, ''));
@@ -2073,7 +2086,10 @@
         let changed = false;
         if (cdata.chat?.deleted) return goneElsewhere(cid, cdata.chat.forGood);
         if (cdata.chat) {
+          const was = chatState.activeChat;
           chatState.activeChat = cdata.chat;
+          // Skiftet model et andet sted (fx i Claude-appen): vælgeren skal vise den samme.
+          if (was && cdata.chat.model && (was.model !== cdata.chat.model || was.effort !== cdata.chat.effort)) populateModelSelectors(cdata.chat.provider, cdata.chat.model, cdata.chat.effort);
           chatState.sigs[cid] = cdata.sig;
           chatState.lastMsgCountByChat[cid] = cdata.chat.messages?.length || 0;
           changed = true;
