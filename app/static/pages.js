@@ -705,7 +705,7 @@
     if (/[\u0000\ufffd]/.test(content.slice(0, 4000))) return toast('Den slags filer kan ikke vises her');
     const d = h('dialog', 'pg-doc'), body = h('div', 'pg-doc-in');
     if (/\.md$/i.test(name)) { body.classList.add('md-body'); body.innerHTML = window.__markdown(content); } else body.append(h('pre', '', content));
-    d.append(h('header', '', button('pg-round', 'Luk', 'luk', () => d.close()), h('b', '', name), button('pg-round', 'Kopiér', 'kopi', () => navigator.clipboard?.writeText(content).then(() => toast('Teksten er kopieret'), () => {}))), body);
+    d.append(h('header', '', button('pg-round', 'Luk', 'luk', () => d.close()), h('b', '', name), button('pg-round', 'Kopiér', 'kopi', () => window.__story.copyText(content).then(() => toast('Teksten er kopieret'), () => {}))), body);
     d.addEventListener('close', () => d.remove());
     document.body.append(d);
     d.showModal();

@@ -662,23 +662,24 @@
 
   // --- Knapper i samtalen ---
   async function copyText(text) {
-    if (navigator.clipboard) return navigator.clipboard.writeText(text);
-    // Uden https giver browseren ikke adgang til udklipsholderen.
-    const t = document.createElement('textarea');
-    t.value = text; t.style.cssText = 'position:fixed;opacity:0';
-    (document.querySelector('dialog:modal') || document.body).append(t); t.select();
+    // Uden https findes udklipsholderen ikke, og inde i andre sider kan den være spærret. Så kopieres der på den gamle måde.
+    try { return await navigator.clipboard.writeText(text); } catch {}
+    const t = document.createElement('textarea'), was = document.activeElement;
+    t.value = text; t.readOnly = true; t.style.cssText = 'position:fixed;top:0;left:0;opacity:0;font-size:16px';
+    (document.querySelector('dialog:modal') || document.body).append(t);
+    t.focus({ preventScroll: true }); t.setSelectionRange(0, text.length);
     const ok = document.execCommand('copy');
-    t.remove();
+    t.remove(); was?.focus?.({ preventScroll: true });
     if (!ok) throw new Error('Kunne ikke kopiere');
   }
   document.addEventListener('click', (e) => {
-    const copy = e.target.closest?.('[data-copy], [data-copy-code], [data-copy-table]');
+    const copy = e.target.closest?.('[data-copy], [data-copy-code], [data-copy-quote], [data-copy-table]');
     if (copy) {
-      const text = 'copyCode' in copy.dataset ? copy.closest('.code-wrap').querySelector('code').textContent : copy.closest('.msg-row')?.__copy || '';
+      const text = 'copyCode' in copy.dataset ? copy.closest('.code-wrap').querySelector('code').textContent : 'copyQuote' in copy.dataset ? copy.closest('blockquote').innerText.trim() : copy.closest('.msg-row')?.__copy || '';
       ('copyTable' in copy.dataset ? window.__code.copyTable(copy.closest('.md-table')) : copyText(text)).then(() => {
         copy.innerHTML = DONE; copy.classList.add('ok');
         setTimeout(() => { copy.innerHTML = COPY; copy.classList.remove('ok'); }, 1400);
-      }).catch(() => {});
+      }).catch(() => window.__ui.toast('Der kunne ikke kopieres. Hold på teksten for at markere den.', true));
       return;
     }
     if (e.target.closest?.('[data-continue]')) { window.__continue?.(); return; }

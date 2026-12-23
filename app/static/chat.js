@@ -126,7 +126,7 @@
       if (/^&gt; ?/.test(l)) {
         const q = [];
         while (i < lines.length && /^&gt; ?/.test(lines[i])) { q.push(renderInline(lines[i].replace(/^&gt; ?/, ''))); i += 1; }
-        out.push(`<blockquote>${q.join('<br>')}</blockquote>`); continue;
+        out.push(`<blockquote>${q.join('<br>')}<button type="button" class="code-copy ic quote-copy" data-copy-quote aria-label="Kopiér teksten" title="Kopiér teksten">${window.__story.COPY}</button></blockquote>`); continue;
       }
       if ((m = l.match(ITEM))) {
         const ordered = /\d/.test(m[2]);

@@ -164,7 +164,7 @@
     // Fra computeren skal adressen med over på telefonen
     const local = /^(localhost|127\.|\[::1\])/.test(location.host);
     const address = !phone.matches && !local && row({ icon: 'link', title: location.origin.replace(/^https?:\/\//, ''), sub: 'Skriv adressen i telefonens browser', value: 'Kopiér', arrow: false, run: async () => {
-      await navigator.clipboard.writeText(location.origin).catch(() => { throw new Error('Adressen kunne ikke kopieres. Skriv den af i stedet.'); });
+      await window.__story.copyText(location.origin).catch(() => { throw new Error('Adressen kunne ikke kopieres. Skriv den af i stedet.'); });
       ui.toast('Adressen er kopieret.');
     } });
     const now = install && ui.button('Installer nu', async () => { install.prompt(); if ((await install.userChoice).outcome === 'accepted') next(); install = null; }, { cls: 'lead full' });
