@@ -319,3 +319,8 @@
 .shell .term-keys { background:var(--bg); }
 .shell .term-tab.active { background:var(--panel-2); border-color:transparent; }
 .shell .sub-card { background:var(--panel); box-shadow:none; }
+.sh-ultra { display:flex; align-items:center; gap:12px; padding:6px 8px; border-radius:10px; font-size:14px; cursor:pointer; }
+.sh-ultra:hover { background:var(--hover); }
+.sh-ultra span { flex:1; min-width:0; }
+.sh-ultra b { display:block; font-weight:400; }
+.sh-ultra small { display:block; font-size:12.5px; color:var(--faint); }

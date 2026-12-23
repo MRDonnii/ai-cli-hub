@@ -253,7 +253,7 @@
   }
 
   // ==================== Dine valg ====================
-  const EFFORT = { low: 'Lav', medium: 'Mellem', high: 'Høj', xhigh: 'Ekstra høj', max: 'Maks', ultracode: 'Ultracode', ultra: 'Ultra', persistent: 'Vedholdende' };
+  const EFFORT = { low: 'Lav', medium: 'Mellem', high: 'Høj', xhigh: 'Ekstra høj', max: 'Maks', ultra: 'Ultra', persistent: 'Vedholdende' };
   const usable = () => picks.filter((p) => [...$('chat-provider').options].some((o) => o.value === p.provider));
   const describe = (p) => ({
     key: p.key, provider: p.provider, model: p.model, effort: p.effort, pinned: Boolean(p.pin), agent: agentName(p.provider),

@@ -33,7 +33,7 @@ def _decode_claude_dir_name(name: str) -> str:
     return str(HOME / "projects")
 
 
-def _raw_claude_text(content: Any) -> str:
+def _raw_claude_text(content: Any, notes: bool = False) -> str:
     if isinstance(content, str):
         return content
     if isinstance(content, list):
@@ -41,6 +41,8 @@ def _raw_claude_text(content: Any) -> str:
         for blk in content:
             if isinstance(blk, dict) and blk.get("type") == "text" and blk.get("text"):
                 parts.append(str(blk["text"]).strip())
+            elif notes and isinstance(blk, dict) and flow.said(blk):
+                parts.append(flow.said(blk))
         return "\n".join(parts)
     return ""
 
@@ -461,7 +463,7 @@ def _parse_messages(provider: str, lines: list[str], item: dict[str, Any]) -> li
                     edit = file_changes.claude_edit(ev.get("toolUseResult"))
                     done = next((i for i, bad in results.items() if not bad), "")
                     msgs.append({"role": "result", "ids": results, "files": {done: [file_changes.summary(edit["p"], [edit])]} if edit else {}})
-                raw = _raw_claude_text(m.get("content"))
+                raw = _raw_claude_text(m.get("content"), notes=etype == "assistant")
                 txt = plain_text.clean(raw) if etype == "user" else raw.strip()  # agentens tekst står, som den er
                 atts = [*plain_text.files(raw), *media.pictures(blocks)] if etype == "user" else []
                 if (txt or atts) and not plain_text.from_machine(m.get("model") or "", txt):

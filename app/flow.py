@@ -97,6 +97,13 @@ def result_text(content: Any) -> str:
     return text if len(text) <= OUT else f"{text[:OUT]}\n…"
 
 
+def said(block: dict[str, Any]) -> str:
+    """Claude skriver korte linjer om, hvad den er i gang med, som "tanker". Claude-appen viser dem i samtalen, så det
+    gør hubben også. Lange tanker er overvejelser og bliver, hvor de var."""
+    text = str(block.get("thinking") or "").strip() if block.get("type") == "thinking" else ""
+    return text if 0 < len(text) <= 600 else ""
+
+
 class Flow:
     """Samler svaret, mens det bliver til, og siger, hvilken del der er ny eller ændret."""
 

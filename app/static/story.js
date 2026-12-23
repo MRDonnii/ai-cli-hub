@@ -113,8 +113,10 @@
     return steps.length ? [{ t: 'work', steps }, ...text] : text;
   }
 
-  // Korte noter til sig selv foldes sammen, når svaret er færdigt. Længere tekster, kode og billeder bliver stående.
-  const isNote = (p) => p.t === 'work' || (p.text.length < 600 && !/```|!\[|\.(png|jpe?g|svg|html|pdf)\b/i.test(p.text));
+  // Kun trin foldes væk. Det, agenten skriver undervejs, står fremme, ligesom i udbydernes egne apps.
+  const isNote = (p) => p.t === 'work';
+  // Kopiér tager selve svaret med, ikke de korte beskeder undervejs.
+  const isAside = (p) => p.text.length < 600 && !/```|!\[|\.(png|jpe?g|svg|html|pdf)\b/i.test(p.text);
   const stepCount = (items) => items.reduce((n, p) => n + (p.steps?.length || 0) + (p.cut || 0), 0);
   const md = (text) => window.__markdown(text);
 
@@ -148,12 +150,13 @@
     let last = items.length - 1;
     while (last >= 0 && items[last].t !== 'text') last -= 1;
     const out = [];
-    let held = [], from = 0;
+    let held = [], from = 0, timed = false;
     const flush = () => {
       if (!held.length) return;
       const n = stepCount(held);
       const steps = n ? `${n} trin` : held.length === 1 ? '1 arbejdsnote' : `${held.length} arbejdsnoter`;
-      out.push(foldHtml(held, `${key}.f${from}`, ms && !out.length ? `Arbejdede i ${time(ms)}${n ? ` · ${steps}` : ''}` : steps));
+      out.push(foldHtml(held, `${key}.f${from}`, ms && !timed ? `Arbejdede i ${time(ms)}${n ? ` · ${steps}` : ''}` : steps));
+      timed = true;
       held = [];
     };
     items.forEach((p, i) => {
@@ -170,7 +173,7 @@
   function liveItems(items, key) {
     const cut = Math.max(0, items.length - OPEN);
     const old = items.slice(0, cut);
-    return { old: old.length ? foldHtml(old, `${key}.old`, stepCount(old) ? `Tidligere · ${stepCount(old)} trin` : 'Tidligere') : '', rest: items.slice(cut), cut };
+    return { old: old.length ? finishedHtml(old, `${key}.old`, 0) : '', rest: items.slice(cut), cut };
   }
 
   function userHtml(m, extra = '') {
@@ -253,8 +256,7 @@
       }, cwd) || '';
       const final = items.findLast((p) => p.t === 'text');
       const answer = final?.text || '';
-      // Kopien har al tekst, der står fremme. Noter, der er foldet væk, er ikke med.
-      const copy = items.filter((p) => p.t === 'text' && (p === final || !isNote(p) || p.text.includes('⚠️'))).map((p) => p.text).join('\n\n');
+      const copy = items.filter((p) => p.t === 'text' && (p === final || !isAside(p) || p.text.includes('⚠️'))).map((p) => p.text).join('\n\n');
       const told = !going && body.includes(`Arbejdede i ${time(ms)}`); // står tiden over svaret, gentages den ikke under det
       const facts = [last.stopped ? 'Stoppet' : '', ms && !told ? time(ms) : '', changed ? '' : by.model].filter(Boolean).join(' · ');
       const newest = end === messages.length - 1 && !run;

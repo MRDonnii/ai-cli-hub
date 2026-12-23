@@ -83,7 +83,8 @@ def _known_to_app(path: Path | None) -> bool:
 
 def _start_ticks(pid: int) -> str:
     try:
-        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return "" if fields[0] == "Z" else fields[19]  # Z: stoppet, men ikke ryddet op endnu
     except (OSError, IndexError):
         return ""
 
@@ -147,6 +148,7 @@ class Turn:
         self.stderr = _Lines()
         self.returncode: int | None = None
         self.ended = asyncio.Event()
+        self.in_app = False  # Claude-appen er gået videre med samtalen, og svaret kommer derfra
 
     @property
     def pid(self) -> int:
@@ -215,6 +217,9 @@ class _Live:
     def _send(self, message: dict[str, Any]) -> None:
         if self.proc and self.proc.stdin and not self.proc.stdin.is_closing():
             self.proc.stdin.write(json.dumps(message, ensure_ascii=False).encode() + b"\n")
+
+    def ask(self, name: str, request: dict[str, Any]) -> None:
+        self._send({"type": "control_request", "request_id": f"{name}-{uuid.uuid4().hex}", "request": request})
 
     def say(self, turn: Turn) -> None:
         self.turn = turn
@@ -310,6 +315,8 @@ class _Live:
             res = ev.get("response") or {}
             if res.get("request_id") == "app":
                 _remember(self, res)
+            elif str(res.get("request_id")).startswith("valg-") and res.get("subtype") != "success":
+                self.args = []  # Claude tog ikke imod valget. Så startes den forfra med det ved næste besked
             return
         if kind == "command_lifecycle":
             command = str(ev.get("command_uuid") or "")
@@ -532,17 +539,56 @@ async def start_turn(chat: dict[str, Any], account: str, cmd: list[str], cwd: st
         _live[chat_id] = live
     turn = Turn(live, text)
     live.say(turn)
+    if not live.ours:
+        live.tasks.append(asyncio.create_task(_give_way(live, turn)))
     return turn
 
 
-def set_model(chat_id: str, account: str, model: str) -> None:
-    """Skifter model i den Claude, der allerede har samtalen, så Claude-appen viser det samme med det samme."""
+async def _give_way(live: _Live, turn: Turn) -> None:
+    """Skrives der i Claude-appen midt i hubbens svar, starter appen sin egen Claude på samtalen. Så stopper hubbens, for ellers
+    arbejder to på det samme uden at vide det. Den i appen har alt det, der er lavet, og hubben følger den."""
+    while turn.returncode is None:
+        await asyncio.sleep(1)
+        other = await asyncio.to_thread(open_elsewhere, live.config, live.sid)
+        if other and other.get("status") == "busy" and turn.returncode is None:
+            turn.in_app = True
+            live.turn = None
+            turn.finish(0)
+            await live.close(force=True)
+            return
+
+
+_ULTRACODE = ["--settings", '{"ultracode":true}']
+
+
+def choice(model: str, effort: str, ultracode: bool) -> list[str]:
+    """Model, indsats og Ultracode, som Claude startes med. De tre er uafhængige af hinanden."""
+    return [*(["--model", model] if model else []), *(["--effort", effort] if effort else []), *(_ULTRACODE if ultracode else [])]
+
+
+def set_choice(chat_id: str, account: str, model: str, effort: str, ultracode: bool) -> None:
+    """Skifter model, indsats og Ultracode i den Claude, der allerede har samtalen, så Claude-appen viser det samme med det samme."""
     live = _live.get(chat_id)
     if not live or live.account != account or not live.idle.is_set() or "--model" not in live.args or not model:
         return
-    live._send({"type": "control_request", "request_id": f"model-{uuid.uuid4().hex}", "request": {"subtype": "set_model", "model": model}})
-    i = live.args.index("--model") + 1
-    live.args = [*live.args[:i], model, *live.args[i + 1:]]
+    at = end = live.args.index("--model")
+    while end < len(live.args) and live.args[end] in ("--model", "--effort", "--settings"):
+        end += 2
+    old, new = live.args[at:end], choice(model, effort, ultracode)
+    if old == new:
+        return
+    if old[1] != model:
+        live.ask("valg", {"subtype": "set_model", "model": model})
+    if old[2:] != new[2:]:
+        # Samlet, for Claude slår selv Ultracode fra, når indsatsen ændres alene.
+        live.ask("valg", {"subtype": "apply_flag_settings", "settings": {"effortLevel": effort or None, "ultracode": ultracode}})
+    live.args = [*live.args[:at], *new, *live.args[end:]]
+    from app.chat_manager import CHAT_LOCK, load_chat, save_changes
+
+    with CHAT_LOCK:  # så den også starter med de rigtige valg efter en genstart af hubben
+        app = (load_chat(chat_id) or {}).get("app")
+        if app:
+            save_changes(chat_id, {"app": {**app, "args": live.args}})
 
 
 async def stop_current(chat_id: str) -> None:

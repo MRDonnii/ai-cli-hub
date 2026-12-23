@@ -241,7 +241,7 @@
     moreMenu.append(btn('sh-row', 'Find i samtalen', null, () => window.__find.open()), pinRow, btn('sh-row', 'Flyt til projekt', null, () => window.__pages.moveMenu(under(moreBtn), st.activeChat)), el('hr', ''),
       asRow('chat-quota-btn', 'Forbrug lige nu'), asRow('chat-open-term-btn', 'Åbn mappen i terminal'), asRow('chat-export-btn', 'Hent samtalen'),
       el('hr', ''), awayRow, btn('sh-row', 'Slet', null, () => window.__away.remove(live() || st.activeChat)));
-    const selects = Object.fromEntries(['project-sel', 'provider', 'model', 'effort', 'mode', 'cwd'].map((k) => [k, $(`chat-${k}`)]));
+    const selects = Object.fromEntries(['project-sel', 'provider', 'model', 'effort', 'ultracode', 'mode', 'cwd'].map((k) => [k, $(`chat-${k}`)]));
     const surfaceSwitch = $('chat-surface');
     const teamBtn = asRow('chat-team-btn', 'Flere agenter på opgaven');
     const allBtn = asRow('chat-raad-btn', 'Spørg alle');
@@ -269,7 +269,7 @@
     const plusWrap = el('div', 'sh-pop', plus, plusMenu);
     menu(plus, plusMenu);
 
-    const labels = { provider: 'Agent', model: 'Model', effort: 'Grundighed', mode: 'Tilladelser', 'project-sel': 'Projekt', cwd: 'Mappe' };
+    const labels = { provider: 'Agent', model: 'Model', effort: 'Grundighed', ultracode: 'Ultracode', mode: 'Tilladelser', 'project-sel': 'Projekt', cwd: 'Mappe' };
     Object.entries(selects).forEach(([k, s]) => { s.className = `sh-select sh-${k}`; s.setAttribute('aria-label', labels[k]); s.removeAttribute('title'); });
     [...selects.mode.options].forEach((o) => { o.textContent = MODES[o.value]?.[0] || o.textContent; });
 
@@ -375,7 +375,7 @@
     plan: ['Kun plan', 'Ændrer ingenting'],
     manual: ['Spørger først', 'Du siger ja til hver ting'],
   };
-  const EFFORTS = { low: 'Lav', medium: 'Mellem', high: 'Høj', xhigh: 'Ekstra', max: 'Maks', ultracode: 'Ultracode', ultra: 'Ultra', persistent: 'Vedholdende' };
+  const EFFORTS = { low: 'Lav', medium: 'Mellem', high: 'Høj', xhigh: 'Ekstra', max: 'Maks', ultra: 'Ultra', persistent: 'Vedholdende' };
   const agentName = (p) => String(p.chat_name || p.name).replace(/^[^\p{L}]+/u, '').replace(/^Auto.*/, 'Auto').replace(/ \(Konto (\d)\)/, ' $1');
   // "Smart (vælg bedste):" bliver til navn og forklaring, og "gpt-6-mini" til "GPT-6 Mini"
   function modelName(text = '') {
@@ -695,6 +695,12 @@
       }));
       return el('section', '', el('h3', '', 'Dine valg'), list);
     }
+    function ultracodeRow() {
+      const on = selects.ultracode.value === 'on';
+      const box = window.__ui.toggle(on, 'Ultracode', () => { choose(selects.ultracode, on ? '' : 'on'); paintPick(); });
+      box.dataset.v = 'ultracode';
+      return el('section', '', el('label', 'sh-ultra', el('span', '', el('b', '', 'Ultracode'), el('small', '', 'Claude sætter selv flere agenter i gang')), box));
+    }
     function paintPick() {
       const chat = root.classList.contains('chat-surface'), at = document.activeElement?.dataset?.v, scroll = pick.querySelector('.sh-list')?.scrollTop;
       const agents = st.catalog.providers.filter((p, _, all) => p.connected || p.id === selects.provider.value || !all.some((x) => x.connected));
@@ -703,7 +709,8 @@
         chat ? el('p', 'sh-hint', 'Almindelig samtale uden adgang til filer og servere') : '',
         group('sh-seg', 'Agent', selects.provider, agents.map((p) => [p.id, agentName(p)])),
         group('sh-list', 'Model', selects.model, [...selects.model.options].map((o) => [o.value, ...modelName(o.textContent)])),
-        selects.effort.disabled ? '' : group('sh-seg', 'Indsats', selects.effort, values(selects.effort).filter((v) => !chat || v !== 'ultracode').map((v) => [v, EFFORTS[v] || v])),
+        selects.effort.disabled ? '' : group('sh-seg', 'Indsats', selects.effort, values(selects.effort).map((v) => [v, EFFORTS[v] || v])),
+        selects.ultracode.disabled ? '' : ultracodeRow(),
         chat ? '' : group('sh-seg', 'Tilladelser', selects.mode, values(selects.mode).map((v) => [v, ...(MODES[v] || [v])])),
       );
       const models = pick.querySelector('.sh-list');
@@ -737,11 +744,12 @@
       const model = selects.model.selectedOptions[0];
       const parts = [model ? modelName(model.textContent)[0] : ''];
       if (!selects.effort.disabled && selects.effort.value) parts.push(EFFORTS[selects.effort.value] || selects.effort.value);
+      if (!selects.ultracode.disabled && selects.ultracode.value) parts.push('Ultracode');
       setText(chip.firstChild, parts.filter(Boolean).join(' · ') || 'Vælg');
       if (!phone.matches && !choices.classList.contains('hidden')) paintPick();
     }
     const chipWatch = new MutationObserver(syncChip);
-    [selects.provider, selects.model, selects.effort].forEach((s) => {
+    [selects.provider, selects.model, selects.effort, selects.ultracode].forEach((s) => {
       chipWatch.observe(s, { childList: true });
       s.addEventListener('change', syncChip);
     });

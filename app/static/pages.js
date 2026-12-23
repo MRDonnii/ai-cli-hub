@@ -92,7 +92,7 @@
     const last = S.chats.find((c) => c.surface !== 'chat' && c.message_count) || {};
     const opts = {
       provider: window.__agentFor(last.provider || 'claude-primary'), model: last.model || '', effort: last.effort || 'medium', mode: last.mode || 'auto',
-      cwd: S.chatProjects.find((p) => p.id === projectId)?.cwd || last.cwd || '', project_id: projectId, surface: 'agent',
+      cwd: S.chatProjects.find((p) => p.id === projectId)?.cwd || last.cwd || '', project_id: projectId, surface: 'agent', ultracode: false,
     };
     const empty = S.chats.find((c) => !used(c) && (c.title || 'Ny opgave') === 'Ny opgave' && (c.project_id || '') === projectId);
     try {

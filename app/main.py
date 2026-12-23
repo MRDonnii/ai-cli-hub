@@ -42,6 +42,7 @@ from app.auth import (
     verify_credentials,
 )
 from app.chat_manager import (
+    choice_of,
     CHAT_LOCK,
     cancel_and_wait,
     cancel_chat,
@@ -304,6 +305,7 @@ class CreateChatBody(BaseModel):
     mode: str = "auto"
     project_id: str = ""
     surface: str = "agent"
+    ultracode: bool = False
 
 
 class UpdateChatBody(BaseModel):
@@ -316,6 +318,7 @@ class UpdateChatBody(BaseModel):
     project_id: str | None = None
     surface: str | None = None
     pinned: bool | None = None
+    ultracode: bool | None = None
 
 
 class ChatMessageBody(BaseModel):
@@ -754,6 +757,7 @@ async def api_chats_create(body: CreateChatBody, request: Request, _user: str = 
         mode=body.mode,
         project_id=body.project_id,
         surface=body.surface,
+        ultracode=body.ultracode,
     )
     guests.created(request, chat["id"])
     return {"chat": chat}
@@ -885,9 +889,10 @@ async def api_chats_patch(chat_id: str, body: UpdateChatBody, _user: str = Depen
             project_id=body.project_id,
             surface=body.surface,
             pinned=body.pinned,
+            ultracode=body.ultracode,
         )
-        if body.model:
-            claude_live.set_model(chat_id, str(chat.get("provider") or ""), body.model)
+        if body.model or body.effort is not None or body.ultracode is not None:
+            claude_live.set_choice(chat_id, str(chat.get("provider") or ""), *await asyncio.to_thread(choice_of, chat))
         return {"chat": chat}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

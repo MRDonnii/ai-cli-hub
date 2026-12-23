@@ -116,6 +116,7 @@ def count_pick(provider: str, model: str, effort: str) -> None:
     """Tæller hver sendt besked på kombinationen af agent, model og indsats."""
     if not provider or not model:
         return
+    effort = "xhigh" if effort == "ultracode" else effort
     try:
         _count(provider, model, effort)
     except OSError:
@@ -139,7 +140,12 @@ def top_picks(data: dict[str, Any]) -> list[dict[str, Any]]:
     """Fastgjorte først (i den rækkefølge de blev fastgjort), derefter de mest brugte. Højst fire."""
     picks = [{"key": k, **v} for k, v in data["favorites"].items()]
     picks.sort(key=lambda p: (not p["pin"], p["pin"], -p["n"], -p.get("last", 0)))
-    return picks[:4]
+    # Ultracode var et trin på indsatsen før 4.20. De gamle valg kan nu være ens med et andet.
+    shown = {}
+    for p in picks:
+        p["effort"] = "xhigh" if p["effort"] == "ultracode" else p["effort"]
+        shown.setdefault((p["provider"], p["model"], p["effort"]), p)
+    return list(shown.values())[:4]
 
 
 def decorate(chats: list[dict[str, Any]]) -> list[dict[str, Any]]:

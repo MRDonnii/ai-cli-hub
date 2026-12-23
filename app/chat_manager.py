@@ -269,7 +269,7 @@ def _find_bin(name: str) -> str:
     return shutil.which(name) or name
 
 
-_EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max", "ultracode", "ultra", "persistent"]
+_EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
 
 
 _LOGIN_FILES = {
@@ -644,6 +644,11 @@ def _fit_effort(pid: str, model: str, effort: str) -> str:
     return min(allowed, key=lambda e: abs(_EFFORT_ORDER.index(e) - at) if e in _EFFORT_ORDER else 99)
 
 
+def can_ultracode(pid: str, model: str) -> bool:
+    """Ultracode findes kun hos Claude, og kun på de modeller, der kan bruge det."""
+    return any(m["id"] == model and m.get("ultracode") for m in _provider(pid).get("models") or [])
+
+
 def _build_catalog(found: dict[str, Any]) -> dict[str, Any]:
     known = [_claude_entry(*m) for m in _CLAUDE_KNOWN]
     claude_models = {a: found.get(a) or found.get("claude-primary") or known for a in ("claude-primary", "claude-secondary")}
@@ -720,10 +725,9 @@ def _build_catalog(found: dict[str, Any]) -> dict[str, Any]:
         ]
     }
     for prov in catalog["providers"]:
-        if prov["id"].startswith("claude"):  # Ultracode: Claudes egen "brug flere agenter"-indstilling, som et trin over Maks
-            for entry in [prov, *prov["models"]]:
-                if "xhigh" in (entry.get("efforts") or []) and "ultracode" not in entry["efforts"]:
-                    entry["efforts"] = [*entry["efforts"], "ultracode"]
+        if prov["id"].startswith("claude"):  # Ultracode (Claude sætter selv flere agenter i gang) slås til oven på indsatsen
+            for entry in prov["models"]:
+                entry["ultracode"] = "xhigh" in (entry.get("efforts") or [])
         prov["connected"] = prov["id"] == "auto" or provider_connected(prov["id"])
         prov["chat_name"] = {"claude-primary": "Claude", "claude-secondary": account_names.full("Claude", "claude-secondary"), "codex": "ChatGPT", "codex-2": account_names.full("ChatGPT", "codex-2"), "agy": "Gemini"}.get(prov["id"], prov["name"])
         # Antigravity har også agent-modeller og Claude. De hører ikke til i Gemini-chatten.
@@ -753,7 +757,10 @@ def load_chat(chat_id: str) -> dict[str, Any] | None:
     p = _chat_path(chat_id)
     if not p.exists():
         return None
-    return json.loads(p.read_text(encoding="utf-8"))
+    chat = json.loads(p.read_text(encoding="utf-8"))
+    if chat.get("effort") == "ultracode":  # før 4.20 var Ultracode et trin på indsatsen
+        chat.update(effort="xhigh", ultracode=True)
+    return chat
 
 
 # Holdes kun, mens en samtale læses, ændres og gemmes, så to ændringer på samme tid ikke fortryder hinanden.
@@ -903,7 +910,7 @@ def _list_rows() -> list[dict[str, Any]]:
                     "provider": c.get("provider", "claude-primary"),
                     "by": answered_by(c),
                     "model": c.get("model", ""),
-                    "effort": c.get("effort", "medium"),
+                    "effort": "xhigh" if c.get("effort") == "ultracode" else c.get("effort", "medium"),
                     "mode": c.get("mode", "auto"),
                     "surface": c.get("surface", "agent"),
                     "project_id": c.get("project_id", ""),
@@ -957,6 +964,7 @@ def create_chat(
     mode: str = "auto",
     project_id: str = "",
     surface: str = "agent",
+    ultracode: bool = False,
 ) -> dict[str, Any]:
     now = int(time.time())
     cid = secrets.token_hex(6)
@@ -967,7 +975,8 @@ def create_chat(
         "cwd": target_cwd,
         "provider": provider,
         "model": model or "",
-        "effort": effort or "medium",
+        "effort": "xhigh" if effort == "ultracode" else effort or "medium",
+        "ultracode": ultracode or effort == "ultracode",
         "mode": mode or "auto",
         "surface": "chat" if surface == "chat" else "agent",
         "project_id": project_id or "",
@@ -992,7 +1001,10 @@ def update_chat_settings(
     project_id: str | None = None,
     surface: str | None = None,
     pinned: bool | None = None,
+    ultracode: bool | None = None,
 ) -> dict[str, Any]:
+    if effort == "ultracode":  # en side, der blev åbnet før 4.20
+        effort, ultracode = "xhigh", True
     with CHAT_LOCK:
         chat = load_chat(chat_id)
         if not chat:
@@ -1011,6 +1023,8 @@ def update_chat_settings(
             chat["model_picked_at"] = int(time.time())
         if effort is not None:
             chat["effort"] = effort
+        if ultracode is not None:
+            chat["ultracode"] = ultracode
         if mode is not None and mode in ("auto", "accept-edits", "plan", "manual"):
             chat["mode"] = mode
         if surface in ("agent", "chat"):
@@ -1020,10 +1034,17 @@ def update_chat_settings(
                 chat["project_manual"] = True
             chat["project_id"] = project_id
         # At fastgøre en samtale gør den ikke nyere
-        if any(v is not None for v in (title, cwd, provider, model, effort, mode, project_id, surface)):
+        if any(v is not None for v in (title, cwd, provider, model, effort, mode, project_id, surface, ultracode)):
             chat["updated_at"] = int(time.time())
         _save_chat(chat)
         return chat
+
+
+def choice_of(chat: dict[str, Any]) -> tuple[str, str, bool]:
+    """Samtalens model, indsats og Ultracode, sådan som de kan bruges sammen."""
+    provider, model = str(chat.get("provider") or ""), str(chat.get("model") or "")
+    ultracode = bool(chat.get("ultracode")) and chat.get("surface") != "chat" and can_ultracode(provider, model)
+    return model, _fit_effort(provider, model, str(chat.get("effort") or "")), ultracode
 
 
 def answered_by(chat: dict[str, Any]) -> str:
@@ -1336,8 +1357,9 @@ async def stream_chat_turn(
     if merging:
         active_surface = "chat"  # et samlet svar er kun tekst
     is_chat = active_surface == "chat"
-    if is_chat and effort == "ultracode":
-        effort = "xhigh"  # Ultracode er kun for Claude Code
+    ultracode = bool(chat.get("ultracode")) or active_effort == "ultracode"
+    if active_effort == "ultracode":  # en besked fra før 4.20, fx i køen
+        active_effort = "xhigh"
     # Chat og agent har hver deres samtale hos udbyderen, så agentens adgang aldrig følger med over i chatten.
     sessions_key = "chat_sessions" if is_chat else "provider_sessions"
     chat_cwd = cwd if (cwd and Path(cwd).is_dir()) else chat.get("cwd", str(HOME / "projects"))
@@ -1502,12 +1524,7 @@ async def stream_chat_turn(
             cmd.extend(["--permission-mode", "default"])
         if existing_session_id and not switched_provider:
             cmd.extend(["--resume", existing_session_id])
-        if active_model:
-            cmd.extend(["--model", active_model])
-        if active_effort == "ultracode":
-            cmd.extend(["--effort", "xhigh", "--settings", '{"ultracode":true}'])
-        elif active_effort:
-            cmd.extend(["--effort", active_effort])
+        cmd.extend(claude_live.choice(active_model, active_effort, ultracode and not is_chat and can_ultracode(active_provider, active_model)))
         cmd.extend(["--append-system-prompt", about])
         cmd.extend(["--", final_prompt])  # "--", så en besked må begynde med en bindestreg
 
@@ -1762,7 +1779,7 @@ async def stream_chat_turn(
             save_changes(chat_id, {"owned_uids": chat["owned_uids"], sessions_key: ps})
 
     async def _execute_turn_bg() -> None:
-        nonlocal used_model
+        nonlocal used_model, thought
         full_text = ""
         tools_log: list[dict[str, Any]] = []
         new_session_id = existing_session_id
@@ -1952,6 +1969,14 @@ async def stream_chat_turn(
                                 _push_run_task(cat_label, st_txt, icon=icon, name=tname, detail=tinp[:140])
                                 _show_part(story.begin(str(blk.get("id") or ""), tname, blk.get("input")))
                                 _broadcast({"type": "tool", "tool": titem})
+                            elif flow.said(blk):
+                                note = flow.said(blk)
+                                chunk = ("\n\n" if full_text and not full_text.endswith("\n") else "") + note
+                                full_text += chunk
+                                story.text(chunk)
+                                thought = thought.replace(note, "")  # står nu i svaret, ikke også under tankerne
+                                run_state["partial_text"] = full_text[-12000:]
+                                _broadcast({"type": "delta", "text": chunk})
                             elif btype == "text" and blk.get("text") and not full_text:
                                 full_text = blk["text"]
                                 story.text(full_text)
@@ -2103,14 +2128,15 @@ async def stream_chat_turn(
                 story.text(note_txt)
                 _broadcast({"type": "delta", "text": note_txt})
 
-            if is_chat and not full_text and rc == 0:
+            in_the_app = getattr(proc, "in_app", False)
+            if is_chat and not full_text and rc == 0 and not in_the_app:
                 full_text = "Der kom intet svar. Skulle der bruges en fil eller et system, så skift til Agent under skrivefeltet."
                 story.text(full_text)
                 _broadcast({"type": "delta", "text": full_text})
 
             asst_msg, saved = _save_answer(**({"failed": True} if failed else {}))
             _broadcast({"type": "done", "message": asst_msg, "title": saved["title"], "failed": failed})
-            if not chat.get("sync_hidden"):
+            if not chat.get("sync_hidden") and not in_the_app:
                 None if saved.get("guest") else push.answer_done(chat_id, saved["title"], asst_msg, failed=failed)
         except asyncio.CancelledError:
             if proc and proc.returncode is None:

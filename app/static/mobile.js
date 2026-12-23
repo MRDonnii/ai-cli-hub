@@ -804,7 +804,7 @@
   }
 
   // --- Model og indsats ---
-  const EFFORT = { low: 'Lav', medium: 'Mellem', high: 'Høj', xhigh: 'Ekstra høj', max: 'Maks', ultracode: 'Ultracode', ultra: 'Ultra', persistent: 'Vedholdende' };
+  const EFFORT = { low: 'Lav', medium: 'Mellem', high: 'Høj', xhigh: 'Ekstra høj', max: 'Maks', ultra: 'Ultra', persistent: 'Vedholdende' };
   const effortName = (v) => EFFORT[v] || v;
   const chipName = el('span', 'mb-chip-t');
   const chipGauge = el('span', 'mb-gauge');
@@ -825,7 +825,7 @@
 
   function effortSlider() {
     const sel = $('chat-effort');
-    const all = [...sel.options].map((o) => o.value).filter((v) => v !== 'ultracode' || !root.classList.contains('chat-surface'));
+    const all = [...sel.options].map((o) => o.value);
     if (sel.disabled || all.length < 2) return null;
     const value = el('strong', '', effortName(sel.value));
     const track = el('div', 'mb-track', el('i', 'mb-fill'), ...all.map((_, i) => { const d = el('i', 'mb-stop'); d.style.left = `${(i / (all.length - 1)) * 100}%`; return d; }), el('i', 'mb-knob'));
@@ -862,6 +862,13 @@
     });
     paint();
     return el('div', 'mb-group', el('div', 'mb-effort-h', el('h3', '', 'Indsats'), value), el('div', 'mb-list mb-effort', slider, el('div', 'mb-ends', el('span', '', 'Hurtigst'), el('span', '', 'Grundigst'))));
+  }
+
+  function ultracodeRow() {
+    const sel = $('chat-ultracode');
+    if (sel.disabled) return null;
+    const box = window.__ui.toggle(sel.value === 'on', 'Ultracode', () => { setSelect('chat-ultracode', box.checked ? 'on' : ''); paintChip(); });
+    return el('div', 'mb-group', el('div', 'mb-list', el('label', 'mb-row mb-ultra', el('span', 'mb-row-t', 'Ultracode', el('small', '', 'Claude sætter selv flere agenter i gang')), box)));
   }
 
   // Telefonens egen vælger ligger usynlig oven på rækken
@@ -913,6 +920,7 @@
             group('Model', ...models.map((o) => row({ text: o.textContent.replace(/^Claude (?=.)/, '').trim(), check: o.value === $('chat-model').value, run: () => { setSelect('chat-model', o.value); again(); } })),
               models.length < options.length && row({ text: 'Flere modeller', quiet: true, run: () => { allModels = true; again(); } })),
             effortSlider(),
+            ultracodeRow(),
             group('', !chat && pickRow('shield', 'Tilladelser', 'chat-mode', again), pickRow('projects', 'Projekt', 'chat-project-sel', again), !chat && pickRow('folder', 'Mappe', 'chat-cwd', again)),
           ].filter(Boolean));
           content.scrollTop = y;

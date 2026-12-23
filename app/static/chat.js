@@ -248,7 +248,6 @@
     medium: 'Medium',
     high: 'High',
     xhigh: 'XHigh',
-    ultracode: 'Ultracode',
     max: 'Max',
     ultra: 'Ultra',
     persistent: 'Persistent',
@@ -280,6 +279,9 @@
     if (!eSel || !prov) return;
     const modelObj = (prov.models || []).find((m) => m.id === modelId);
     const efforts = Array.isArray(modelObj?.efforts) ? modelObj.efforts : (prov.efforts || []);
+    // Ultracode er sit eget valg oven på indsatsen. Valget huskes, mens man er forbi en model, der ikke har det.
+    const uSel = $('chat-ultracode');
+    uSel.hidden = uSel.disabled = surface === 'chat' || !modelObj?.ultracode;
     const defEffort = (modelObj && Object.prototype.hasOwnProperty.call(modelObj, 'default_effort'))
       ? modelObj.default_effort
       : (prov.default_effort || efforts[0] || '');
@@ -299,7 +301,7 @@
     const pref = String(preferredEffort || '').toLowerCase();
     if (pref && efforts.includes(pref)) {
       eSel.value = pref;
-    } else if (['max', 'ultracode', 'ultra', 'persistent', 'xhigh'].includes(pref)) {
+    } else if (['max', 'ultra', 'persistent', 'xhigh'].includes(pref)) {
       eSel.value = ['xhigh', 'high', 'medium', 'low'].find((x) => efforts.includes(x)) || defEffort || efforts[0];
     } else if (pref === 'high') {
       eSel.value = ['high', 'xhigh', 'medium', 'low'].find((x) => efforts.includes(x)) || defEffort || efforts[0];
@@ -309,6 +311,10 @@
       eSel.value = (defEffort && efforts.includes(defEffort)) ? defEffort : efforts[0];
     }
   }
+
+  // Sættes før de andre valg, så knappen under feltet tegnes med det rigtige.
+  const showUltracode = (on) => { $('chat-ultracode').value = on ? 'on' : ''; };
+  const wantsUltracode = () => $('chat-ultracode').value === 'on';
 
   function populateModelSelectors(selectedProvider, selectedModel, selectedEffort) {
     const pSel = $('chat-provider');
@@ -627,7 +633,7 @@
     const effort = $('chat-effort')?.value || 'medium';
     const mode = $('chat-mode')?.value || 'auto';
     const cwd = p?.cwd || $('chat-cwd')?.value || '/home/aihub/projects';
-    const id = await reuseOrCreateChat({ provider, model, effort, mode, cwd, project_id: projId, surface });
+    const id = await reuseOrCreateChat({ provider, model, effort, mode, cwd, project_id: projId, surface, ultracode: false });
     await loadChats();
     await window.__openChat(id);
     $('chat-input')?.focus();
@@ -699,6 +705,7 @@
     // Er samtalen allerede åben, kan man have valgt en anden model til den næste besked. Det valg bliver stående.
     if (prevCid !== cid || !auto) {
       showSurface(data.chat.surface);
+      showUltracode(data.chat.ultracode);
       populateModelSelectors(data.chat.provider, data.chat.model, data.chat.effort);
       populateChatProjects(data.chat.cwd);
       if ($('chat-mode')) $('chat-mode').value = data.chat.mode || 'auto';
@@ -734,6 +741,7 @@
   window.__homeSurface = homeSurface;
   function useHomePick() {
     const pick = savedPick() || chatState.chats[0];
+    showUltracode(false); // gælder kun den samtale, det er slået til i, ligesom hos Claude
     if (onPhone()) showSurface(homeSurface());
     if (!pick || !chatState.catalog.providers.length) return;
     if (!onPhone()) showSurface(pick.surface);
@@ -849,7 +857,7 @@
     const project_id = $('chat-project-sel')?.value || '';
     const cwd = $('chat-cwd')?.value || '/home/aihub/projects';
     // En besked fra forsiden må ikke havne oven i en kladde, der ligger i en tom samtale.
-    const id = await reuseOrCreateChat({ provider, model, effort, mode, project_id, cwd, surface }, atHome);
+    const id = await reuseOrCreateChat({ provider, model, effort, mode, project_id, cwd, surface, ultracode: atHome && wantsUltracode() }, atHome);
     await loadChats();
     await window.__openChat(id);
     $('chat-input')?.focus();
@@ -1887,6 +1895,12 @@
     }
   });
 
+  $('chat-ultracode').addEventListener('change', () => {
+    const ultracode = wantsUltracode();
+    if (chatState.activeChat) chatState.activeChat.ultracode = ultracode;
+    if (chatState.activeChatId) api(`/api/chats/${chatState.activeChatId}`, { method: 'PATCH', body: JSON.stringify({ ultracode }) }).catch(() => {});
+  });
+
   $('chat-effort')?.addEventListener('change', () => {
     if (chatState.activeChat) {
       chatState.activeChat.effort = $('chat-effort').value;
@@ -2089,7 +2103,7 @@
           const was = chatState.activeChat;
           chatState.activeChat = cdata.chat;
           // Skiftet model et andet sted (fx i Claude-appen): vælgeren skal vise den samme.
-          if (was && cdata.chat.model && (was.model !== cdata.chat.model || was.effort !== cdata.chat.effort)) populateModelSelectors(cdata.chat.provider, cdata.chat.model, cdata.chat.effort);
+          if (was && cdata.chat.model && (was.model !== cdata.chat.model || was.effort !== cdata.chat.effort || Boolean(was.ultracode) !== Boolean(cdata.chat.ultracode))) showUltracode(cdata.chat.ultracode), populateModelSelectors(cdata.chat.provider, cdata.chat.model, cdata.chat.effort);
           chatState.sigs[cid] = cdata.sig;
           chatState.lastMsgCountByChat[cid] = cdata.chat.messages?.length || 0;
           changed = true;

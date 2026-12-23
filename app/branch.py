@@ -443,6 +443,7 @@ def api_branch(chat_id: str, body: PointBody, _user: str = Depends(get_current_u
     new = chats.create_chat(
         title=title, cwd=chat.get("cwd"), provider=by.get("provider") or chat["provider"], model=by.get("model") or chat.get("model"),
         effort=chat.get("effort", ""), mode=chat.get("mode", ""), project_id=chat.get("project_id", ""), surface=chat.get("surface", "agent"),
+        ultracode=bool(chat.get("ultracode")),
     )
 
     def bring(files: list[dict[str, Any]]) -> list[dict[str, Any]]:
