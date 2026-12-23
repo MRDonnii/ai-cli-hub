@@ -277,6 +277,17 @@ planned_chats: dict[str, dict[str, bool]] = {}
 NOTHING = "Intet at melde"
 
 
+async def tell(title: str, body: str) -> None:
+    """En besked til ejerens telefoner, som ikke hører til en samtale."""
+    with _state() as data:
+        subs = list(data["subs"].values())
+    for one in subs:
+        try:
+            await _post(one, {"title": title, "body": body, "chat": ""}, "gaest")
+        except Exception as exc:
+            print(f"[AI-CLI-Hub] Beskeden kunne ikke sendes: {exc}", flush=True)
+
+
 def is_nothing(content: str) -> bool:
     """Kun når det er hele svaret. "Intet at melde på server 1. Server 2 er nede." er en besked værd."""
     return " ".join(re.findall(r"\w+", content)).lower() == NOTHING.lower()

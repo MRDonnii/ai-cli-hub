@@ -55,6 +55,12 @@ def system_prompt(provider: str) -> str:
     )
 
 
+def no_mentions(prompt: str) -> str:
+    """CLI'erne henter selv filen ind, når der står @sti i en besked, uden at spørge. Almindelig chat må ikke nå
+    serverens filer, så de snabel-a'er byttes ud med et, der kun er til at læse. Mailadresser røres ikke."""
+    return re.sub(r"(?<![A-Za-z0-9._+-])@(?=\S)", "\uff20", prompt)
+
+
 def own_files(folder: Path, attachments: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Kun filer, der er uploadet i netop denne samtale."""
     base = folder.resolve()

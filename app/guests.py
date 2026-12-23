@@ -1,0 +1,486 @@
+"""Gæsteadgang: en anden beder om lov til at bruge denne hub i nogle timer.
+
+Alt er lukket for en gæst, medmindre det står på listen herunder. Gæsten har sin egen cookie, som
+resten af hubbens login ikke kender, så glemmer en ny side at spørge her, er der lukket.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import os
+import re
+import secrets
+import threading
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Iterator
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
+
+from app.auth import SESSION_COOKIE, _check_tailscale_sso, _check_trusted_proxy, get_current_user, validate_token
+from app.chat_manager import IMAGE_EXT_RE, UPLOADS_DIR, cancel_and_wait, get_upload_path, load_chat, save_changes
+from app import push, waiting
+
+DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
+STATE_FILE = DATA_DIR / "guests.json"
+COOKIE = "ai_hub_gaest"
+SCOPE_KEY = "aihub_guest"
+HOURS = (1, 4, 8, 24, 72)
+LEVELS = ("own", "help")
+MAX_PENDING = 3
+PENDING_S = 3600  # en forespørgsel, ingen svarer på, forsvinder
+MAX_CHATS = 50
+MAX_UPLOADS = 200 * 1024 * 1024
+BODY_S = 30  # så længe må en besked være om at nå frem
+
+_lock = threading.RLock()
+_cache: tuple[tuple[int, int], dict[str, Any]] | None = None
+_asked: list[tuple[float, str]] = []
+_tasks: set[asyncio.Task] = set()
+
+
+def _read() -> dict[str, Any]:
+    global _cache
+    try:
+        st = STATE_FILE.stat()
+    except OSError:
+        return {"open": False, "guests": []}
+    key = (st.st_mtime_ns, st.st_size)
+    if not _cache or _cache[0] != key:
+        try:
+            _cache = (key, json.loads(STATE_FILE.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            return {"open": False, "guests": []}
+    return json.loads(json.dumps(_cache[1]))
+
+
+@contextmanager
+def _state() -> Iterator[dict[str, Any]]:
+    with _lock:
+        data = _read()
+        yield data
+        now = time.time()
+        data["guests"] = [g for g in data["guests"] if not (g["status"] == "pending" and now - g["created"] > PENDING_S)][-30:]
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = STATE_FILE.with_name("guests.tmp")
+        tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        tmp.replace(STATE_FILE)
+
+
+def _hash(key: str) -> str:
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
+def _by_key(key: str | None) -> dict[str, Any] | None:
+    if not key:
+        return None
+    digest = _hash(key)
+    return next((g for g in _read()["guests"] if secrets.compare_digest(g["hash"], digest)), None)
+
+
+def _live(g: dict[str, Any] | None) -> bool:
+    return bool(g) and g["status"] == "active" and g["expires"] > time.time()
+
+
+def _find(data: dict[str, Any], gid: str) -> dict[str, Any]:
+    g = next((g for g in data["guests"] if g["id"] == gid), None)
+    if not g:
+        raise HTTPException(status_code=404, detail="Gæsten findes ikke længere")
+    return g
+
+
+def _hours(n: int) -> str:
+    return "1 time" if n == 1 else f"{n} timer"
+
+
+def _note(g: dict[str, Any], text: str) -> None:
+    g["log"] = [*g.get("log", []), [int(time.time()), text]][-100:]
+
+
+def current(request: Request) -> dict[str, Any] | None:
+    """Gæsten bag kaldet, når det kommer fra en gæst. Sat af filteret, aldrig ud fra noget i selve kaldet."""
+    return request.scope.get(SCOPE_KEY)
+
+
+def may_see(request: Request, chats: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    g = current(request)
+    if not g or g["level"] == "help":
+        return chats
+    return [c for c in chats if c["id"] in g["chats"]]
+
+
+def created(request: Request, chat_id: str) -> None:
+    g = current(request)
+    if not g:
+        return
+    save_changes(chat_id, {"guest": g["id"], "guest_level": g["level"]})  # så den kan kendes og holdes i snor
+    with _state() as data:
+        mine = _find(data, g["id"])
+        mine["chats"] = [*mine["chats"], chat_id]
+        _note(mine, f"Startede en samtale ({chat_id})")
+
+
+# --- Filteret ---
+
+_CHAT = r"/api/chats/(?P<chat>[0-9a-f]{4,32})"
+_ALWAYS = [
+    ("GET", r"/|/static/[^\\]*|/gaest|/favicon\.ico|/apple-touch-icon[\w-]*\.png|/api/health|/api/auth/me"),
+    ("GET|POST", r"/api/gaest/(request|status|extend|leave)"),
+    ("GET", r"/api/(chats|chat/models)"),
+    ("POST", r"/api/chats|/api/voice/transcribe"),
+    ("GET", _CHAT + r"(/stream|/queue|/files/[\w.-]+)?"),
+    ("POST", _CHAT + r"/(message|queue|queue/[\w-]+/now|cancel|upload)"),
+    ("PATCH", _CHAT),
+    ("DELETE", _CHAT + r"/queue/[\w-]+"),
+]
+_HELP = [
+    ("GET", r"/api/(chat-projects|history)"),
+    ("POST", r"/api/history/import"),
+]
+# Siden spørger om disse ved start. En gæst får tomme svar frem for fejl.
+_EMPTY: dict[str, dict[str, Any]] = {
+    "/api/chat-projects": {"projects": []}, "/api/skills": {"skills": []}, "/api/companions": {"companions": []},
+    "/api/projects": {"projects": []}, "/api/sessions": {"sessions": []}, "/api/rc": {"services": []},
+}
+
+
+def _allowed(method: str, path: str, g: dict[str, Any]) -> bool:
+    for methods, pattern in _ALWAYS + (_HELP if g["level"] == "help" else []):
+        if method not in methods.split("|"):
+            continue
+        m = re.fullmatch(pattern, path)
+        if not m:
+            continue
+        chat = m.groupdict().get("chat")
+        return not chat or g["level"] == "help" or chat in g["chats"]
+    return False
+
+
+def _tame(path: str, method: str, body: bytes) -> bytes:
+    """Gæster med kun egne samtaler får almindelig chat: ingen filer på serveren, ingen kommandoer."""
+    try:
+        data = json.loads(body or b"{}")
+        assert isinstance(data, dict)
+    except (ValueError, AssertionError):
+        return b"{}"
+    if method == "PATCH":
+        data = {k: v for k, v in data.items() if k in ("title", "provider", "model", "effort", "pinned")}
+        return json.dumps({**data, "surface": "chat"}).encode()
+    keep = ("title", "prompt", "provider", "model", "effort", "attachments", "spoken")
+    data = {k: v for k, v in data.items() if k in keep}
+    chat = re.match(_CHAT, path)
+    if "attachments" in data:  # alt bygges forfra ud fra den gemte fil, så gæsten ikke selv bestemmer adresser og navne
+        found = []
+        for item in data["attachments"] or []:
+            if not chat or not isinstance(item, dict):
+                continue
+            name = Path(str(item.get("path") or "")).name
+            try:
+                file = get_upload_path(chat["chat"], name)
+            except (ValueError, OSError):
+                continue
+            short = name.split("_", 2)[-1]
+            found.append({"name": short, "saved_name": name, "path": str(file), "url": f"/api/chats/{chat['chat']}/files/{name}",
+                          "is_image": bool(IMAGE_EXT_RE.search(short)), "size": file.stat().st_size})
+        data["attachments"] = found
+    return json.dumps({**data, "surface": "chat"}).encode()
+
+
+def _too_much(g: dict[str, Any], method: str, path: str, request: Request) -> str:
+    if method != "POST":
+        return ""
+    if path == "/api/chats" and len(g["chats"]) >= MAX_CHATS:
+        return "Du kan ikke starte flere samtaler som gæst"
+    if path.endswith("/upload"):
+        size = request.headers.get("content-length", "")
+        used = sum(f.stat().st_size for c in g["chats"] for f in (UPLOADS_DIR / c).glob("*") if f.is_file())
+        if not size.isdigit() or used + int(size) > MAX_UPLOADS:
+            return "Der er ikke plads til flere filer som gæst"
+    return ""
+
+
+def _owner(request: Request) -> bool:
+    """Er det ejeren selv, gælder gæstecookien ikke."""
+    return bool(_check_tailscale_sso(request) or _check_trusted_proxy(request.headers) or validate_token(request.cookies.get(SESSION_COOKIE)))
+
+
+class GuestGate:
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope["type"] not in ("http", "websocket"):
+            return await self.app(scope, receive, send)
+        request = Request({**scope, "type": "http"})
+        key = request.cookies.get(COOKIE)
+        g = _by_key(key) if key else None
+        if not g or g["status"] == "pending" or _owner(request):
+            return await self.app(scope, receive, send)
+        if not _live(g):  # udløbet eller smidt ud: kun siderne til at bede om adgang igen
+            return await self.app(scope, receive, send)
+        if scope["type"] == "websocket":
+            return await send({"type": "websocket.close", "code": 4403})
+        method, path = scope["method"], scope["path"]
+        method = "GET" if method == "HEAD" else method
+        if not _allowed(method, path, g):
+            empty = _EMPTY.get(path) if method == "GET" else None
+            answer = JSONResponse(empty) if empty is not None else JSONResponse({"detail": "Det har du ikke adgang til som gæst"}, status_code=403)
+            return await answer(scope, receive, send)
+
+        full = _too_much(g, method, path, request)
+        if full:
+            return await JSONResponse({"detail": full}, status_code=413)(scope, receive, send)
+        scope = {**scope, SCOPE_KEY: g}
+        if method in ("POST", "PATCH") and re.fullmatch(r"/api/chats(/[0-9a-f]+(/(message|queue))?)?|/api/history/import", path):
+            upstream = receive
+
+            async def whole() -> bytes | None:
+                body = b""
+                while True:
+                    part = await upstream()
+                    if part["type"] != "http.request":
+                        return None
+                    body += part.get("body", b"")
+                    if len(body) > 2_000_000 or not part.get("more_body", False):
+                        return body
+
+            try:
+                body = await asyncio.wait_for(whole(), BODY_S)
+            except asyncio.TimeoutError:
+                body = None
+            if body is None:
+                return
+            if len(body) > 2_000_000:
+                return await JSONResponse({"detail": "Beskeden er for lang"}, status_code=413)(scope, receive, send)
+            # Adgangen kan være slut, mens beskeden var undervejs.
+            now = _by_key(key)
+            if not _live(now) or now["level"] != g["level"]:
+                return await JSONResponse({"detail": "Gæsteadgangen er slut"}, status_code=401)(scope, receive, send)
+            if g["level"] == "own" and path != "/api/history/import":
+                body = _tame(path, method, body)
+                scope["headers"] = [(k, v) for k, v in scope["headers"] if k not in (b"content-length", b"content-type", b"transfer-encoding")]
+                scope["headers"] += [(b"content-length", str(len(body)).encode()), (b"content-type", b"application/json")]
+            sent = False
+
+            async def replay() -> dict[str, Any]:
+                nonlocal sent
+                if sent:
+                    return await upstream()
+                sent = True
+                return {"type": "http.request", "body": body, "more_body": False}
+
+            receive = replay
+            if path.endswith(("/message", "/queue")):
+                chat_id = path.split("/")[3]
+                with _state() as data:
+                    mine = _find(data, g["id"])
+                    mine["sent"] = sorted({*mine.get("sent", []), chat_id})
+                    _note(mine, f"Skrev i en samtale ({chat_id})")
+
+        looked = time.time()
+
+        async def guarded(message: dict[str, Any]) -> None:
+            nonlocal looked
+            if message["type"] == "http.response.body":
+                if time.time() - looked > 1:
+                    looked = time.time()
+                    if not _live(_by_key(key)):
+                        raise ConnectionError("Gæsteadgangen er slut")
+                if time.time() > g["expires"] and not _live(_by_key(key)):
+                    raise ConnectionError("Gæsteadgangen er udløbet")
+            await send(message)
+
+        await self.app(scope, receive, guarded)
+
+
+# --- Slut ---
+
+async def _stop_work(g: dict[str, Any]) -> None:
+    for chat_id in g.get("sent", []):
+        try:
+            for item in list((load_chat(chat_id) or {}).get("queue") or []):
+                waiting.take(chat_id, item["id"])
+            await cancel_and_wait(chat_id)
+        except Exception as exc:  # én samtale må ikke holde de andre i gang
+            print(f"[AI-CLI-Hub] Kunne ikke stoppe gæstens samtale: {exc}", flush=True)
+
+
+async def end(gid: str, why: str, status: str = "ended") -> None:
+    with _state() as data:
+        g = _find(data, gid)
+        if g["status"] not in ("active", "pending"):
+            return
+        g.update(status=status, extend=None)
+        _note(g, why)
+    await _stop_work(g)
+
+
+async def sweep() -> None:
+    while True:
+        await asyncio.sleep(10)
+        try:
+            for g in _read()["guests"]:
+                if g["status"] == "active" and g["expires"] <= time.time():
+                    await end(g["id"], "Tiden gik ud")
+        except Exception as exc:
+            print(f"[AI-CLI-Hub] Oprydning efter gæster fejlede: {exc}", flush=True)
+
+
+# --- Gæstens side ---
+
+router = APIRouter()
+
+
+def _public(g: dict[str, Any]) -> dict[str, Any]:
+    return {k: g.get(k) for k in ("id", "name", "code", "status", "level", "expires", "extend", "created")}
+
+
+def _guest(request: Request) -> dict[str, Any]:
+    g = _by_key(request.cookies.get(COOKIE) or request.headers.get("x-gaest-key"))
+    if not g:
+        raise HTTPException(status_code=401, detail="Ingen forespørgsel")
+    return g
+
+
+@router.get("/gaest", include_in_schema=False)
+def page():
+    return FileResponse(Path(__file__).parent / "static" / "gaest.html", headers={"Cache-Control": "no-store"})
+
+
+@router.post("/api/gaest/request")
+async def request_access(body: dict[str, Any], request: Request):
+    name = re.sub(r"[^\w .-]", "", str(body.get("name") or "")).strip()[:30]
+    if not name:
+        raise HTTPException(status_code=400, detail="Skriv dit navn")
+    now = time.time()
+    who = (request.headers.get("x-forwarded-for") or (request.client.host if request.client else "")).split(",")[-1].strip()
+    with _state() as data:
+        if not data["open"]:
+            raise HTTPException(status_code=403, detail="Denne hub tager ikke imod gæster lige nu")
+        _asked[:] = [(t, ip) for t, ip in _asked if now - t < 3600]
+        if len(_asked) >= 15 or sum(ip == who for _t, ip in _asked) >= 5 or sum(g["status"] == "pending" and now - g["created"] <= PENDING_S for g in data["guests"]) >= MAX_PENDING:
+            raise HTTPException(status_code=429, detail="Der er for mange forespørgsler. Prøv igen senere")
+        _asked.append((now, who))
+        key = secrets.token_urlsafe(32)
+        g = {"id": secrets.token_hex(6), "name": name, "code": f"{secrets.randbelow(10000):04d}", "hash": _hash(key),
+             "status": "pending", "level": "own", "created": int(now), "expires": 0, "extend": None, "chats": [], "sent": [], "log": []}
+        data["guests"].append(g)
+    task = asyncio.create_task(push.tell("Nogen vil låne din hub", f"{name} beder om adgang. Kode {g['code']}"))
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
+    return {"key": key, "code": g["code"]}
+
+
+@router.get("/api/gaest/status")
+def status(request: Request, response: Response):
+    g = _guest(request)
+    key = request.headers.get("x-gaest-key")
+    if key and _live(g):
+        https = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
+        response.set_cookie(COOKIE, key, max_age=max(HOURS) * 3600 * 4, httponly=True, samesite="lax", secure=https, path="/")
+    out = _public(g)
+    if g["status"] == "active" and not _live(g):
+        out["status"] = "ended"
+    return out
+
+
+@router.post("/api/gaest/extend")
+def ask_extend(body: dict[str, Any], request: Request):
+    hours = int(body.get("hours") or 0)
+    g = _guest(request)
+    if not _live(g) or hours not in HOURS:
+        raise HTTPException(status_code=400, detail="Der kan ikke søges om forlængelse")
+    with _state() as data:
+        mine = _find(data, g["id"])
+        mine["extend"] = hours
+        _note(mine, f"Søgte om {_hours(hours)} mere")
+    return {"ok": True}
+
+
+@router.post("/api/gaest/leave")
+async def leave(request: Request, response: Response):
+    g = _guest(request)
+    await end(g["id"], "Gæsten gik selv")
+    response.delete_cookie(COOKIE, path="/")
+    return {"ok": True}
+
+
+# --- Ejerens side ---
+
+def _only_owner(request: Request, user: str = Depends(get_current_user)) -> str:
+    if current(request):
+        raise HTTPException(status_code=403, detail="Kun hubbens ejer")
+    return user
+
+
+@router.get("/api/guests")
+def owner_list(_user: str = Depends(_only_owner)):
+    data = _read()
+    now = time.time()
+    out = []
+    for g in reversed(data["guests"]):
+        if g["status"] == "pending" and now - g["created"] > PENDING_S:
+            continue
+        log = []
+        for at, text in g.get("log", [])[-30:]:
+            m = re.search(r" \(([0-9a-f]+)\)$", text)
+            title = (load_chat(m[1]) or {}).get("title") if m else None
+            log.append([at, f"{text[:m.start()]}: {title}" if m and title else text])
+        row = {**_public(g), "log": log}
+        if row["status"] == "active" and not _live(g):
+            row["status"] = "ended"
+        out.append(row)
+    return {"open": data["open"], "guests": out, "now": int(now)}
+
+
+@router.post("/api/guests/settings")
+async def owner_settings(body: dict[str, Any], _user: str = Depends(_only_owner)):
+    with _state() as data:
+        data["open"] = bool(body.get("open"))
+    return {"open": data["open"]}
+
+
+@router.post("/api/guests/{gid}/approve")
+def approve(gid: str, body: dict[str, Any], _user: str = Depends(_only_owner)):
+    hours, level = int(body.get("hours") or 0), body.get("level")
+    if hours not in HOURS or level not in LEVELS:
+        raise HTTPException(status_code=400, detail="Vælg tid og adgang")
+    with _state() as data:
+        g = _find(data, gid)
+        if g["status"] != "pending" or time.time() - g["created"] > PENDING_S:
+            raise HTTPException(status_code=409, detail="Forespørgslen gælder ikke længere")
+        g.update(status="active", level=level, expires=int(time.time()) + hours * 3600)
+        _note(g, f"Fik adgang i {_hours(hours)}")
+    return {"ok": True}
+
+
+@router.post("/api/guests/{gid}/deny")
+async def deny(gid: str, _user: str = Depends(_only_owner)):
+    await end(gid, "Afvist", "denied")
+    return {"ok": True}
+
+
+@router.post("/api/guests/{gid}/end")
+async def throw_out(gid: str, _user: str = Depends(_only_owner)):
+    await end(gid, "Smidt ud")
+    return {"ok": True}
+
+
+@router.post("/api/guests/{gid}/extend")
+def answer_extend(gid: str, body: dict[str, Any], _user: str = Depends(_only_owner)):
+    hours = int(body.get("hours") or 0)
+    if hours and hours not in HOURS:
+        raise HTTPException(status_code=400, detail="Vælg en tid")
+    with _state() as data:
+        g = _find(data, gid)
+        if not _live(g):
+            raise HTTPException(status_code=409, detail="Adgangen er allerede slut")
+        g["extend"] = None
+        if hours:
+            g["expires"] += hours * 3600
+        _note(g, f"Forlænget {_hours(hours)}" if hours else "Forlængelse afvist")
+    return {"ok": True}

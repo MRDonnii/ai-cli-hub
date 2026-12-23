@@ -1373,7 +1373,12 @@ async def stream_chat_turn(
                 proj_instr = f"Projektet hedder {p['name']}. Brugerens instruks til projektet:\n{p['instructions']}"
                 break
 
-    cleaned_text, applied_skills = resolve_skills_for_prompt(raw_prompt, skill_ids)
+    fenced = chat.get("guest_level") == "own"  # startet af en gæst, der kun må bruge almindelig chat
+    if fenced and (active_surface != "chat" or active_provider.split("-", 1)[0] not in ("claude", "codex")):
+        # Gemini og lokale modeller kan selv hente sider på ejerens netværk.
+        yield f"data: {json.dumps({'type': 'error', 'code': 'refused', 'message': 'I en gæstesamtale kan du bruge Claude og ChatGPT'})}\n\n"
+        return
+    cleaned_text, applied_skills = (raw_prompt, []) if fenced else resolve_skills_for_prompt(raw_prompt, skill_ids)
     atts = attachments or []
 
     # Opdatér titel automatisk fra første brugerbesked
@@ -1396,6 +1401,10 @@ async def stream_chat_turn(
     final_prompt = _compose_final_prompt(past, cleaned_text, applied_skills, atts, switched_provider, alt["note"] if alt else "")
     if note:
         final_prompt += plain_text.note(note)
+    if is_chat:
+        from app.chat_mode import no_mentions
+
+        final_prompt = no_mentions(final_prompt)
     # Claude og ChatGPT får hubbens egne oplysninger ved siden af beskeden, så de ikke står i samtalen i apperne.
     beside = active_provider in claude_live.ACCOUNTS or (active_provider in ("codex", "codex-2") and not is_chat)
     aloud = speech.SPOKEN if spoken else ""
@@ -1585,6 +1594,8 @@ async def stream_chat_turn(
                 agy_cli_effort if active_provider == "agy" else active_effort,
                 atts,
             )
+            if fenced:  # en gæst må ikke kunne få serveren til at hente sider på ejerens eget netværk
+                cmd = [c.replace("WebSearch,WebFetch", "WebSearch") for c in cmd]
             if beside:
                 cmd[-2:-2] = ["--append-system-prompt", about]
         except (OSError, ValueError, KeyError) as exc:
@@ -2091,7 +2102,7 @@ async def stream_chat_turn(
             asst_msg, saved = _save_answer(**({"failed": True} if failed else {}))
             _broadcast({"type": "done", "message": asst_msg, "title": saved["title"], "failed": failed})
             if not chat.get("sync_hidden"):
-                push.answer_done(chat_id, saved["title"], asst_msg, failed=failed)
+                None if saved.get("guest") else push.answer_done(chat_id, saved["title"], asst_msg, failed=failed)
         except asyncio.CancelledError:
             if proc and proc.returncode is None:
                 try:
@@ -2119,7 +2130,7 @@ async def stream_chat_turn(
                 asst_msg, saved = _save_answer(failed=True)
                 _broadcast({"type": "done", "message": asst_msg, "title": saved["title"], "failed": True})
                 if not saved.get("sync_hidden"):
-                    push.answer_done(chat_id, saved["title"], {"content": message}, failed=True)
+                    None if saved.get("guest") else push.answer_done(chat_id, saved["title"], {"content": message}, failed=True)
             except OSError as err:  # kladden bliver liggende og lægges ind i samtalen senere
                 print(f"[AI-CLI-Hub] Svaret kunne ikke gemmes: {err}", flush=True)
         finally:

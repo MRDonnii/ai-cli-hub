@@ -1486,7 +1486,7 @@
     dispatchEvent(new Event('aihub-filer'));
     bar.innerHTML = chatState.attachments.map((a, i) => `
       <div class="att-chip">
-        ${a.is_image && a.url ? `<img src="${esc(a.url)}" alt="${esc(a.name)}" onclick="window.__openLightbox('${esc(a.url)}')" />` : '<span style="font-size:18px;">📄</span>'}
+        ${a.is_image && a.url ? `<img src="${esc(a.url)}" alt="${esc(a.name)}" onclick="window.__openLightbox(this.getAttribute('src'))" />` : '<span style="font-size:18px;">📄</span>'}
         <div class="att-chip-info">
           <span class="att-chip-name" title="${esc(a.name)}">${esc(a.name)}</span>
           <span class="att-chip-size">${fmtBytes(a.size)}</span>

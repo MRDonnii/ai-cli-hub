@@ -1,0 +1,16 @@
+/* Gæsteadgang */
+.g-bar { position:fixed; z-index:60; top:var(--app-top, 0px); left:0; right:0; height:calc(44px + env(safe-area-inset-top, 0px)); padding:env(safe-area-inset-top, 0px) 10px 0; display:flex; align-items:center; gap:8px; background:var(--active); color:var(--text); border-bottom:1px solid var(--border); box-sizing:border-box; font-size:14px; font-weight:600; }
+.g-text { flex:1; min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.g-bar .u-btn.g-btn { min-height:32px; padding:4px 12px; font-size:13px; background:var(--primary); color:var(--on-primary); }
+body.is-guest .app-shell, body.is-guest.shell .app-shell { position:fixed; left:0; right:0; top:calc(var(--app-top, 0px) + 44px + env(safe-area-inset-top, 0px)); height:calc(var(--app-h, 100dvh) - 44px - env(safe-area-inset-top, 0px)); }
+body.is-guest .app-shell .sidebar, body.is-guest .app-shell .main { height:100%; }
+body.is-guest .nav-section, body.is-guest .nav-item:not([data-view="chat"]), body.guest-own .nav-item[data-view="history"] { display:none; }
+body.guest-help .nav-item[data-view="history"] { display:flex; }
+body.is-guest [data-tab]:not([data-tab="chat"]) { display:none; }
+body.is-guest.guest-help [data-tab="code"] { display:flex; }
+.g-over { position:fixed; inset:0; z-index:200; display:grid; place-items:center; padding:24px; background:var(--bg); }
+.g-card { display:flex; flex-direction:column; gap:18px; width:min(360px, 100%); text-align:center; }
+.g-chip { position:fixed; z-index:55; left:50%; transform:translateX(-50%); bottom:calc(150px + env(safe-area-inset-bottom, 0px)); max-width:calc(100% - 32px); overflow:hidden; white-space:nowrap; text-overflow:ellipsis; border:1px solid var(--border); border-radius:999px; padding:8px 16px; background:var(--active); color:var(--text); font:inherit; font-size:13px; cursor:pointer; box-shadow:0 6px 20px rgb(0 0 0 / .25); }
+.g-chip.asks { background:var(--primary); color:var(--on-primary); border-color:transparent; font-weight:600; font-size:15px; }
+.g-ask { display:flex; flex-direction:column; gap:12px; padding:14px 16px; }
+.g-two { display:grid; grid-template-columns:1fr 2fr; gap:10px; }

@@ -261,6 +261,8 @@ def _check_tailscale_sso(conn: HTTPConnection) -> str | None:
 def get_current_user(request: Request) -> str:
     if request.scope.get(RELAY_FLAG):  # kommer over den private socket fra en nyere udgave, som har tjekket login
         return "hub"
+    if request.scope.get("aihub_guest"):  # sat af gæstefilteret, som allerede har tjekket adgang og side
+        return "guest"
     ts_user = _check_tailscale_sso(request)
     if ts_user:
         return ts_user

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="da">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>Bed om adgang</title>
+<style>
+  :root { color-scheme:light dark; --bg:#f5f4f1; --card:#fff; --text:#1c1b19; --muted:#6b6862; --line:#dcd9d2; --lead:#c15f3c; }
+  @media (prefers-color-scheme:dark) { :root { --bg:#1a1917; --card:#262522; --text:#eeece7; --muted:#a19d95; --line:#3a3833; } }
+  body { margin:0; min-height:100dvh; display:grid; place-items:center; padding:20px; box-sizing:border-box; background:var(--bg); color:var(--text); font:16px/1.45 system-ui, sans-serif; }
+  main { width:min(380px, 100%); background:var(--card); border:1px solid var(--line); border-radius:18px; padding:24px; box-sizing:border-box; display:flex; flex-direction:column; gap:14px; }
+  h1 { margin:0; font-size:21px; } p { margin:0; color:var(--muted); }
+  input { font:inherit; padding:12px 14px; border-radius:12px; border:1px solid var(--line); background:var(--bg); color:var(--text); }
+  button, a.btn { font:inherit; font-weight:600; min-height:48px; border:0; border-radius:999px; background:var(--lead); color:#fff; cursor:pointer; display:grid; place-items:center; text-decoration:none; }
+  a.quiet { color:var(--muted); text-align:center; }
+  #code { font-size:44px; font-weight:700; letter-spacing:8px; text-align:center; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="title">Bed om adgang</h1>
+  <p id="text">Ejeren får din forespørgsel og vælger, hvor længe du må bruge hubben.</p>
+  <form id="form">
+    <input id="name" placeholder="Dit navn" maxlength="30" required autocomplete="name" style="width:100%;box-sizing:border-box;margin-bottom:12px">
+    <button style="width:100%">Send forespørgsel</button>
+  </form>
+  <div id="code" hidden></div>
+  <a class="btn" id="go" href="/" hidden>Åbn hubben</a>
+  <a class="quiet" id="home" hidden>Tilbage til min hub</a>
+</main>
+<script src="/static/gaest.js"></script>
+</body>
+</html>

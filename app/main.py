@@ -65,7 +65,7 @@ from app.chat_manager import (
     update_chat_settings,
     upsert_chat_project,
 )
-from app import account_names, app_projects, branch, changes, claude_live, downloads, gallery, handover, listen, machines_api, media, ollama_manager, pictures, prefs, push, putaway, raad, search, since, speech, tailscale_manager, vms, waiting, welcome
+from app import account_names, app_projects, branch, changes, claude_live, downloads, gallery, handover, listen, machines_api, media, ollama_manager, pictures, prefs, push, putaway, raad, search, since, speech, tailscale_manager, vms, waiting, welcome, guests
 from app.companion_manager import (
     capture_companion_screenshot,
     close_logged_out,
@@ -168,6 +168,7 @@ async def start_background(first: bool = True) -> None:
     agents = asyncio.create_task(asyncio.to_thread(boot_autostart_services))
     start_scheduler()
     start_history_sync_loop()
+    app.state.guest_task = asyncio.create_task(guests.sweep())
     tailscale_manager.start()
     claude_live.start()
     waiting.start()
@@ -237,7 +238,7 @@ async def _no_stale_static_cache(request: Request, call_next):
 @app.get("/static/bundle.css")
 async def static_bundle_css():
     parts = []
-    for name in ("vendor/xterm.css", "app.css", "chat.css", "usage.css", "v3.css", "v31.css", "v4.css", "machines.css", "media.css", "ui.css"):
+    for name in ("vendor/xterm.css", "app.css", "chat.css", "usage.css", "v3.css", "v31.css", "v4.css", "machines.css", "media.css", "ui.css", "guests.css"):
         f = STATIC_DIR / name
         if f.is_file():
             parts.append(f"/* === {name} === */\n" + f.read_text(encoding="utf-8"))
@@ -247,7 +248,7 @@ async def static_bundle_css():
 @app.get("/static/bundle.js")
 async def static_bundle_js():
     parts = []
-    for name in ("ui.js", "app.js", "story.js", "highlight.js", "code.js", "chat.js", "usage.js", "history.js", "v3.js", "v31.js", "v4.js", "machines.js", "tailscale.js", "ollama.js", "settings.js", "media.js"):
+    for name in ("ui.js", "app.js", "story.js", "highlight.js", "code.js", "chat.js", "usage.js", "history.js", "v3.js", "v31.js", "v4.js", "machines.js", "tailscale.js", "ollama.js", "settings.js", "media.js", "guests.js"):
         f = STATIC_DIR / name
         if f.is_file():
             parts.append(f"\n;/* === {name} === */\n" + f.read_text(encoding="utf-8"))
@@ -461,6 +462,10 @@ async def health():
 
 @app.get("/api/auth/me")
 def auth_me(request: Request):
+    guest = guests.current(request)
+    if guest:
+        return {"authenticated": True, "username": guest["name"], "via_tailscale": False,
+                "guest": {k: guest[k] for k in ("level", "expires", "extend")}}
     try:
         user = get_current_user(request)
         ts_login = tailscale_login(request)
@@ -482,6 +487,8 @@ app.include_router(welcome.router)
 app.include_router(branch.router)
 app.include_router(since.router)
 app.include_router(putaway.router)
+app.include_router(guests.router)
+app.add_middleware(guests.GuestGate)
 
 
 @app.post("/api/auth/login")
@@ -723,8 +730,8 @@ async def api_chat_models(refresh: bool = False, _user: str = Depends(get_curren
 
 
 @app.get("/api/chats")
-async def api_chats_list(have: str = "", _user: str = Depends(get_current_user)):
-    chats = prefs.decorate(await asyncio.to_thread(list_chats))
+async def api_chats_list(request: Request, have: str = "", _user: str = Depends(get_current_user)):
+    chats = guests.may_see(request, prefs.decorate(await asyncio.to_thread(list_chats)))
     sig = hashlib.md5(json.dumps(chats).encode()).hexdigest()
     # Har siden allerede listen, sendes den ikke igen. Der spørges hvert halvandet sekund.
     return {"chats": None if have == sig else chats, "sig": sig, "version": APP_VERSION, "prefs": prefs.rev()}
@@ -736,7 +743,7 @@ async def api_chats_auto_categorize(recategorize_all: bool = False, _user: str =
 
 
 @app.post("/api/chats")
-async def api_chats_create(body: CreateChatBody, _user: str = Depends(get_current_user)):
+async def api_chats_create(body: CreateChatBody, request: Request, _user: str = Depends(get_current_user)):
     chat = create_chat(
         title=body.title,
         cwd=body.cwd,
@@ -747,6 +754,7 @@ async def api_chats_create(body: CreateChatBody, _user: str = Depends(get_curren
         project_id=body.project_id,
         surface=body.surface,
     )
+    guests.created(request, chat["id"])
     return {"chat": chat}
 
 
@@ -756,7 +764,7 @@ async def api_chats_stream(chat_id: str, _user: str = Depends(get_current_user))
 
 
 @app.post("/api/chats/{chat_id}/queue")
-async def api_chats_queue_add(chat_id: str, body: ChatMessageBody, first: bool = False, _user: str = Depends(get_current_user)):
+async def api_chats_queue_add(chat_id: str, body: ChatMessageBody, request: Request, first: bool = False, _user: str = Depends(get_current_user)):
     if not body.prompt.strip() and not body.attachments:
         raise HTTPException(status_code=400, detail="Besked må ikke være tom")
 
@@ -767,7 +775,8 @@ async def api_chats_queue_add(chat_id: str, body: ChatMessageBody, first: bool =
 
     try:
         line = await asyncio.to_thread(add)
-        await asyncio.to_thread(prefs.count_pick, body.provider, body.model, body.effort)
+        if not guests.current(request):
+            await asyncio.to_thread(prefs.count_pick, body.provider, body.model, body.effort)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     if line is None:
@@ -946,11 +955,12 @@ async def api_chats_file(chat_id: str, filename: str, _user: str = Depends(get_c
 
 
 @app.post("/api/chats/{chat_id}/message")
-async def api_chats_message(chat_id: str, body: ChatMessageBody, _user: str = Depends(get_current_user)):
+async def api_chats_message(chat_id: str, body: ChatMessageBody, request: Request, _user: str = Depends(get_current_user)):
     if not body.prompt.strip() and not body.attachments:
         raise HTTPException(status_code=400, detail="Besked må ikke være tom")
     await asyncio.to_thread(putaway.check, chat_id)
-    await asyncio.to_thread(prefs.count_pick, body.provider, body.model, body.effort)
+    if not guests.current(request):
+        await asyncio.to_thread(prefs.count_pick, body.provider, body.model, body.effort)
     gen = raad.turn(
         chat_id,
         body.prompt,
