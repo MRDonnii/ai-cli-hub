@@ -99,3 +99,6 @@
 .vc-words { width:100%; min-height:72px; padding:10px 12px; font-family:inherit; line-height:1.4; resize:vertical; }
 
 @media (prefers-reduced-motion:reduce) { .vc *, .vc-star { transition:none !important; } }
+
+.vc-keep { margin-top:18px; }
+.vc-keep h3 { margin:0 0 8px; font-size:15px; font-weight:500; }

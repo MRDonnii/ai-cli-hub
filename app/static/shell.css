@@ -56,6 +56,8 @@
 .shell .chat-thread-item.active { background:var(--active); }
 .shell .chat-thread-title { flex:0 1 auto; min-width:0; max-width:none; font-size:14px; font-weight:400; }
 .shell .chat-thread-item.unread .chat-thread-title { font-weight:600; }
+.sh-kind { flex:none; display:inline-flex; color:var(--faint); }
+.sh-kind svg { width:16px; height:16px; }
 .sh-dot { flex:none; width:8px; height:8px; margin-left:auto; margin-right:8px; border-radius:50%; background:var(--focus); }
 .sh-dot-run { background:var(--accent); animation:sh-pulse 1.5s ease-in-out infinite; }
 @keyframes sh-pulse { 50% { opacity:.35; transform:scale(.72); } }

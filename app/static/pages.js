@@ -25,6 +25,7 @@
     kopi: '<rect x="8.5" y="8.5" width="11" height="11" rx="2.5"/><path d="M15.5 8.5V7A2.5 2.5 0 0 0 13 4.5H7A2.5 2.5 0 0 0 4.5 7v6A2.5 2.5 0 0 0 7 15.5h1.5"/>',
     hent: '<path d="M12 4.5v11M7 11l5 4.7L17 11M5 19.5h14"/>',
     ud: '<path d="M9 5H6.5A2 2 0 0 0 4.5 7v10.5a2 2 0 0 0 2 2H17a2 2 0 0 0 2-2V15M13 4.5h6.5V11M19 5l-8 8"/>',
+    kode: '<path d="m8.5 8-4 4 4 4M15.5 8l4 4-4 4"/>',
     samtale: '<path d="M12 4.5c4.4 0 8 3 8 6.9s-3.6 6.9-8 6.9c-.9 0-1.8-.1-2.6-.4L5 19.5l1-3.3a6.5 6.5 0 0 1-2-4.8c0-3.9 3.6-6.9 8-6.9z"/>',
     code: '<rect x="4" y="4.5" width="16" height="15" rx="3.5"/><path d="m10 9.5-2.5 2.5 2.5 2.5M14 9.5l2.5 2.5-2.5 2.5"/>',
     projekt: '<path d="M8.5 4.5h7M6.5 7.7h11"/><path d="M5.6 11h12.8a1.3 1.3 0 0 1 1.3 1.5l-.9 5.4a2 2 0 0 1-2 1.6H7.2a2 2 0 0 1-2-1.6l-.9-5.4A1.3 1.3 0 0 1 5.6 11z"/>',
@@ -415,7 +416,7 @@
     let c = first;
     const title = h('span', 'pg-title'), meta = h('span', 'pg-meta'), doing = h('span', 'pg-doing'), text = h('span', '');
     doing.append(h('i', 'pg-pulse'), text);
-    const front = h('button', 'pg-front', h('span', 'pg-lines', title, meta, doing), h('i', 'pg-new'));
+    const front = h('button', 'pg-front', ...(inProject ? [svg(c.surface === 'chat' ? 'samtale' : 'kode', 18)] : []), h('span', 'pg-lines', title, meta, doing), h('i', 'pg-new'));
     front.type = 'button';
     const more = button('pg-round pg-more', 'Mere', 'mere', (e) => chatMenu(under(e.currentTarget), c));
     const del = button('pg-del', 'Slet', 'slet', () => removeChat(c));

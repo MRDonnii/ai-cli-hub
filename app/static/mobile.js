@@ -484,7 +484,7 @@
     leaving = false; stopMoves();
     window.__closeChat();
     tab = 'chat';
-    if (surface) pickSurface(surface);
+    pickSurface(surface || (project ? 'agent' : window.__homeSurface()));
     setProject(project);
     if (draft && !input.value) { input.value = draft; input.dispatchEvent(new Event('input', { bubbles: true })); }
     closeSide();
@@ -494,6 +494,7 @@
   function go(name) {
     toChatView();
     if (where() === 'chat') { leaving = false; window.__closeChat(); }
+    if (name === 'chat' && !state.activeChatId) pickSurface(window.__homeSurface());
     if (TABS.some((t) => t[0] === name)) tab = name;
     closeAll();
     sync();
@@ -940,7 +941,7 @@
     chat: ['Ny samtale', () => newChat({ surface: 'chat' })],
     projects: ['Nyt projekt', () => { go('projects'); newProject(); }],
     code: ['Ny opgave', () => newChat({ surface: 'agent' })],
-    artifacts: ['Ny visning', () => newChat({ text: 'Lav en side, der viser ' })],
+    artifacts: ['Ny visning', () => newChat({ surface: 'agent', text: 'Lav en side, der viser ' })],
   };
   let recentViews = [];
   let loadingViews = null;

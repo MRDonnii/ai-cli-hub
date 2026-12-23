@@ -64,7 +64,7 @@
     ctx.resume().catch(() => {});
     try {
       try { navigator.audioSession.type = 'play-and-record'; } catch {}
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: true, channelCount: 1 } });
+      const stream = await window.__lyd.mic.open({ echoCancellation: true, noiseSuppression: false, autoGainControl: true, channelCount: 1 });
       me.stream = stream;
       if (now !== me || me.ending) { hush(me); return; }
       stream.getAudioTracks().forEach((t) => { t.onended = () => finish(); });
@@ -82,7 +82,7 @@
   }
   function hush(me) {
     if (me.node) { me.node.port.onmessage = null; me.node.disconnect(); }
-    me.stream?.getTracks().forEach((t) => { t.onended = null; t.stop(); });
+    window.__lyd.mic.close(me.stream);
     me.stream = me.node = null;
     if (me.ctx.state !== 'closed') me.ctx.close().catch(() => {});
     try { navigator.audioSession.type = 'auto'; } catch {}

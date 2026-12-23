@@ -728,10 +728,14 @@
   function savedPick() {
     try { return JSON.parse(localStorage.getItem('aihub_home_pick')); } catch { return null; }
   }
+  // På telefonen hører feltet til fanen Chat, så det starter en samtale. Opgaver startes under Code. Har man selv valgt andet, gælder det.
+  const homeSurface = () => { try { return localStorage.getItem('aihub_home_surface') || 'chat'; } catch { return 'chat'; } };
+  window.__homeSurface = homeSurface;
   function useHomePick() {
     const pick = savedPick() || chatState.chats[0];
+    if (onPhone()) showSurface(homeSurface());
     if (!pick || !chatState.catalog.providers.length) return;
-    showSurface(pick.surface);
+    if (!onPhone()) showSurface(pick.surface);
     populateModelSelectors(agentFor(pick.provider), pick.model, pick.effort);
     $('chat-mode').value = pick.mode || 'auto';
   }
@@ -1573,6 +1577,7 @@
   $('chat-surface')?.addEventListener('click', (e) => {
     const next = e.target.closest('button')?.dataset.surface;
     if (!next || next === surface) return;
+    if (e.isTrusted && !chatState.activeChatId && onPhone()) { try { localStorage.setItem('aihub_home_surface', next); } catch {} }
     showSurface(next);
     populateModelSelectors($('chat-provider').value, $('chat-model').value, $('chat-effort').value);
     const settings = { surface, provider: $('chat-provider').value, model: $('chat-model').value, effort: $('chat-effort').value };

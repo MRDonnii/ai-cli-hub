@@ -25,6 +25,7 @@
     stop: '<rect x="7.5" y="7.5" width="9" height="9" rx="1.8" fill="currentColor"/>',
     fortsaet: '<path d="M20 11.5a7.5 7.5 0 0 1-10.8 6.7L4.5 19.5l1.3-4.2A7.5 7.5 0 1 1 20 11.5z"/>',
     plan: '<path d="M9.5 6.5h10M9.5 12h10M9.5 17.5h10M4.5 6.5h.1M4.5 12h.1M4.5 17.5h.1"/>',
+    samtale: '<path d="M12 4.5a7.5 7.5 0 1 1-3.7 14L4.5 19.5l1-3.7A7.5 7.5 0 0 1 12 4.5z"/>',
     kode: '<path d="m8.5 8-4 4 4 4M15.5 8l4 4-4 4"/>',
     to: '<rect x="4" y="5" width="6.5" height="14" rx="1.8"/><rect x="13.5" y="5" width="6.5" height="14" rx="1.8"/>',
     terminal: '<path d="m6 8 4 4-4 4M12.5 16.5h6"/>',
@@ -399,14 +400,14 @@
     const fresh = (c) => st.unreadChatIds.has(c.id) && c.id !== st.activeChatId;
     // En ny samtale, der ikke er skrevet i endnu, er bare forsiden
     const blank = (c) => !c.message_count && !c.queued && !busy(c) && (c.title || 'Ny opgave') === 'Ny opgave' && !st.draftsByChat[c.id]?.trim() && !st.attachmentsByChat[c.id]?.length;
-    const ICON = Object.fromEntries(['mere', 'ny', 'filter', 'chevron'].map((k) => [k, svg(k).outerHTML]));
+    const ICON = Object.fromEntries(['samtale', 'kode', 'mere', 'ny', 'filter', 'chevron'].map((k) => [k, svg(k).outerHTML]));
     const iconBtn = (act, label, icon) => `<button type="button" class="sh-icon" data-do="${act}" aria-label="${label}" title="${label}">${ICON[icon]}</button>`;
     function rowHtml(c) {
       const title = c.title && c.title !== 'Ny opgave' ? c.title : 'Ny samtale';
       const state = busy(c) ? ['run', 'arbejder'] : fresh(c) ? ['new', 'nyt svar'] : null;
       const draft = c.id !== st.activeChatId && window.__husk?.draftOf(c);
       return `<div class="chat-thread-item${c.id === st.activeChatId ? ' active' : ''}${state?.[0] === 'new' ? ' unread' : ''}" data-id="${esc(c.id)}" draggable="true">
-        <div role="button" tabindex="0" class="sh-link" data-do="open"${c.id === st.activeChatId ? ' aria-current="true"' : ''} title="${esc(title)}"><span class="chat-thread-title">${esc(title)}</span>${draft ? `<span class="thread-draft">Kladde: ${esc(draft)}</span>` : ''}${state ? `<i class="sh-dot sh-dot-${state[0]}"></i><span class="sh-hidden">, ${state[1]}</span>` : ''}</div>${iconBtn('more', 'Mere', 'mere')}</div>`;
+        <div role="button" tabindex="0" class="sh-link" data-do="open"${c.id === st.activeChatId ? ' aria-current="true"' : ''} title="${esc(title)}"><span class="sh-kind" title="${c.surface === 'chat' ? 'Chat' : 'Code'}">${ICON[c.surface === 'chat' ? 'samtale' : 'kode']}</span><span class="chat-thread-title">${esc(title)}</span>${draft ? `<span class="thread-draft">Kladde: ${esc(draft)}</span>` : ''}${state ? `<i class="sh-dot sh-dot-${state[0]}"></i><span class="sh-hidden">, ${state[1]}</span>` : ''}</div>${iconBtn('more', 'Mere', 'mere')}</div>`;
     }
     const agent = () => $('chat-prov-pills').querySelector('.active:not([data-prov="all"])')?.textContent || '';
     const headHtml = () => `<div class="sh-sec sh-sec-main"><span>${by === 'tid' ? 'Seneste' : 'Projekter'}${agent() ? ` · ${esc(agent())}` : ''}</span>${iconBtn('view', 'Vis efter tid eller projekt', 'filter')}</div>`;

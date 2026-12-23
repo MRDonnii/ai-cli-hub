@@ -165,11 +165,37 @@
     from.connect(cut).connect(node).connect(ctx.destination); // selv er den tavs, men uden en udgang står den stille i nogle browsere
     return { node, from };
   }
-  window.__lyd = { tap: async (...a) => (await hear(...a)).node, wav: (...a) => wav(...a), write: (...a) => write(...a), better: false };
+  // iPhone spørger om lov, hver gang mikrofonen åbnes, når der er gået et minut, og svaret kan ikke gemmes for en app på
+  // hjemmeskærmen. Den spørger ikke, mens mikrofonen er åben. Holdes den klar, er lyden slået helt fra, til man trykker.
+  const APPLE = /iPhone|iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+  const mic = {
+    kept: null,
+    get keep() { return APPLE && store.get('aihub_mikrofon') === 'klar'; },
+    async open(audio) {
+      const s = this.kept;
+      this.kept = null;
+      if (s) {
+        const t = s.getAudioTracks()[0];
+        if (t?.readyState === 'live' && !t.muted) { t.enabled = true; return s; }
+        s.getTracks().forEach((x) => x.stop()); // et opkald eller en anden app har taget den
+      }
+      return navigator.mediaDevices.getUserMedia({ audio });
+    },
+    close(s) {
+      if (!s) return;
+      const t = s.getAudioTracks()[0];
+      s.getTracks().forEach((x) => { x.onended = null; });
+      if (!this.keep || t?.readyState !== 'live' || (this.kept && this.kept !== s)) { s.getTracks().forEach((x) => x.stop()); return; }
+      t.enabled = false;
+      this.kept = s;
+    },
+    drop() { this.kept?.getTracks().forEach((x) => x.stop()); this.kept = null; },
+  };
+  window.__lyd = { mic, tap: async (...a) => (await hear(...a)).node, wav: (...a) => wav(...a), write: (...a) => write(...a), better: false };
 
   async function openEar() {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
-    if (!live()) { stream.getTracks().forEach((t) => t.stop()); return; }
+    const stream = await mic.open({ echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 });
+    if (!live()) { mic.close(stream); return; }
     ear.stream = stream;
     stream.getAudioTracks().forEach((t) => { t.enabled = !muted; t.onended = () => { if (ear.stream === stream) rest('Mikrofonen blev afbrudt.'); }; });
     const { node, from } = await hear(ctx, stream);
@@ -185,7 +211,7 @@
     ear.level = 0;
     if (node) { node.port.onmessage = null; node.disconnect(); }
     from?.disconnect();
-    stream?.getTracks().forEach((t) => { t.onended = null; t.stop(); });
+    mic.close(stream);
   }
 
   function frame(buf) {
@@ -820,12 +846,16 @@
     <div class="push-choice" role="group" aria-labelledby="vc-set-title"><button type="button" data-voice="">Enhedens stemme</button><button type="button" data-voice="hub">Hubbens stemme</button></div>
     <div class="push-choice" role="group" aria-label="Fart"><button type="button" data-speed="1">Normal</button><button type="button" data-speed="1.25">Lidt hurtigere</button><button type="button" data-speed="1.5">Hurtig</button></div>
     <div class="vc-set-foot"><button type="button" class="btn btn-ghost" data-do="try">Hør en prøve</button><button type="button" class="btn btn-ghost" data-do="drop" hidden>Fjern hubbens stemme</button></div>
-    <p class="push-note" role="status"></p>`);
+    <p class="push-note" role="status"></p>
+    <div class="vc-keep"${APPLE ? '' : ' hidden'}><h3 id="vc-keep-title">Mikrofonen på iPhone og iPad</h3>
+      <div class="push-choice" role="group" aria-labelledby="vc-keep-title"><button type="button" data-mic="">Spørg hver gang</button><button type="button" data-mic="klar">Hold den klar</button></div>
+      <p class="muted">Holdes den klar, spørger telefonen kun første gang, du taler, efter at appen er åbnet. Hubben hører kun med, når du trykker, men telefonens orange prik lyser, og musik fra andre apps kan stoppe.</p></div>`);
   const note = panel.querySelector('.push-note');
   let state = '';
   function paintSet(text) {
     panel.querySelectorAll('[data-voice]').forEach((b) => b.setAttribute('aria-pressed', String((b.dataset.voice === 'hub') === hub)));
     panel.querySelectorAll('[data-speed]').forEach((b) => b.setAttribute('aria-pressed', String(Number(b.dataset.speed) === speed())));
+    panel.querySelectorAll('[data-mic]').forEach((b) => b.setAttribute('aria-pressed', String((b.dataset.mic === 'klar') === mic.keep)));
     panel.querySelector('[data-do="drop"]').hidden = state !== 'klar';
     panel.querySelector('[data-do="try"]').disabled = hub && state !== 'klar';
     if (text != null) note.textContent = text;
@@ -880,7 +910,8 @@
   panel.addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b) return;
-    if (b.dataset.speed) { store.set('aihub_fart', b.dataset.speed); paintSet(); }
+    if (b.dataset.mic != null) { store.set('aihub_mikrofon', b.dataset.mic); if (!mic.keep) mic.drop(); paintSet(); }
+    else if (b.dataset.speed) { store.set('aihub_fart', b.dataset.speed); paintSet(); }
     else if (b.dataset.voice === 'hub') { if (!hub || state !== 'klar') chooseHub(); }
     else if (b.dataset.voice === '') { hub = false; store.set('aihub_stemme', ''); paintSet(deviceNote()); }
     else if (b.dataset.do === 'try') sample();
