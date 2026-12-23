@@ -1,0 +1,451 @@
+// Indstillinger: rækkerne og undersiderne Konti, Udseende, Beskeder, Stemme, Remote Control, Dit login, Opdateringer og Om.
+(() => {
+  const ui = window.__ui;
+  const { $, api, el, row, group, note, phone } = ui;
+  const later = (run, ms) => setTimeout(() => run().catch(() => {}), ms);
+
+  // --- Rækkerne ---
+  const ROWS = [
+    ['Konti og kvote', [['usage', 'Forbrug', 'meter'], ['accounts', 'Konti', 'key'], ['models', 'Egne modeller', 'chip']]],
+    ['Appen', [['look', 'Udseende', 'look'], ['push', 'Beskeder', 'bell'], ['appsync', 'Samtaler i Claude-appen', 'chat'], ['voice', 'Stemme', 'mic']]],
+    ['Maskiner og adgang', [['machines', 'Maskiner', 'machines'], ['remote', 'Remote Control', 'remote'], ['access', 'Adgang udefra', 'globe']]],
+    ['Hubben', [['updates', 'Opdateringer', 'updates'], ['about', 'Om', 'info']]],
+  ];
+  const rows = {};
+  const avatar = el('span', 'u-avatar');
+  const who = el('span', 'u-t');
+  const me = row({ title: '', sub: 'Brugernavn og adgangskode', run: () => ui.open('login') });
+  me.prepend(avatar);
+  me.querySelector('.u-t').replaceWith(who);
+  me.classList.add('u-me');
+  rows.login = me;
+  const user = $('current-user');
+  const paintUser = () => { who.textContent = user.textContent.trim(); avatar.textContent = (who.textContent[0] || '?').toUpperCase(); };
+  new MutationObserver(paintUser).observe(user, { childList: true, characterData: true, subtree: true });
+  paintUser();
+  const box = $('settings-box');
+  box.append(el('h1', 'u-rail-h', 'Indstillinger'), group('', [me]),
+    ...ROWS.map(([name, items]) => group(name, items.map(([id, title, icon]) => (rows[id] = row({ icon, title, value: ' ', run: () => ui.open(id) }))))),
+    group('', [row({ icon: 'exit', title: 'Log ud', quiet: true, run: () => $('logout-btn').click() })]));
+  function paintValue(name) {
+    const v = rows[name]?.querySelector('.u-v');
+    if (!v) return;
+    const [text = '', tone = ''] = ui.values[name] || [];
+    v.textContent = text;
+    v.className = `u-v ${tone}`;
+  }
+  window.addEventListener('aihub-value', (e) => paintValue(e.detail));
+  window.addEventListener('aihub-view', (e) => {
+    for (const [id, r] of Object.entries(rows)) r.classList.toggle('on', id === e.detail);
+    if (e.detail === 'settings' || (rows[e.detail] && !phone.matches)) values();
+  });
+  let asked = 0;
+  function values() {
+    ui.setValue('look', { auto: 'Automatisk', light: 'Lys', dark: 'Mørk' }[window.aihubTema?.get()] || '');
+    let push = '';
+    try { push = localStorage.getItem('aihub_push'); } catch {}
+    ui.setValue('push', push === '1' ? 'Til' : 'Fra');
+    if (Date.now() - asked < 10000) return;
+    asked = Date.now();
+    api('/api/app-sync').then((d) => ui.setValue('appsync', d.claude ? 'Til' : 'Fra')).catch(() => {});
+    api('/api/ollama/status').then((d) => ui.setValue('models', d.connected ? `${d.models.length} ${d.models.length === 1 ? 'model' : 'modeller'}` : 'Ingen')).catch(() => {});
+    api('/api/tailscale/status').then((d) => ui.setValue('access', d.state === 'Running' ? 'Forbundet' : 'Fra')).catch(() => {});
+    api('/api/machines').then((d) => ui.setValue('machines', String(d.machines?.length || 'Ingen'))).catch(() => {});
+    loadRemote().catch(() => {});
+  }
+  window.addEventListener('aihub-tema', () => ui.setValue('look', { auto: 'Automatisk', light: 'Lys', dark: 'Mørk' }[window.aihubTema?.get()] || ''));
+  ui.onView('appsync', () => window.__loadAppSync?.());
+  $('app-sync').addEventListener('change', (e) => ui.setValue('appsync', e.target.checked ? 'Til' : 'Fra'));
+
+  // Udseende og beskeder bygges af theme.js, shell.js og extras.js, som lægger dem i Indstillinger. Her flyttes de ind på hver sin side.
+  document.addEventListener('DOMContentLoaded', () => {
+    for (const p of document.querySelectorAll('#view-settings > .panel')) {
+      const push = p.classList.contains('push-panel');
+      $(push ? 'push-box' : 'look-box').append(p);
+      p.classList.add('u-panel');
+      if (push) p.addEventListener('click', () => { for (const ms of [50, 1500]) setTimeout(values, ms); });
+    }
+  });
+
+  // --- Konti ---
+  const accBox = $('accounts-box');
+  async function loadAccounts() {
+    const { accounts = [] } = await api('/api/accounts');
+    const inside = accounts.filter((a) => a.logged_in).length;
+    ui.setValue('accounts', `${inside} logget ind`);
+    ui.draw(accBox, accounts, () => [
+      group('', accounts.map((a) => row({
+        dot: a.logged_in ? 'ok' : 'off', title: ui.shortAgent(a.name).replace(' CLI (gh)', ''), value: a.logged_in ? 'Logget ind' : 'Log ind', run: () => openAccount(a),
+      })), 'Log ind én gang, så kan hubben bruge kontoen i samtaler, opgaver og terminaler.'),
+      group('Driller et login?', [row({ icon: 'link', title: 'Siden kom ikke frem efter login', sub: 'Indsæt adressen her, så klarer hubben resten', run: finishLogin })]),
+    ]);
+  }
+  window.__loginAccount = async (id) => {
+    const data = await api(`/api/accounts/${id}/login`, {});
+    await window.__openTerminalSession(data.session.id);
+  };
+  function openAccount(a) {
+    const login = async () => { sheet.close(); await window.__loginAccount(a.id); };
+    const sheet = ui.sheet({
+      title: ui.shortAgent(a.name), foot: ui.button(a.logged_in ? 'Log ind igen eller skift konto' : 'Log ind', login, { cls: 'lead full' }),
+      body: el('div', '', note(a.logged_in ? 'Kontoen er logget ind og klar til brug.' : 'Kontoen er ikke logget ind endnu.'),
+        note('Der åbnes en terminal, som viser et link. Åbn det, log ind, og følg det, der står på skærmen.', 'soft'), a.logged_in && /@|Logged in/.test(a.detail) ? note(a.detail, 'soft') : null),
+    });
+  }
+  function finishLogin() {
+    const url = ui.field('Adressen fra browseren', { type: 'url', placeholder: 'http://localhost:54321/callback?code=…', inputMode: 'url' });
+    ui.form({
+      title: 'Gør et login færdigt', submitText: 'Send', fields: [
+        note('Ender browseren på en side, der ikke kan vises, og begynder adressen med http://localhost, så kopiér hele adressen, og indsæt den her.'), url.box],
+      submit: async (f) => {
+        if (!url.value.trim()) { url.focus(); throw new Error('Indsæt adressen først.'); }
+        f.say('Sender …', 'work');
+        await api('/api/auth/oauth-callback', { url: url.value.trim() });
+        later(loadAccounts, 1500);
+        ui.toast('Sendt. Loginnet bliver gjort færdigt nu.');
+      },
+    });
+    url.focus();
+  }
+  ui.onView('accounts', () => loadAccounts().catch((e) => ui.toast(e.message, true)));
+
+  // --- Dit login ---
+  const loginUser = ui.field('Brugernavn', { autocomplete: 'username', required: true });
+  const now = ui.field('Din adgangskode nu', { type: 'password', autocomplete: 'current-password', required: true });
+  const fresh = ui.field('Ny adgangskode', { type: 'password', autocomplete: 'new-password', minLength: 8 }, 'Mindst 8 tegn. Lad feltet stå tomt, hvis du kun vil ændre brugernavnet.');
+  const said = el('p', 'u-msg');
+  said.setAttribute('role', 'status');
+  const save = el('button', 'u-btn lead', 'Gem');
+  save.type = 'submit';
+  const loginForm = el('form', 'u-form u-card', el('div', 'u-fields', loginUser.box, now.box, fresh.box), said, save);
+  $('login-box').append(loginForm);
+  ui.onView('login', () => { if (!loginUser.value) loginUser.value = user.textContent.trim(); });
+  loginForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    said.className = 'u-msg';
+    said.textContent = 'Gemmer …';
+    try {
+      const name = loginUser.value.trim();
+      await api('/api/auth/password', { current_password: now.value, new_password: fresh.value || null, new_username: name || null });
+      said.textContent = 'Gemt. Log ind igen med dine nye oplysninger.';
+      $('login-user').value = name;
+      now.value = fresh.value = '';
+      setTimeout(window.__showLogin, 1200);
+    } catch (err) {
+      said.className = 'u-msg bad';
+      said.textContent = err.message;
+    }
+  });
+
+  // --- Remote Control ---
+  const rcBox = $('remote-box');
+  let services = [], shownRc = null;
+  const rcState = (r) => (!r.running ? (r.error ? ['err', 'Gik i stå'] : ['off', 'Stoppet']) : r.connection === 'lost' ? ['work', 'Forbinder …'] : r.connection === 'waiting' ? ['ask', 'Venter på dit svar'] : ['ok', 'Kører']);
+  function rcNext(r) {
+    if (r.running || r.stopped || !r.autostart || !r.attempts) return '';
+    const at = new Date(r.next_try * 1000);
+    return `Prøver selv igen ${at > Date.now() + 30000 ? ui.when(at) : 'om lidt'}.`;
+  }
+  async function loadRemote() {
+    services = (await api('/api/rc')).services || [];
+    const up = services.filter((r) => r.running).length;
+    ui.setValue('remote', services.some((r) => r.connection === 'waiting' && r.running) ? 'Venter på dig' : up ? `${up} kører` : 'Ingen kører');
+    if ($('nav-rc-count')) $('nav-rc-count').textContent = up;
+    ui.draw(rcBox, services, () => (services.length ? [
+      group('', services.map((r) => {
+        const [dot, text] = rcState(r);
+        return row({ dot, title: r.name, sub: ui.place(r.cwd), value: text, run: () => openRemote(r.id) });
+      }), 'Hver række er en agent, du kan skrive til fra Claude-appen, uanset hvor du er.'),
+      group('', [row({ icon: 'refresh', title: 'Genstart alle, der kører', run: restartAll, arrow: false })]),
+    ] : ui.empty('remote', 'Her kommer de agenter, du kan styre fra Claude-appen.')));
+    shownRc?.();
+  }
+  async function rcDo(r, action, body = {}) {
+    await api(`/api/rc/${r.id}/${action}`, body);
+    await loadRemote();
+  }
+  function openRemote(id) {
+    const host = el('div', '');
+    const paint = () => {
+      const r = services.find((x) => x.id === id);
+      if (!r) return sheet.close();
+      const [, text] = rcState(r);
+      ui.draw(host, r, () => [
+        note([`${text}.`, r.stopped && !r.running ? 'Du har selv stoppet den. Den starter igen, når du trykker Start.' : '', rcNext(r)].filter(Boolean).join(' ')),
+        r.error && !r.running ? note(`Sidste besked: ${r.error}`, 'bad') : null,
+        group('', [
+          r.running && r.connection === 'waiting' && row({ icon: 'chat', title: 'Svar den', sub: 'Åbner dens skærm i en terminal', run: async () => { const d = await api(`/api/rc/${r.id}/terminal`, {}); sheet.close(); await window.__openTerminalSession(d.session.id); } }),
+          r.remote_url && row({ icon: 'remote', title: 'Åbn i Claude-appen', href: r.remote_url }),
+          r.running ? row({ icon: 'stop', title: 'Stop', arrow: false, run: () => rcDo(r, 'stop') }) : row({ icon: 'play', title: 'Start', arrow: false, run: () => rcDo(r, 'start') }),
+          row({ icon: 'log', title: 'Se, hvad den har skrevet', run: async () => showLog(r.name, (await api(`/api/rc/${r.id}/logs`)).logs) }),
+        ].filter(Boolean)),
+        group('', [row({ title: 'Start af sig selv', sub: 'Også når hubben har været slukket', on: r.autostart, onToggle: (enabled) => rcDo(r, 'autostart', { enabled }) })], ui.place(r.cwd)),
+      ]);
+    };
+    const sheet = ui.sheet({ title: services.find((x) => x.id === id)?.name, body: host, onClose: () => { shownRc = null; } });
+    shownRc = paint;
+    paint();
+  }
+  function showLog(name, text) {
+    const pre = el('pre', 'u-log', text || 'Der er ikke skrevet noget endnu.');
+    pre.tabIndex = 0;
+    ui.sheet({ title: name, body: pre, wide: true });
+    pre.scrollTop = pre.scrollHeight;
+  }
+  ui.showLog = showLog;
+  const restartAll = () => ui.ask({
+    title: 'Genstart alle, der kører?', text: 'Det, agenterne til Claude-appen er i gang med, bliver afbrudt. De starter igen af sig selv.', yes: 'Genstart',
+    submit: async (f) => {
+      f.say('Genstarter …', 'work');
+      const r = await api('/api/rc/restart-all', {});
+      ui.toast([r.restarted.length && `Genstartet: ${r.restarted.join(', ')}.`, r.failed.length && `Kunne ikke startes igen: ${r.failed.join(', ')}.`].filter(Boolean).join(' ') || 'Der kører ingen lige nu.', r.failed.length > 0);
+      loadRemote().catch(() => {});
+    },
+  });
+  ui.head('remote', () => ({ title: phone.matches ? '' : 'Remote Control', actions: [ui.round('Hent igen', 'refresh', loadRemote)] }));
+  ui.onView('remote', () => loadRemote().catch((e) => ui.toast(e.message, true)));
+
+  // --- Opdateringer ---
+  const hubBox = el('div', ''), cliBox = el('div', ''), nightBox = el('div', '');
+  $('updates-box').append(hubBox, cliBox, nightBox);
+  let hub = null, channel = 'beta', clis = [], shownCli = null, backTimer = null;
+
+  const hubBusy = () => ['running', 'restarting', 'waiting_for_agents'].includes(hub?.job?.status);
+  function paintUpdates() {
+    const some = clis.some((c) => c.update_available) || Boolean(hub?.update_available);
+    $('nav-upd-badge')?.classList.toggle('hidden', !some);
+    ui.setValue('updates', hubBusy() ? 'Opdaterer …' : some ? 'Noget nyt er klar' : 'Alt er nyt', some ? 'new' : '');
+  }
+  const elapsed = (s) => (s < 60 ? 'lige startet' : s < 3600 ? `i ${Math.round(s / 60)} min.` : `i ${Math.round(s / 3600)} t.`);
+  const agentRow = (a) => row({ dot: 'work', title: a.title || 'En samtale', sub: [ui.agentName(a.provider), elapsed(Number(a.elapsed_s || 0))].join(' · ') });
+
+  function paintHub() {
+    if (!hub) return;
+    paintUpdates();
+    const job = hub.job || {}, waiting = job.status === 'waiting_for_agents', busy = hubBusy();
+    ui.draw(hubBox, [hub, channel], () => [
+      el('div', 'u-card u-hero',
+        el('h2', '', waiting ? 'Venter på, at agenterne bliver færdige' : busy ? 'Opdaterer hubben …' : hub.update_available ? `Version ${hub.latest_version} er klar` : 'Hubben er helt opdateret'),
+        note([`Du har version ${hub.current_version}.`, busy ? '' : hub.no_downtime ? 'En opdatering kan ikke mærkes. Alt, der er i gang, kører videre.' : 'Alle samtaler bliver gemt, når hubben starter igen.'].filter(Boolean).join(' '), 'soft'),
+        job.phase && note(job.phase, job.status === 'error' ? 'bad' : ''),
+        busy && !waiting && el('span', 'u-bar wait', el('i', '')),
+        !hub.can_self_update && note('Hubben har ikke lov til at opdatere sig selv her. Gør det på serveren med: git pull && docker compose up -d --build', 'soft'),
+        el('div', 'u-btns',
+          waiting ? [ui.button('Genstart nu', forceRestart, { cls: 'danger' }), ui.button('Annullér', cancelWait)]
+            : !busy && hub.can_self_update && hub.update_available ? ui.button('Opdatér nu', () => updateHub('auto'), { cls: 'lead' })
+              : !busy && ui.button('Se efter nyt', () => loadHub(true)))),
+      waiting && group('Arbejder lige nu', (hub.active_agents || []).map(agentRow)),
+      group('', [
+        channelRow(),
+        hub.release_url && row({ icon: 'file', title: 'Hvad er nyt', href: hub.release_url }),
+        job.log && row({ icon: 'log', title: 'Se, hvad der er sket', run: () => showLog('Opdatering af hubben', job.log) }),
+        hub.can_self_update && !busy && row({ icon: 'more', title: 'Flere muligheder', run: moreHub }),
+      ].filter(Boolean)),
+    ]);
+  }
+  function moreHub() {
+    const go = (source) => () => { me.close(); return updateHub(source); };
+    const me = ui.sheet({ title: 'Flere muligheder', body: el('div', '',
+      group('', [row({ icon: 'refresh', title: 'Hent den nyeste igen', arrow: false, run: go('auto') })], 'Henter og sætter den nyeste version op forfra, også selv om du allerede har den.'),
+      group('', [row({ icon: 'box', title: 'Byg fra serverens egne filer', arrow: false, run: go('local') })], 'Til dig, der selv har ændret i hubbens filer på serveren.')) });
+  }
+  function channelRow() {
+    const s = ui.select('Udgaver', [['beta', 'De nyeste'], ['stable', 'Kun gennemprøvede']], channel);
+    s.className = 'u-pick';
+    s.addEventListener('change', () => { channel = s.value; loadHub(true); });
+    return el('label', 'u-row', ui.icon('updates'), el('span', 'u-lines', el('span', 'u-t', 'Udgaver')), s, ui.icon('down'));
+  }
+
+  async function loadHub(force) {
+    try {
+      hub = await api(`/api/hub/update?refresh=${force ? 'true' : 'false'}&channel=${encodeURIComponent(channel)}`);
+      paintHub();
+      if (hub.job?.status === 'restarting') waitForHub(hub.current_version);
+      else if (hubBusy()) setTimeout(() => followHub(hub.current_version), 1500);
+    } catch (err) {
+      if (!hub) hubBox.replaceChildren(note(`Der kunne ikke ses efter nyt. ${err.message}`, 'bad'));
+      else throw err;
+    }
+  }
+  async function followHub(before) {
+    try {
+      const st = await api('/api/hub/update/status');
+      Object.assign(hub, { job: st.job, active_agents: st.active_agents || [] });
+      paintHub();
+      if (st.job?.status === 'running' || st.job?.status === 'waiting_for_agents') setTimeout(() => followHub(before), 1500);
+      else if (st.job?.status === 'restarting' || (st.current_version && before && st.current_version !== before)) waitForHub(before);
+    } catch { waitForHub(before); }
+  }
+  // Hubben er væk et øjeblik. Når den svarer igen, hentes siden på ny.
+  function waitForHub(before) {
+    if (backTimer) return;
+    let away = false, tries = 0;
+    backTimer = setInterval(async () => {
+      tries += 1;
+      try {
+        const res = await fetch('/api/health', { cache: 'no-store' });
+        const h = res.ok ? await res.json().catch(() => ({})) : null;
+        if (!h) away = true;
+        else if (away || (h.version && h.version !== before) || (h.uptime_s < 12 && tries > 2)) {
+          clearInterval(backTimer);
+          ui.toast('Hubben er klar igen. Siden bliver hentet på ny.');
+          setTimeout(() => location.reload(), 900);
+          return;
+        }
+      } catch { away = true; }
+      if (tries > 60) { clearInterval(backTimer); backTimer = null; }
+    }, 1500);
+  }
+  // Er nogen i gang, vælger man selv, om der skal ventes på dem.
+  function guard(agents, source) {
+    const sheet = ui.sheet({
+      title: 'Agenter er i gang', body: el('div', '', note('Genstarter hubben med det samme, bliver deres arbejde afbrudt.'), group('', agents.map(agentRow))),
+      foot: [ui.button('Vent til de er færdige', () => { sheet.close(); return runUpdate(source, 'wait'); }, { cls: 'lead full' }), ui.button('Genstart med det samme', () => { sheet.close(); return runUpdate(source, 'force'); }, { cls: 'danger full' })],
+    });
+  }
+  async function runUpdate(source, policy) {
+    const before = hub?.current_version || '';
+    const res = await api('/api/hub/update', { source, channel, restart_policy: policy });
+    if (res.blocked && res.active_agents?.length) return guard(res.active_agents, source);
+    Object.assign(hub, { job: res.job, active_agents: res.active_agents || [] });
+    paintHub();
+    setTimeout(() => followHub(before), 1000);
+  }
+  async function updateHub(source) {
+    try { hub = await api(`/api/hub/update?refresh=false&channel=${encodeURIComponent(channel)}`); paintHub(); } catch {}
+    if (hub?.no_downtime) return runUpdate(source, 'wait');
+    if (hub?.active_agents?.length) return guard(hub.active_agents, source);
+    const { sessions = [] } = await api('/api/sessions').catch(() => ({}));
+    if (await ui.ask({ title: 'Opdatér og genstart hubben?', text: `Alle samtaler bliver gemt. ${sessions.length ? `De ${sessions.length} åbne terminaler bliver lukket.` : 'Åbne terminaler bliver lukket.'} Agenterne til Claude-appen stopper kort og starter igen af sig selv.`, yes: 'Genstart' })) await runUpdate(source, 'ask');
+  }
+  const forceRestart = () => ui.ask({ title: 'Genstart nu?', text: 'Agenter, der er i gang, bliver afbrudt.', yes: 'Genstart', danger: true, submit: async () => { await api('/api/hub/update/force-restart', {}); followHub(hub?.current_version || ''); } });
+  async function cancelWait() {
+    await api('/api/hub/update/cancel', {});
+    later(() => loadHub(false), 400);
+  }
+
+  const cliState = (c) => (c.job?.status === 'running' ? ['Opdaterer …', ''] : !c.installed ? ['Ikke hentet', ''] : c.update_available ? [`Ny: ${c.latest}`, 'new'] : [c.version, '']);
+  async function loadClis(force) {
+    clis = (await api(`/api/clis?refresh=${force ? 'true' : 'false'}`)).clis || [];
+    paintUpdates();
+    const programs = (name) => group(name, clis.map((c) => { const [value, tone] = cliState(c); return row({ icon: 'terminal', title: ui.shortAgent(c.name), value, tone, run: () => openCli(c.id) }); }), 'Samtaler bruger den nye version fra næste besked. Agenterne til Claude-appen skal genstartes først.');
+    ui.draw($('dash-clis'), clis, () => group('Programmer', clis.map((c) => { const [value, tone] = cliState(c); return row({ icon: 'terminal', title: ui.shortAgent(c.name), value, tone, run: () => ui.open('updates') }); })));
+    ui.draw(cliBox, clis, () => [programs('Programmer, hubben bruger'), group('', [
+      row({ icon: 'updates', title: 'Opdatér dem alle', arrow: false, run: async () => { await api('/api/clis/update-all', {}); await loadClis(false); } }),
+      row({ icon: 'search', title: 'Se efter nye udgaver', arrow: false, run: () => loadClis(true) }),
+      row({ icon: 'refresh', title: 'Genstart agenterne til Claude-appen', arrow: false, run: restartAll }),
+    ])]);
+    shownCli?.();
+    if (clis.some((c) => c.job?.status === 'running')) later(() => loadClis(false), 2000);
+  }
+  function openCli(id) {
+    const host = el('div', '');
+    const paint = () => {
+      const c = clis.find((x) => x.id === id);
+      const running = c.job?.status === 'running';
+      ui.draw(host, c, () => [
+        note(running ? 'Opdateringen er i gang.' : !c.installed ? 'Programmet er ikke hentet endnu.' : c.update_available ? `Version ${c.latest} er klar. Du har ${c.version}.` : `Du har version ${c.version}, og den er den nyeste.`),
+        running && el('span', 'u-bar wait', el('i', '')),
+        c.job?.output && el('pre', 'u-log', c.job.output),
+        c.path && note(`${c.vendor} · ${c.path}`, 'soft'),
+        c.can_update && ui.button(running ? 'Opdaterer …' : c.installed ? 'Opdatér nu' : 'Hent programmet', async () => { if (running) return; await api(`/api/clis/${c.id}/update`, {}); await loadClis(false); }, { cls: `full ${c.update_available || !c.installed ? 'lead' : ''}` }),
+      ]);
+    };
+    ui.sheet({ title: ui.shortAgent(clis.find((x) => x.id === id).name), body: host, onClose: () => { shownCli = null; } });
+    shownCli = paint;
+    paint();
+  }
+
+  // Programmerne kan opdatere sig selv om natten
+  async function loadNight() {
+    const { auto_update_clis: au = {} } = await api('/api/schedules');
+    const at = () => `${ui.two(au.hour ?? 4)}:${ui.two(au.minute ?? 0)}`;
+    const send = async (change) => {
+      Object.assign(au, change);
+      await api('/api/schedules/auto-update', { enabled: Boolean(au.enabled), hour: au.hour ?? 4, minute: au.minute ?? 0 });
+      await loadNight();
+    };
+    ui.draw(nightBox, au, () => {
+      const time = el('input', 'u-pick');
+      time.type = 'time';
+      time.value = at();
+      time.setAttribute('aria-label', 'Tidspunkt');
+      time.addEventListener('change', () => { if (!time.value) return; const [hour, minute] = time.value.split(':').map(Number); send({ hour, minute }).catch((e) => ui.toast(e.message, true)); });
+      return group('Om natten', [
+        row({ icon: 'clock', title: 'Opdatér programmerne selv', on: au.enabled, onToggle: (enabled) => send({ enabled }) }),
+        au.enabled && el('label', 'u-row', el('span', 'u-lines', el('span', 'u-t', 'Tidspunkt')), time),
+      ].filter(Boolean), au.last_run_date ? `Sidst gjort ${new Date(`${au.last_run_date}T12:00`).toLocaleDateString('da-DK', { day: 'numeric', month: 'long' })}.` : '');
+    });
+  }
+  ui.onView('updates', () => { loadHub(false).catch(() => {}); loadClis(false).catch(() => {}); loadNight().catch(() => {}); });
+
+  // --- Stemme ---
+  const voiceBox = $('voice-box');
+  const heard = el('p', 'u-heard');
+  heard.setAttribute('role', 'status');
+  let chime = true;
+  try { chime = localStorage.getItem('aihub_chime') !== '0'; } catch {}
+  ui.chime = () => chime;
+  ui.setValue('voice', '');
+  const tryBtn = ui.button('Prøv din stemme', tryVoice, { cls: 'lead', icon: 'mic' });
+  voiceBox.append(
+    el('div', 'u-card u-hero', el('h2', '', 'Tal i stedet for at skrive'), note('Tryk på mikrofonen i skrivefeltet, og sig det, du vil. Hubben skriver det ned på dansk, mens du taler.', 'soft'), heard, el('div', 'u-btns', tryBtn)),
+    group('Lyd', [row({ icon: 'bell', title: 'Lille lyd, når et svar er klar', on: chime, onToggle: (on) => { chime = on; try { localStorage.setItem('aihub_chime', on ? '1' : '0'); } catch {} if (on) window.__notifyTaskDone?.(); } })], 'Lyden kommer kun, mens hubben er åben.'),
+  );
+  async function tryVoice(b) {
+    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) throw new Error(window.isSecureContext ? 'Denne browser kan ikke optage lyd.' : 'Mikrofonen virker kun, når siden åbnes med en adresse, der begynder med https.');
+    const label = b.lastChild;
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch { throw new Error('Hubben må ikke bruge mikrofonen. Tillad den i telefonens eller browserens indstillinger.'); }
+    try {
+      const chunks = [], rec = new MediaRecorder(stream);
+      rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+      const done = new Promise((ok) => { rec.onstop = ok; });
+      rec.start();
+      heard.textContent = 'Sig en sætning nu …';
+      for (let s = 5; s > 0; s -= 1) { label.textContent = `Lytter ${s}`; await new Promise((ok) => setTimeout(ok, 1000)); }
+      rec.stop();
+      await done;
+      label.textContent = 'Skriver det ned …';
+      const type = rec.mimeType || 'audio/webm', data = new FormData();
+      data.append('file', new Blob(chunks, { type }), `prove.${type.includes('mp4') ? 'mp4' : 'webm'}`);
+      const res = await fetch('/api/voice/transcribe', { method: 'POST', credentials: 'same-origin', body: data });
+      const text = res.ok ? String((await res.json()).text || '').trim() : '';
+      if (!res.ok) throw new Error('Det kunne ikke skrives ned. Prøv igen om lidt.');
+      heard.textContent = text ? `»${text}«` : 'Der blev ikke hørt noget. Prøv at tale lidt tættere på.';
+    } catch (err) { heard.textContent = ''; throw err; } finally {
+      stream.getTracks().forEach((t) => t.stop());
+      label.textContent = 'Prøv din stemme';
+    }
+  }
+
+  // --- Om ---
+  function paintAbout() {
+    const v = ui.values;
+    ui.draw($('about-box'), [v.version, v.host, hub?.release_url], () => [
+      el('div', 'u-about', starMark(), el('h2', '', 'AI CLI Hub'), note(`Version ${v.version?.[0] || hub?.current_version || ''}`, 'soft')),
+      group('', [row({ icon: 'machines', title: 'Kører på', value: v.host?.[0] }), row({ icon: 'updates', title: 'Opdateringer', run: () => ui.open('updates') }), hub?.release_url && row({ icon: 'file', title: 'Hvad er nyt', href: hub.release_url })].filter(Boolean)),
+      group('Programmet til din computer', [
+        row({ icon: 'save', title: 'Mac med Apple-chip', sub: 'M1 og nyere', href: '/download/mac-arm64' }),
+        row({ icon: 'save', title: 'Mac med Intel', href: '/download/mac-x64' }),
+        row({ icon: 'save', title: 'Windows', href: '/download/windows' }),
+      ], 'Hubben i sit eget vindue. Det finder selv forbindelsen, både hjemme og ude.'),
+    ]);
+  }
+  function starMark() {
+    const s = document.querySelector('.login-star').cloneNode(true);
+    s.setAttribute('class', 'u-star');
+    return s;
+  }
+  ui.onView('about', () => { paintAbout(); if (!hub) loadHub(false).then(paintAbout); });
+
+  // Login gennem en anden side
+  $('access-more').append(el('details', 'u-fold', el('summary', '', 'Log ind gennem en anden side'),
+    note('Står hubben bag Caddy, Cloudflare eller Kontrolrum, kan den stole på det login, du allerede har dér. Sæt disse to på hubbens container:'),
+    el('pre', 'u-log', 'AI_HUB_TRUSTED_PROXY_HEADER=X-Remote-User\nAI_HUB_TRUSTED_PROXY_SECRET=<en lang hemmelig tekst>')));
+
+  window.addEventListener('aihub-login', () => { for (const run of [() => loadHub(false), () => loadClis(false), loadRemote, loadAccounts]) run().catch(() => {}); });
+  setInterval(() => {
+    if (!document.hidden && $('view-remote').classList.contains('active')) loadRemote().catch(() => {});
+  }, 15000);
+})();

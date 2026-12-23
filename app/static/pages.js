@@ -18,6 +18,7 @@
     side: '<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M9.5 4.5v15"/>',
     soeg: '<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>',
     ja: '<path d="m5.5 12.5 4.2 4.2 8.8-9.2"/>',
+    naal: '<path d="M9 4h6l-.8 6 3.3 3.3V15h-11v-1.7L9.8 10zM12 15v5"/>',
     ret: '<path d="m4.5 19.5.9-4L16 4.9a1.8 1.8 0 0 1 2.6 0l.5.5a1.8 1.8 0 0 1 0 2.6L8.5 18.6z"/>',
     slet: '<path d="M4.5 7h15M9.5 7V4.8h5V7M6.5 7l.9 12.2h9.2L17.5 7M10.3 10.5v5.2M13.7 10.5v5.2"/>',
     kopi: '<rect x="8.5" y="8.5" width="11" height="11" rx="2.5"/><path d="M15.5 8.5V7A2.5 2.5 0 0 0 13 4.5H7A2.5 2.5 0 0 0 4.5 7v6A2.5 2.5 0 0 0 7 15.5h1.5"/>',
@@ -204,58 +205,74 @@
   }
   const under = (b) => { const r = b.getBoundingClientRect(); return { x: r.left, y: r.bottom + 6, above: r.top - 6 }; };
 
-  // --- Lille vindue til et navn eller et nyt projekt ---
+  // --- Lille vindue til et navn eller et nyt projekt. På telefonen er det et ark nedefra. ---
   function ask({ title, fields, ok, run }) {
-    const d = h('dialog', 'pg-ask'), form = h('form', ''), msg = h('p', 'pg-ask-msg');
+    const phone = matchMedia('(max-width:820px)').matches && window.__mobile, form = h('form', 'pg-form'), msg = h('p', 'pg-ask-msg');
     msg.setAttribute('role', 'alert');
     const inputs = fields.map((f) => {
       const n = document.createElement(f.rows ? 'textarea' : 'input');
       if (f.rows) n.rows = f.rows; else n.type = f.type || 'text';
       if (f.type === 'checkbox') n.checked = f.value; else n.value = f.value || '';
       n.placeholder = f.hint || '';
-      form.append(h('label', f.type === 'checkbox' ? 'pg-check' : '', ...(f.type === 'checkbox' ? [n, h('span', '', f.label)] : [h('span', '', f.label), n])));
+      n.dataset.nodrag = '';
+      form.append(h('label', f.type === 'checkbox' ? 'pg-check' : '', h('span', '', f.label, f.note ? h('small', '', f.note) : null), n));
       return n;
     });
     const go = button('pg-main', ok);
     go.type = 'submit';
-    form.prepend(h('h2', '', title));
-    form.append(msg, h('div', 'pg-ask-row', button('pg-quiet', 'Annullér', null, () => d.close()), go));
+    const ready = () => { go.disabled = !inputs[0].value.trim(); };
+    inputs[0].addEventListener('input', ready);
+    ready();
+    let close;
+    form.append(msg, h('div', 'pg-ask-row', button('pg-quiet', 'Annullér', null, () => close()), go));
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
-      if (!inputs[0].value.trim()) return inputs[0].focus();
       go.disabled = true;
-      try { await run(...inputs.map((n) => (n.type === 'checkbox' ? n.checked : n.value.trim()))); d.close(); } catch (err) { set(msg, err.message || 'Det kunne ikke gemmes.'); go.disabled = false; }
+      try { await run(...inputs.map((n) => (n.type === 'checkbox' ? n.checked : n.value.trim()))); close(); } catch (err) { set(msg, err.message || 'Det kunne ikke gemmes.'); go.disabled = false; }
     });
-    d.append(form);
-    d.addEventListener('click', (e) => { if (e.target === d) d.close(); });
-    d.addEventListener('close', () => d.remove());
-    document.body.append(d);
-    d.showModal();
+    if (phone) close = phone.sheet({ title, body: form }).close;
+    else {
+      const d = h('dialog', 'pg-ask', h('h2', '', title), form);
+      close = () => d.close();
+      d.addEventListener('click', (e) => { if (e.target === d) close(); });
+      d.addEventListener('close', () => d.remove());
+      document.body.append(d);
+      d.showModal();
+    }
     inputs[0].focus();
     if (inputs[0].value) inputs[0].select();
   }
-  const newProject = () => ask({
+  // done får det nye projekt. Uden den åbnes projektet på siden Projekter.
+  const newProject = (done) => ask({
     title: 'Nyt projekt', ok: 'Opret',
     fields: [
       { label: 'Navn', hint: 'Fx Sommerhuset' },
       { label: 'Vejledning', hint: 'Hvad skal agenterne altid vide eller huske? Du kan også skrive det senere.', rows: 3 },
-      { label: 'Opret også i Claude og ChatGPT. Jeg stoler på mappen, så Claude må læse, rette og køre ting i den.', type: 'checkbox', value: true },
+      { label: 'Opret også i Claude og ChatGPT', note: 'Jeg stoler på mappen, så Claude må læse, rette og køre ting i den.', type: 'checkbox', value: true },
     ],
     run: async (name, instructions, in_apps) => {
       const { project } = await api('/api/chat-projects', 'POST', { name, instructions, in_apps, color: '#d97757' });
       if (!S.chatProjects.some((p) => p.id === project.id)) S.chatProjects = [...S.chatProjects, project];
-      pages.projects?.enter(project.id);
+      if (typeof done === 'function') done(project); else pages.projects?.enter(project.id);
       redraw();
     },
   });
   const rename = (c) => ask({
     title: 'Omdøb samtalen', ok: 'Gem', fields: [{ label: 'Navn', value: c.title }],
-    run: async (title) => { await api(`/api/chats/${c.id}`, 'PATCH', { title }); patch(c.id, { title }); },
+    run: (title) => retitle(c.id, title),
   });
   function patch(id, change) {
     Object.assign(S.chats.find((c) => c.id === id) || {}, change);
     if (S.activeChat?.id === id) Object.assign(S.activeChat, change);
     redraw();
+  }
+  async function pin(id, pinned) {
+    patch(id, { pinned });
+    try { await api(`/api/chats/${id}`, 'PATCH', { pinned }); } catch { patch(id, { pinned: !pinned }); toast(pinned ? 'Samtalen kunne ikke fastgøres' : 'Samtalen kunne ikke frigøres'); }
+  }
+  async function retitle(id, title) {
+    await api(`/api/chats/${id}`, 'PATCH', { title });
+    patch(id, { title });
   }
   async function copyChat(c) {
     const text = fetch(`/api/chats/${c.id}/export`).then((r) => (r.ok ? r.text() : Promise.reject(new Error('export'))));
@@ -283,6 +300,7 @@
     openMenu(at, [...S.chatProjects.map(to), '-', to({ id: '', name: 'Uden projekt' })], 'Flyt til projekt');
   }
   const chatMenu = (at, c) => openMenu(at, [
+    { icon: 'naal', label: c.pinned ? 'Frigør' : 'Fastgør', run: () => pin(c.id, !c.pinned) },
     { icon: 'ret', label: 'Omdøb', run: () => rename(c) },
     { icon: 'mappe', label: 'Flyt til projekt', more: () => moveMenu(at, c) },
     { icon: 'kopi', label: 'Kopiér samtalen', run: () => copyChat(c) },
@@ -410,7 +428,7 @@
         const run = running(c), q = asks(c), news = unread(c) && !run;
         set(title, c.title || 'Ny opgave');
         set(meta, [inProject ? '' : projectOf(c)?.name, agentOf(c) + (inProject && c.surface === 'chat' ? ' · chat' : ''), ago(c.updated_at)].filter(Boolean).join(' · '));
-        set(text, run ? (c.doing || S.activeRuns[c.id]?.status || 'Arbejder').replace(/[.…]+$/, '') : q || (c.queued ? `${c.queued} i kø` : ''));
+        set(text, run ? (c.doing || S.activeRuns[c.id]?.status || 'Arbejder').replace(/[.…]+$/, '') : q || (c.queued ? `${c.queued} i kø` : '') || (window.__husk?.draftOf(c) ? `Kladde: ${window.__husk.draftOf(c)}` : ''));
         doing.hidden = !text.textContent;
         el.classList.toggle('pg-run', run);
         el.classList.toggle('pg-asks', Boolean(q));
@@ -712,8 +730,8 @@
     }
     const cards = keyed((first) => {
       let item = first, filled = '';
-      const pic = h('div', 'pg-pic'), name = h('b', ''), from = h('span', '');
-      const go = h('button', 'pg-cap', name, h('span', 'pg-from', svg('samtale', 15), from));
+      const pic = h('div', 'pg-pic'), name = h('span', ''), type = h('small', ''), from = h('span', ''), when = h('time', '');
+      const go = h('button', 'pg-cap', h('b', '', name, type), h('span', 'pg-from', svg('samtale', 15), from, when));
       go.type = 'button';
       go.title = 'Gå til samtalen';
       go.addEventListener('click', () => openChat(item.chat_id));
@@ -747,8 +765,11 @@
         el,
         paint(next) {
           item = next;
-          set(name, item.title || item.name);
-          set(from, `${item.chat_title} · ${ago(item.at)}`);
+          const ext = /\.([a-z0-9]{1,5})$/i.exec(item.name || '')?.[1] || '', label = item.title || item.name;
+          set(name, ext && label.toLowerCase().endsWith(`.${ext.toLowerCase()}`) ? label.slice(0, -ext.length - 1) : label);
+          set(type, ext.toUpperCase());
+          set(from, item.chat_title);
+          set(when, ago(item.at));
           if (filled && filled !== sig()) fill();
         },
       };
@@ -823,7 +844,8 @@
     active = null;
     swiped?.pgClose();
   }
-  window.__pages = { show, hide, refresh, top, leaving: (id) => leaving.has(id), back: () => Boolean(active?.back?.()), openProject: (id) => pages.projects?.enter(id), start: startTask };
+  window.__pages = { show, hide, refresh, top, leaving: (id) => leaving.has(id), back: () => Boolean(active?.back?.()), openProject: (id) => pages.projects?.enter(id), start: startTask,
+    menu: openMenu, chatMenu, moveMenu, newProject, pin, retitle, toast };
 
   // Samtalelisten i venstre side tegnes om, hver gang der er sket noget. Så er der også nyt her.
   new MutationObserver(refresh).observe($('chat-thread-list'), { childList: true });
@@ -852,6 +874,6 @@
       if (name === 'code') b.append(navRun);
       return b;
     });
-    nav.children[0].after(...items);
+    nav.children[1].after(...items); // efter Ny samtale og Søg
   }
 })();

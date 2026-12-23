@@ -65,15 +65,3 @@
   color: var(--ok-text);
   white-space: nowrap;
 }
-
-/* Ollama på siden Konti og login */
-.ol-row { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
-.ol-row .input { flex:1 1 200px; width:auto; }
-label.ol-row > span { flex:1 1 220px; }
-label.ol-row .input { flex:0 1 180px; }
-.ol-models { display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:2px 18px; }
-.ol-model { display:flex; flex-direction:column; padding:7px 0; border-bottom:1px solid var(--border); min-width:0; }
-.ol-model strong { font-weight:500; overflow-wrap:anywhere; }
-.ol-model span { font-size:12.5px; }
-.ol-problem { color:var(--err-text); }
-.ol-problem:empty { display:none; }

@@ -64,7 +64,7 @@ async def send_now(chat_id: str, message_id: str) -> bool:
 async def _send(chat_id: str, item: dict[str, Any]) -> None:
     started = False
     refused = ""
-    async for chunk in stream_chat_turn(chat_id, item["prompt"], message_id=item["id"], **{
+    async for chunk in stream_chat_turn(chat_id, item["prompt"], message_id=item["id"], from_queue=True, **{
         k: item.get(k) for k in FIELDS if k != "prompt"
     }):
         if started:

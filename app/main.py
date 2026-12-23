@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import codecs
 import fcntl
+import hashlib
 import json
 import os
 import platform
@@ -42,6 +43,7 @@ from app.chat_manager import (
     create_chat,
     delete_chat,
     get_active_runs_summary,
+    save_interrupted,
     stop_runs,
     delete_chat_project,
     export_chat_markdown,
@@ -59,7 +61,7 @@ from app.chat_manager import (
     update_chat_settings,
     upsert_chat_project,
 )
-from app import app_projects, claude_live, downloads, gallery, handover, machines_api, media, ollama_manager, push, search, tailscale_manager, vms, waiting
+from app import app_projects, changes, claude_live, downloads, gallery, handover, machines_api, media, ollama_manager, prefs, push, search, speech, tailscale_manager, vms, waiting
 from app.companion_manager import (
     capture_companion_screenshot,
     handle_companion_message,
@@ -90,7 +92,6 @@ from app.scheduler_manager import (
     upsert_task as upsert_scheduled_task,
 )
 from app.workspace_tools import (
-    get_git_diff,
     get_git_status,
     git_commit_and_push,
     list_directory_entries,
@@ -182,6 +183,8 @@ def busy_with() -> str:
         return "En testmaskine er ved at blive lavet eller ændret"
     if any(j.get("status") == "running" for j in _UPDATE_JOBS.values()):
         return "Et program er ved at blive opdateret"
+    if _app_project_tasks:
+        return "Et projekt er ved at blive oprettet"
     return ""
 
 
@@ -204,6 +207,7 @@ async def stop_everything() -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     prepare()
+    await asyncio.to_thread(save_interrupted)
     task = asyncio.create_task(start_background())
     yield
     task.cancel()
@@ -225,7 +229,7 @@ async def _no_stale_static_cache(request: Request, call_next):
 @app.get("/static/bundle.css")
 async def static_bundle_css():
     parts = []
-    for name in ("vendor/xterm.css", "app.css", "chat.css", "usage.css", "v3.css", "v31.css", "v4.css", "machines.css", "media.css"):
+    for name in ("vendor/xterm.css", "app.css", "chat.css", "usage.css", "v3.css", "v31.css", "v4.css", "machines.css", "media.css", "ui.css"):
         f = STATIC_DIR / name
         if f.is_file():
             parts.append(f"/* === {name} === */\n" + f.read_text(encoding="utf-8"))
@@ -235,7 +239,7 @@ async def static_bundle_css():
 @app.get("/static/bundle.js")
 async def static_bundle_js():
     parts = []
-    for name in ("app.js", "story.js", "chat.js", "usage.js", "history.js", "v3.js", "v31.js", "v4.js", "machines.js", "tailscale.js", "ollama.js", "media.js"):
+    for name in ("ui.js", "app.js", "story.js", "chat.js", "usage.js", "history.js", "v3.js", "v31.js", "v4.js", "machines.js", "tailscale.js", "ollama.js", "settings.js", "media.js"):
         f = STATIC_DIR / name
         if f.is_file():
             parts.append(f"\n;/* === {name} === */\n" + f.read_text(encoding="utf-8"))
@@ -301,6 +305,7 @@ class UpdateChatBody(BaseModel):
     mode: str | None = None
     project_id: str | None = None
     surface: str | None = None
+    pinned: bool | None = None
 
 
 class ChatMessageBody(BaseModel):
@@ -449,7 +454,9 @@ def auth_me(request: Request):
 app.include_router(tailscale_manager.router)
 app.include_router(ollama_manager.router)
 app.include_router(push.router)
+app.include_router(speech.router)
 app.include_router(search.router)
+app.include_router(prefs.router)
 
 
 @app.post("/api/auth/login")
@@ -692,8 +699,11 @@ async def api_chat_models(refresh: bool = False, _user: str = Depends(get_curren
 
 
 @app.get("/api/chats")
-async def api_chats_list(_user: str = Depends(get_current_user)):
-    return {"chats": await asyncio.to_thread(list_chats), "version": APP_VERSION}
+async def api_chats_list(have: str = "", _user: str = Depends(get_current_user)):
+    chats = prefs.decorate(await asyncio.to_thread(list_chats))
+    sig = hashlib.md5(json.dumps(chats).encode()).hexdigest()
+    # Har siden allerede listen, sendes den ikke igen. Der spørges hvert halvandet sekund.
+    return {"chats": None if have == sig else chats, "sig": sig, "version": APP_VERSION, "prefs": prefs.rev()}
 
 
 @app.post("/api/chats/auto-categorize")
@@ -727,6 +737,7 @@ async def api_chats_queue_add(chat_id: str, body: ChatMessageBody, first: bool =
         raise HTTPException(status_code=400, detail="Besked må ikke være tom")
     try:
         line = await asyncio.to_thread(waiting.add, chat_id, body.model_dump(), first)
+        await asyncio.to_thread(prefs.count_pick, body.provider, body.model, body.effort)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     if line is None:
@@ -750,7 +761,7 @@ async def api_chats_queue_now(chat_id: str, message_id: str, _user: str = Depend
 
 
 @app.get("/api/chats/{chat_id}")
-async def api_chats_get(chat_id: str, have: str = "", _user: str = Depends(get_current_user)):
+async def api_chats_get(chat_id: str, have: str = "", following: bool = False, _user: str = Depends(get_current_user)):
     try:
         chat = await asyncio.to_thread(load_chat, chat_id)
     except ValueError as exc:
@@ -798,6 +809,8 @@ async def api_chats_get(chat_id: str, have: str = "", _user: str = Depends(get_c
                     }
         except OSError:
             pass
+    if following and active and not active.get("external"):
+        active = {**active, "parts": [], "tasks": [], "phases": [], "thinking": "", "partial_text": ""}  # siden får selve svaret direkte
     msgs = chat.get("messages") or []
     last = msgs[-1] if msgs else {}
     sig = "-".join(str(x) for x in (
@@ -821,6 +834,7 @@ async def api_chats_patch(chat_id: str, body: UpdateChatBody, _user: str = Depen
             mode=body.mode,
             project_id=body.project_id,
             surface=body.surface,
+            pinned=body.pinned,
         )
         return {"chat": chat}
     except ValueError as exc:
@@ -833,6 +847,7 @@ async def api_chats_delete(chat_id: str, _user: str = Depends(get_current_user))
         cancel_chat(chat_id)
         ok = delete_chat(chat_id)
         await claude_live.forget(chat_id)
+        prefs.forget(chat_id)
         return {"ok": ok}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -847,6 +862,7 @@ async def api_chats_cancel(chat_id: str, _user: str = Depends(get_current_user))
 async def api_voice_transcribe(
     file: UploadFile = File(...),
     language: str = "da",
+    talk: bool = False,
     _user: str = Depends(get_current_user),
 ):
     data = await file.read()
@@ -855,7 +871,8 @@ async def api_voice_transcribe(
     if len(data) > 25 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="Lydoptagelse er større end 25 MB")
     try:
-        return await asyncio.to_thread(transcribe_audio_bytes, data, file.filename or "voice.webm", language)
+        result = await asyncio.to_thread(transcribe_audio_bytes, data, file.filename or "voice.webm", language)
+        return {**result, "text": speech.heard(result["text"])} if talk else result
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Transskription fejlede: {exc}")
 
@@ -894,6 +911,7 @@ async def api_chats_file(chat_id: str, filename: str, _user: str = Depends(get_c
 async def api_chats_message(chat_id: str, body: ChatMessageBody, _user: str = Depends(get_current_user)):
     if not body.prompt.strip():
         raise HTTPException(status_code=400, detail="Besked må ikke være tom")
+    await asyncio.to_thread(prefs.count_pick, body.provider, body.model, body.effort)
     gen = stream_chat_turn(
         chat_id=chat_id,
         raw_prompt=body.prompt,
@@ -1119,11 +1137,6 @@ async def api_git_status(cwd: str, _user: str = Depends(get_current_user)):
     return await asyncio.to_thread(get_git_status, cwd)
 
 
-@app.get("/api/git/diff")
-async def api_git_diff(cwd: str, file: str | None = None, _user: str = Depends(get_current_user)):
-    return {"diff": await asyncio.to_thread(get_git_diff, cwd, file)}
-
-
 @app.post("/api/git/commit")
 async def api_git_commit(body: GitCommitBody, _user: str = Depends(get_current_user)):
     try:
@@ -1286,6 +1299,7 @@ async def api_companion_open(cid: str, body: CompanionOpenBody, _user: str = Dep
 app.include_router(machines_api.router)
 app.include_router(media.router)
 app.include_router(gallery.router)
+app.include_router(changes.router)
 
 
 # --- WebSocket PTY Terminal ---

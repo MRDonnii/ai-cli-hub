@@ -1,42 +1,11 @@
 (() => {
-  const $ = (id) => document.getElementById(id);
-
-  async function api(path, opts = {}) {
-    const res = await fetch(path, {
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
-      ...opts,
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
-    return data;
-  }
+  const ui = window.__ui;
+  const { $, api, el } = ui;
 
   function esc(str) {
     return String(str ?? '').replace(/[&<>"']/g, (c) => ({
       '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
     }[c]));
-  }
-
-  function barLevel(used) {
-    if (used >= 85) return 'crit';
-    if (used >= 60) return 'warn';
-    return 'ok';
-  }
-
-  function fmtReset(iso) {
-    if (!iso) return '';
-    try {
-      const d = new Date(iso);
-      const mins = Math.round((d.getTime() - Date.now()) / 60000);
-      if (isNaN(mins)) return '';
-      if (mins <= 0) return 'Nulstiller nu';
-      if (mins < 60) return `om ${mins}m`;
-      const h = Math.floor(mins / 60);
-      const m = mins % 60;
-      if (h < 36) return `om ${h}t ${m}m`;
-      return d.toLocaleString('da-DK', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-    } catch { return ''; }
   }
 
   // ==================== 1. HURTIG KVOTE-KNAP & POPOVER I CHATTEN ====================
@@ -49,44 +18,17 @@
     const match = (lastUsageData.subscriptions || []).find((s) => s.chat_provider === activeProv);
     if (match && match.status === 'ok' && match.windows?.length) {
       const topUsed = Math.max(...match.windows.map((w) => w.used_percent));
-      btn.textContent = `📊 ${Math.round(topUsed)}%`;
-      btn.style.borderColor = topUsed >= 85 ? 'rgba(239,68,68,0.7)' : topUsed >= 60 ? 'rgba(245,158,11,0.7)' : 'rgba(16,185,129,0.5)';
-    } else {
-      btn.textContent = '📊 Kvoter';
-      btn.style.borderColor = '';
-    }
+      btn.textContent = `Forbrug lige nu · ${Math.round(topUsed)} %`;
+    } else btn.textContent = 'Forbrug lige nu';
   }
 
   function renderQuotaPopover(data) {
-    const body = $('quota-popover-body');
-    if (!body) return;
-    body.innerHTML = (data.subscriptions || []).map((s) => {
-      const ok = s.status === 'ok' && s.windows?.length;
-      const bars = ok ? s.windows.map((w) => `
-        <div>
-          <div class="quota-meta" style="font-size:11.5px;">
-            <span>${esc(w.label)}</span>
-            <strong>${w.used_percent}% <span class="muted">${esc(fmtReset(w.resets_at))}</span></strong>
-          </div>
-          <div class="quota-track" style="height:6px;margin-top:3px;">
-            <div class="quota-fill ${barLevel(w.used_percent)}" style="width:${Math.min(100, Math.max(2, w.used_percent))}%"></div>
-          </div>
-        </div>
-      `).join('') : `<div class="muted" style="font-size:11.5px;">${esc(s.error || 'Ikke forbundet')}</div>`;
-
-      return `
-        <div class="qp-row" style="--accent:${esc(s.color)}">
-          <div class="qp-top">
-            <span>${esc(s.name)} <span class="muted" style="font-weight:500;">· ${esc(s.plan)}</span></span>
-            ${ok
-              ? `<button class="btn btn-ghost btn-sm" style="padding:2px 8px;font-size:11px;" onclick="window.__pickQuotaAgent('${esc(s.chat_provider)}')">Brug</button>`
-              : `<button class="btn btn-primary btn-sm" style="padding:2px 8px;font-size:11px;" onclick="window.__loginAccount && window.__loginAccount('${esc(s.id)}')">Log ind</button>`
-            }
-          </div>
-          ${bars}
-        </div>
-      `;
-    }).join('');
+    $('quota-popover-body').replaceChildren(...(data.subscriptions || []).map((s) => {
+      const ok = s.status === 'ok' && s.windows?.length, name = ui.shortAgent(s.name);
+      return el('section', 'qp-row',
+        el('div', 'qp-top', el('span', '', name), ok ? ui.button('Brug', () => window.__pickQuotaAgent(s.chat_provider), { name }) : ui.button('Log ind', () => window.__loginAccount(s.id), { name })),
+        ...(ok ? s.windows.map(ui.quota) : [ui.note(s.error || 'Ikke logget ind', 'soft')]));
+    }));
   }
 
   window.__pickQuotaAgent = (prov) => {
@@ -103,25 +45,15 @@
     const bar = $('topbar-usage');
     if (!bar) return;
     const active = (data.subscriptions || []).filter((s) => s.status === 'ok' && s.windows?.length);
-    bar.innerHTML = active.map((s) => {
-      const shortName = s.id === 'claude-primary' ? 'Claude' :
-                        s.id === 'claude-secondary' ? 'Claude 2' :
-                        s.id === 'codex-1' ? 'Codex' :
-                        s.id === 'codex-2' ? 'Codex 2' : 'Agy';
-      const w0 = s.windows[0];
-      const w1 = s.windows[1];
-      const maxPct = Math.max(w0.used_percent, w1 ? w1.used_percent : 0);
-      const cls = maxPct >= 85 ? 'tb-q-crit' : maxPct >= 60 ? 'tb-q-warn' : 'tb-q-ok';
-      const txt = w1 ? `${Math.round(w0.used_percent)}% / ${Math.round(w1.used_percent)}%` : `${Math.round(w0.used_percent)}%`;
-      const tip = s.windows.map((w) => `${w.label}: ${w.used_percent}% (${fmtReset(w.resets_at)})`).join(' · ');
-      return `
-        <button type="button" class="tb-quota-pill" title="${esc(s.name + ' — ' + tip)}" onclick="document.querySelector('.nav-item[data-view=usage]')?.click()">
-          <span class="tb-q-dot" style="background:${esc(s.color)}"></span>
-          <span>${esc(shortName)}</span>
-          <span class="${cls}">${txt}</span>
-        </button>
-      `;
-    }).join('');
+    bar.replaceChildren(...active.map((s) => {
+      const used = s.windows.slice(0, 2).map((w) => Math.round(w.used_percent)), dot = el('span', 'tb-q-dot');
+      dot.style.background = s.color;
+      const b = el('button', 'tb-quota-pill', dot, el('span', '', ui.shortAgent(s.name)), el('span', `tb-q-${ui.level(Math.max(...used)) || 'ok'}`, used.map((n) => `${n} %`).join(' / ')));
+      b.type = 'button';
+      b.title = s.windows.map((w) => `${w.label}: ${w.used_percent} %, ${ui.reset(w.resets_at)}`).join('. ');
+      b.addEventListener('click', () => ui.open('usage'));
+      return b;
+    }));
   }
 
   async function refreshChatQuota(force = false) {
@@ -130,6 +62,7 @@
       updateChatQuotaButton();
       renderQuotaPopover(lastUsageData);
       renderTopbarUsage(lastUsageData);
+      window.__husk?.usage(lastUsageData);
     } catch {}
   }
 
@@ -152,11 +85,11 @@
     }
   });
 
-  // ==================== 2. MULTI-AGENT TEAM I SAMME OPGAVE ====================
+  // ==================== 2. FLERE AGENTER PÅ SAMME OPGAVE ====================
   const DEFAULT_TEAM = [
-    { role: 'Arkitekt & Plan', provider: 'claude-primary', instructions: 'Analysér opgaven og læg den bedste plan.' },
-    { role: 'Udvikler & Kode', provider: 'codex', instructions: 'Implementér løsningen rent og komplet.' },
-    { role: 'Reviewer & Test', provider: 'agy', instructions: 'Gennemgå, test og find evt. fejl/forbedringer.' },
+    { role: 'Lægger planen', provider: 'claude-primary', instructions: 'Læs opgaven, og læg den bedste plan.' },
+    { role: 'Udfører', provider: 'codex', instructions: 'Udfør planen helt færdigt.' },
+    { role: 'Ser efter', provider: 'agy', instructions: 'Gå det igennem, prøv det, og ret fejl.' },
   ];
 
   function renderTeamRows() {
@@ -214,28 +147,25 @@
     let cid = window.__getActiveChatId ? window.__getActiveChatId() : null;
     if (!cid) {
       const created = await api('/api/chats', {
-        method: 'POST',
-        body: JSON.stringify({
-          title: `👥 ${prompt.slice(0, 44)}`,
+          title: prompt.slice(0, 44),
           cwd: $('chat-cwd')?.value || '/home/aihub/projects',
           provider: agents[0].provider,
           project_id: $('chat-project-sel')?.value || '',
-        }),
-      });
+        });
       cid = created.chat.id;
     }
 
     const strategy = $('team-strategy')?.value || 'pipeline';
     const btn = $('team-run-btn');
     btn.disabled = true;
-    btn.textContent = '👥 Team arbejder...';
+    btn.textContent = 'Holdet arbejder …';
 
     const prog = $('team-progress');
     prog.innerHTML = agents.map((a, i) => `
       <div class="live-task-item" id="team-st-${i}">
-        <span>⏸️</span>
+        <i class="u-dot off"></i>
         <strong>${esc(a.role)}</strong>
-        <span class="muted">(${esc(a.provider)}) · Venter...</span>
+        <span class="muted">${esc(ui.agentName(a.provider))} · venter</span>
       </div>
     `).join('');
 
@@ -268,15 +198,17 @@
             const row = document.getElementById(`team-st-${ev.index}`);
             if (row) {
               row.className = 'live-task-item active';
-              row.innerHTML = `<span>⏳</span><strong>${esc(ev.role)}</strong><span class="muted">Arbejder nu...</span>`;
+              row.innerHTML = `<i class="u-dot work"></i><strong>${esc(ev.role)}</strong><span class="muted">arbejder nu</span>`;
             }
           } else if (ev.type === 'agent_done') {
             const row = document.getElementById(`team-st-${ev.index}`);
             if (row) {
               row.className = 'live-task-item done';
-              row.innerHTML = `<span>✅</span><strong>${esc(ev.message?.agent_role || 'Agent')}</strong><span class="muted">Færdig!</span>`;
+              row.innerHTML = `<i class="u-dot ok"></i><strong>${esc(ev.message?.agent_role || 'Agent')}</strong><span class="muted">færdig</span>`;
             }
             if (window.__openChat) window.__openChat(cid);
+          } else if (ev.type === 'error') {
+            prog.innerHTML += `<div class="error-box">${esc(ev.message)}</div>`;
           } else if (ev.type === 'team_done') {
             if (window.__openChat) await window.__openChat(cid);
             setTimeout(() => $('team-modal')?.classList.add('hidden'), 600);
@@ -287,17 +219,14 @@
       prog.innerHTML += `<div class="error-box">${esc(err.message)}</div>`;
     } finally {
       btn.disabled = false;
-      btn.textContent = '🚀 Start Multi-Agent Team';
+      btn.textContent = 'Start holdet';
     }
   });
 
-  // Boot kvote-knap + topbar live-forbrug ved login og opdatér hvert 60. sek
-  const obs = new MutationObserver(() => {
-    if (!$('app-shell')?.classList.contains('hidden')) {
-      refreshChatQuota(false);
-      setInterval(() => { if (!document.hidden) refreshChatQuota(false); }, 60000);
-      obs.disconnect();
-    }
+  // Når der er logget ind, og derefter hvert minut
+  let timer;
+  window.addEventListener('aihub-login', () => {
+    refreshChatQuota();
+    timer ||= setInterval(() => { if (!document.hidden) refreshChatQuota(); }, 60000);
   });
-  if ($('app-shell')) obs.observe($('app-shell'), { attributes: true, attributeFilter: ['class'] });
 })();

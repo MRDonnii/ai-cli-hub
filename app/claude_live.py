@@ -62,6 +62,15 @@ def _size(path: Path | None) -> int:
         return 0
 
 
+def file_end(chat: dict[str, Any]) -> int:
+    """Hvor langt samtalens fil er nået nu. Det, der står før, er allerede i hubben."""
+    from app.chat_manager import _claude_env
+
+    account = chat["app"].get("account") or ACCOUNTS[0]
+    key = "chat_sessions" if chat.get("last_surface") == "chat" else "provider_sessions"
+    return _size(_transcript(_config(_claude_env(account, dict(os.environ))), (chat.get(key) or {}).get(account) or ""))
+
+
 def _known_to_app(path: Path | None) -> bool:
     if not path:
         return False
@@ -173,6 +182,9 @@ class _Live:
         self.turn: Turn | None = None
         self.mine: set[str] = set()  # beskeder, hubben selv har sendt
         self.current = ""  # beskeden, Claude svarer på nu
+        self.queued: set[str] = set()  # beskeder, der venter på, at Claude bliver færdig med den forrige
+        self.inserted: set[str] = set()  # skrevet i appen, mens hubbens svar var i gang. Claude tager dem med i samme svar
+        self.fetching = asyncio.Lock()
         self.idle = asyncio.Event()
         self.idle.set()
         self.closing = False
@@ -238,8 +250,13 @@ class _Live:
             except ValueError:
                 continue
             if isinstance(ev, dict):
-                self._event(ev, raw)
+                try:
+                    self._event(ev, raw)
+                except Exception as exc:  # ellers ville svaret stå som i gang for altid
+                    print(f"[AI-CLI-Hub] En linje fra Claude kunne ikke bruges: {exc!r}", flush=True)
         code = await self.proc.wait()
+        if self.turn or self.current in self.mine:  # hubbens eget svar, som blev afbrudt
+            self.moved(_size(_transcript(self.config, self.sid)))
         self.idle.set()
         if _live.get(self.chat_id) is self:
             _live.pop(self.chat_id)
@@ -261,6 +278,32 @@ class _Live:
                 return
             self.errors = [*self.errors, raw.decode("utf-8", "replace")][-40:]
 
+    def moved(self, offset: int) -> None:
+        """Så langt er samtalens fil med i hubben. Huskes også på disken, så intet hentes to gange efter en genstart."""
+        if offset == self.offset:
+            return
+        self.offset = offset
+        if self.ours:
+            from app.chat_manager import save_changes
+            try:
+                save_changes(self.chat_id, {"app_offset": offset})
+            except OSError as exc:
+                print(f"[AI-CLI-Hub] Samtalens plads kunne ikke gemmes: {exc}", flush=True)
+
+    def _answer_end(self, path: Path | None) -> int:
+        """Hvor det færdige svar slutter i filen. Claude kan allerede være begyndt på den næste besked fra appen, og den hentes for sig."""
+        if path and self.queued:
+            try:
+                with path.open("rb") as f:
+                    f.seek(self.offset)
+                    new = f.read()
+            except OSError:
+                new = b""
+            found = [at for uid in self.queued if (at := new.find(f'"uuid":"{uid}"'.encode())) >= 0]
+            if found:
+                return self.offset + new.rfind(b"\n", 0, min(found)) + 1
+        return _size(path)
+
     def _event(self, ev: dict[str, Any], raw: bytes) -> None:
         kind = ev.get("type")
         if kind == "control_response":
@@ -270,16 +313,25 @@ class _Live:
             return
         if kind == "command_lifecycle":
             command = str(ev.get("command_uuid") or "")
-            if ev.get("state") == "started":
+            if ev.get("state") == "queued":
+                self.queued.add(command)
+            else:
+                self.queued.discard(command)
+            if ev.get("state") == "started" and self.current in self.mine and command != self.current:
+                self.inserted.add(command)
+            elif ev.get("state") == "started":
                 self.current = command
                 self.idle.clear()
             elif ev.get("state") != "queued" and command == self.current:  # stoppet uden et svar
                 self.current = ""
                 self.rest()
             return
-        if kind == "system" and ev.get("subtype") == "init" and ev.get("session_id"):
-            self.sid = str(ev["session_id"])
         foreign = bool(self.current) and self.current not in self.mine
+        if kind == "system" and ev.get("subtype") == "init" and ev.get("session_id"):
+            old, self.sid = self.sid, str(ev["session_id"])
+            if foreign and old and old != self.sid:
+                self.offset = 0
+                _new_session(self, old)
         turn = None if foreign else self.turn
         if kind != "result":
             if turn:
@@ -290,13 +342,18 @@ class _Live:
         ev["total_cost_usd"], self.cost = max(0.0, total - self.cost), total
         stopped, self.current = self.current in self.mine, ""
         self.used = time.time()
-        if turn:
+        if turn or stopped:  # efter et tryk på stop er der ingen turn, og det halve svar er allerede gemt
             self.turn = None
-            turn.stdout.queue.put_nowait(json.dumps(ev).encode())
-            self.offset = _size(_transcript(self.config, self.sid))
-            turn.finish(0)
-        elif stopped:  # brugeren trykkede stop, og det halve svar er allerede gemt
-            self.offset = _size(_transcript(self.config, self.sid))
+            if turn:
+                turn.stdout.queue.put_nowait(json.dumps(ev).encode())
+            path, start = _transcript(self.config, self.sid), self.offset
+            self.moved(self._answer_end(path))  # nu, for om lidt kan der stå mere i filen
+            if self.inserted:
+                self.tasks.append(asyncio.create_task(_fetch_inserted(self, turn, path, start, self.offset, self.inserted)))
+                self.inserted = set()
+                return
+            if turn:
+                turn.finish(0)
         else:
             self.tasks.append(asyncio.create_task(_fetch(self)))
             return  # først når beskeden fra appen er hentet, må hubben sende en ny
@@ -345,34 +402,75 @@ def _remember(live: _Live, res: dict[str, Any]) -> None:
     }})
 
 
+def _new_session(live: _Live, old: str) -> None:
+    """Samtalen blev ryddet i appen med /clear. Hubben skal fortsætte i den nye og ikke hente den gamle frem igen."""
+    from app.chat_manager import CHAT_LOCK, load_chat, save_changes
+
+    with CHAT_LOCK:
+        chat = load_chat(live.chat_id) or {}
+        changes = {key: {**chat[key], live.account: live.sid} for key in ("provider_sessions", "chat_sessions") if (chat.get(key) or {}).get(live.account) == old}
+        uids = [f"{live.account}:{sid}" for sid in (old, live.sid)]
+        save_changes(live.chat_id, {**changes, "app_offset": 0, "owned_uids": list(dict.fromkeys([*(chat.get("owned_uids") or []), *uids]))})
+
+
 async def _fetch(live: _Live) -> None:
     """Der er skrevet i appen. Beskeden og svaret hentes fra samtalens fil ind i hubben."""
     try:
         await asyncio.sleep(0.3)
-        await asyncio.to_thread(fetch_new, live.chat_id, _transcript(live.config, live.sid), live.offset)
-        live.offset = _size(_transcript(live.config, live.sid))
+        async with live.fetching:
+            live.moved(await asyncio.to_thread(fetch_new, live.chat_id, _transcript(live.config, live.sid), live.offset))
     except Exception as exc:
         print(f"[AI-CLI-Hub] En besked fra Claude-appen kunne ikke hentes: {exc}", flush=True)
     live.rest()
 
 
+async def _fetch_inserted(live: _Live, turn: Turn | None, path: Path | None, start: int, end: int, uids: set[str]) -> None:
+    """Der blev skrevet i appen midt i hubbens eget svar. Kun de beskeder mangler, og svaret er først slut bagefter."""
+    try:
+        async with live.fetching:
+            await asyncio.to_thread(fetch_inserted, live.chat_id, path, start, end, uids)
+    except Exception as exc:
+        print(f"[AI-CLI-Hub] En besked fra Claude-appen kunne ikke hentes: {exc}", flush=True)
+    if turn:
+        turn.finish(0)
+    live.rest()
+
+
+def fetch_inserted(chat_id: str, path: Path | None, start: int, end: int, uids: set[str]) -> None:
+    from app.chat_manager import CHAT_LOCK, load_chat, save_changes
+    from app.history_manager import _parse_messages, _read_from
+
+    if not path:
+        return
+    lines = [line for line in _read_from(path, start, end)[0] if any(uid in line for uid in uids)]
+    with CHAT_LOCK:
+        chat = load_chat(chat_id)
+        if not chat or chat.get("imported_uid"):  # samtaler fra appen hentes af den almindelige synkronisering
+            return
+        account = (chat.get("app") or {}).get("account") or ACCOUNTS[0]
+        fresh = [m for m in _parse_messages(account, lines, {"updated_at": int(time.time())}) if m["role"] == "user"]
+        if fresh:
+            save_changes(chat_id, {"messages": [*chat["messages"], *fresh], "updated_at": int(time.time())})
+
+
 def fetch_new(chat_id: str, path: Path | None, offset: int) -> int:
+    """Lægger det nye fra filen ind i samtalen og giver stedet, der er læst til. Det, der skrives imens, hentes næste gang."""
     from app.chat_manager import CHAT_LOCK, load_chat, save_changes
     from app.flow import fold
     from app.history_manager import _parse_messages, _read_from
 
     if not path or not offset or _size(path) <= offset:
-        return 0
+        return _size(path) or offset
     with CHAT_LOCK:
         chat = load_chat(chat_id)
         if not chat or chat.get("imported_uid"):  # samtaler fra appen hentes af den almindelige synkronisering
-            return 0
-        lines, _end = _read_from(path, offset)
+            return _size(path)
+        lines, end = _read_from(path, offset)
         account = (chat.get("app") or {}).get("account") or ACCOUNTS[0]
         fresh = _merge(fold(_parse_messages(account, lines, {"updated_at": int(time.time())})))
         if fresh:
-            save_changes(chat_id, {"messages": [*chat["messages"], *fresh], "updated_at": int(time.time()), "app_offset": _size(path)})
-        return len(fresh)
+            save_changes(chat_id, {"messages": [*chat["messages"], *fresh], "updated_at": int(time.time()), "app_offset": end})
+        return end
 
 
 def _merge(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -413,6 +511,7 @@ async def start_turn(chat: dict[str, Any], account: str, cmd: list[str], cwd: st
         if not live.idle.is_set():
             status("Claude er ved at svare på det forrige. Din besked kommer lige efter...")
             await live.idle.wait()
+            sid = live.sid  # et nyt, hvis samtalen blev ryddet i appen imens
     if live and not (live.same(account, args, cwd, sid) and live.proc and live.proc.returncode is None):
         await live.idle.wait()
         await live.close()
@@ -428,7 +527,7 @@ async def start_turn(chat: dict[str, Any], account: str, cmd: list[str], cwd: st
         app = chat.get("app") or {}
         # En samtale fra appen passer appen selv videre, når hubben er færdig med sit svar.
         live.ours = live.keep = bool(app["mine"]) if "mine" in app else not (chat.get("imported_uid") or other or await asyncio.to_thread(_known_to_app, path))
-        live.offset = _size(path)
+        live.moved(_size(path))
         await live.start(str(chat.get("title") or ""), str((other or {}).get("bridgeSessionId") or ""))
         _live[chat_id] = live
     turn = Turn(live, text)
@@ -490,8 +589,7 @@ async def _tend() -> None:
         if not path or await asyncio.to_thread(open_elsewhere, live.config, sid):
             continue
         live.offset = int((chat or {}).get("app_offset") or 0) or _size(path)
-        await asyncio.to_thread(fetch_new, cid, path, live.offset)
-        live.offset = _size(path)
+        live.moved(await asyncio.to_thread(fetch_new, cid, path, live.offset))
         if cid in _live or cid not in {c["id"] for c in await asyncio.to_thread(_recent)}:
             continue  # der er lige skrevet i den
         live.args = [_find_bin("claude"), *live.args[1:]]

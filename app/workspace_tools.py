@@ -73,24 +73,6 @@ def get_git_status(cwd: str) -> dict[str, Any]:
     }
 
 
-def get_git_diff(cwd: str, file_path: str | None = None) -> str:
-    args = ["diff", "--no-color"]
-    if file_path:
-        args.extend(["--", file_path])
-    rc, out, err = _run_git(cwd, args)
-    if rc != 0:
-        return err or "Kunne ikke læse git diff"
-    if not out.strip() and file_path:
-        # Måske staged eller ny untracked fil
-        _, staged, _ = _run_git(cwd, ["diff", "--cached", "--no-color", "--", file_path])
-        if staged.strip():
-            return staged[:40000]
-        p = Path(cwd) / file_path
-        if p.is_file() and p.stat().st_size < 100_000:
-            return f"--- Ny fil: {file_path} ---\n" + p.read_text(encoding="utf-8", errors="replace")[:30000]
-    return out[:40000] or "(Ingen ændringer i diff)"
-
-
 def git_commit_and_push(cwd: str, message: str, push: bool = False) -> dict[str, Any]:
     msg = message.strip()
     if not msg:

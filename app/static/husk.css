@@ -1,0 +1,77 @@
+/* Kladder, "Dine valg", igangværende, banner og kvotelinjen (husk.js). */
+.husk-ic { display:inline-flex; flex:none; }
+.husk-ic svg { width:18px; height:18px; }
+.husk-live { width:8px; height:8px; flex:none; border-radius:50%; background:var(--accent); animation:husk-breathe 1.8s ease-in-out infinite; }
+.husk-live.done { background:var(--muted); animation:none; }
+@keyframes husk-breathe { 50% { opacity:.35; scale:.75; } }
+
+/* Pillen */
+.husk-pill { position:absolute; z-index:24; top:10px; right:104px; max-width:min(320px, calc(100% - 36px)); height:32px; padding:0 14px; display:inline-flex; align-items:center; gap:9px; border:1px solid var(--border); border-radius:999px; background:var(--panel); color:var(--muted); font:inherit; font-size:13px; cursor:pointer; -webkit-app-region:no-drag; }
+.husk-pill[hidden], .husk-line[hidden] { display:none; }
+.husk-pill span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.husk-pill:hover { color:var(--text); }
+.husk-pill:active { transform:scale(.97); }
+.husk-pill::after { content:""; position:absolute; inset:-6px -4px; }
+.main > .view.active:not(.view-chat) ~ .husk-pill { display:none; }
+
+/* Kortet */
+.husk-scrim { position:fixed; inset:0; z-index:80; }
+.husk-card { position:fixed; z-index:81; top:50px; right:104px; width:340px; max-width:calc(100vw - 24px); max-height:min(70vh, 520px); overflow-y:auto; overscroll-behavior:contain; padding:8px; border:1px solid var(--border); border-radius:22px; background:var(--panel); box-shadow:0 14px 44px var(--shadow-c); transform-origin:100% 0; }
+.husk-card h3 { margin:0; padding:8px 12px 4px; font-size:13px; font-weight:500; color:var(--muted); }
+.husk-row { width:100%; min-height:52px; padding:8px 12px; display:flex; align-items:flex-start; gap:12px; border:0; border-radius:16px; background:none; color:var(--text); font:inherit; text-align:left; cursor:pointer; }
+.husk-row:hover { background:var(--hover); }
+.husk-row:active { background:var(--active); }
+.husk-row > .husk-live { margin:7px 5px 0; }
+.husk-row > .husk-ic { color:var(--muted); margin-top:1px; }
+.husk-row-text { min-width:0; flex:1; display:grid; gap:1px; }
+.husk-row-text b { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:15px; font-weight:500; }
+.husk-row-text small { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; color:var(--muted); }
+.husk-row-text .husk-doing { color:var(--faint); }
+.husk-time { flex:none; padding-top:2px; font-size:12.5px; color:var(--faint); }
+
+/* Banneret */
+.husk-banner { position:fixed; z-index:95; top:calc(var(--app-top, 0px) + var(--sat, 0px) + 8px); right:18px; width:min(360px, calc(100vw - 24px)); padding:12px 16px; display:flex; align-items:center; gap:12px; border:1px solid var(--border-2); border-radius:20px; background:var(--panel); color:var(--text); box-shadow:0 14px 44px var(--shadow-c); cursor:pointer; touch-action:none; -webkit-user-select:none; user-select:none; }
+.husk-banner > .husk-ic { color:var(--accent); }
+
+/* Linjen over skrivefeltet */
+.husk-line { max-width:760px; margin:0 auto 6px; padding:0 8px; display:flex; flex-wrap:wrap; align-items:center; justify-content:center; column-gap:6px; font-size:13px; line-height:1.4; color:var(--muted); text-align:center; }
+.husk-line button { min-height:28px; border:0; background:none; padding:0 2px; color:var(--text); font:inherit; cursor:pointer; }
+.husk-switch { position:relative; text-decoration:underline; text-underline-offset:3px; }
+.husk-switch::after { content:""; position:absolute; inset:-8px -6px; }
+
+/* Dine valg */
+.husk-picks { display:flex; gap:8px; margin:0 -16px; padding:0 16px; overflow-x:auto; scrollbar-width:none; touch-action:pan-x; }
+.husk-picks::-webkit-scrollbar { display:none; }
+.husk-pick { flex:none; max-width:240px; min-height:48px; padding:6px 16px 6px 14px; display:inline-flex; align-items:center; gap:10px; border:1.5px solid transparent; border-radius:999px; background:var(--panel); color:var(--text); font:inherit; text-align:left; cursor:pointer; -webkit-touch-callout:none; }
+.husk-pick[aria-pressed="true"] { border-color:var(--text); }
+.husk-pick:active { transform:scale(.97); }
+.husk-color { width:9px; height:9px; flex:none; border-radius:50%; }
+.husk-pick > span { min-width:0; display:grid; }
+.husk-pick b, .husk-pick small { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.husk-pick b { font-size:14.5px; font-weight:500; }
+.husk-pick small { font-size:12px; color:var(--muted); }
+.husk-pick .husk-ic { color:var(--muted); }
+.husk-pick .husk-ic svg { width:15px; height:15px; }
+
+.thread-draft { display:inline-block; max-width:150px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; vertical-align:bottom; }
+/* Computeren: kladden står dæmpet efter titlen i sidebjælken, og "Dine valg" øverst i modelkortet. */
+.shell .sh-link .thread-draft { flex:0 1 auto; max-width:48%; font-size:11.5px; color:var(--faint); }
+.sh-favs { display:flex; flex-wrap:wrap; gap:6px; padding:0 4px; }
+.sh-pick .sh-favs button { display:inline-flex; align-items:center; gap:6px; padding:0 12px; border:1px solid var(--border); border-radius:999px; font-size:13px; }
+.sh-pick .sh-favs button[aria-pressed="true"] { border-color:var(--text); }
+.sh-favs .sh-ic svg { width:14px; height:14px; }
+
+@media (max-width:820px) {
+  .husk-pill { top:calc(var(--sat) + 62px); right:auto; left:50%; translate:-50% 0; height:34px; max-width:calc(100% - 136px); font-size:13.5px; }
+  .shell[data-mb="home"] .husk-pill { top:calc(var(--sat) + 13px); }
+  .shell:not([data-mb="home"], [data-mb="chat"]) .husk-pill, .shell[data-mb-dim] .husk-pill, .shell[data-mb-move] .husk-pill { display:none; }
+  .shell.husk-busy[data-mb="chat"] .chat-main #chat-messages.chat-messages { padding-top:46px; }
+  .husk-card { top:calc(var(--app-top, 0px) + var(--sat) + 104px); left:12px; right:12px; width:auto; transform-origin:50% 0; }
+  .husk-banner { left:12px; right:12px; width:auto; }
+  .husk-line { font-size:13.5px; margin-bottom:8px; }
+  .shell[data-mb="page"] .husk-line { display:none; }
+  /* En lang titel får sin egen linje under "Fortsæt fra …" */
+  .shell .mb-resume.from { max-width:min(100%, 360px); flex-wrap:wrap; justify-content:center; row-gap:2px; border-radius:20px; padding-block:8px; }
+  .mb-resume.from .mb-resume-t { flex:0 1 auto; max-width:100%; }
+}
+@media (prefers-reduced-motion:reduce) { .husk-live { animation:none; } }

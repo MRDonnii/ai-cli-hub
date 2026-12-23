@@ -77,7 +77,7 @@ async def _fetch_claude_account(
         base["plan"] = _pretty_claude_plan(oauth.get("subscriptionType"), oauth.get("rateLimitTier"))
         if not tok:
             base["status"] = "expired"
-            base["error"] = "Token mangler — klik Gen-log ind"
+            base["error"] = "Kontoen er ikke logget ind."
             return base
     except Exception as exc:
         base["status"] = "error"
@@ -161,7 +161,7 @@ async def _fetch_codex_account(
         acc_header = tokens.get("account_id")
         if not tok:
             base["status"] = "expired"
-            base["error"] = "Token mangler — klik Gen-log ind"
+            base["error"] = "Kontoen er ikke logget ind."
             return base
     except Exception as exc:
         base["status"] = "error"
@@ -177,7 +177,7 @@ async def _fetch_codex_account(
             resp = await client.get("https://chatgpt.com/backend-api/wham/usage", headers=headers)
         if resp.status_code in (401, 403):
             base["status"] = "expired"
-            base["error"] = "Token udløbet — klik Gen-log ind for at opdatere"
+            base["error"] = "Login er udløbet. Log ind igen for at se forbruget."
             return base
         if resp.status_code != 200:
             base["status"] = "error"

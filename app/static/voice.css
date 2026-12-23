@@ -1,0 +1,93 @@
+/* Samtale med stemmen: fuld skærm på telefonen, et svævende kort på computeren. */
+.vc { position:fixed; z-index:900; inset:0 0 auto; height:var(--app-h, 100dvh); box-sizing:border-box; display:grid; grid-template:minmax(0,1fr) auto auto / minmax(0,1fr); justify-items:center;
+  padding:calc(var(--sat) + 20px) 24px calc(var(--sab) + 26px); background:var(--bg); color:var(--text); overflow:hidden; user-select:none; -webkit-user-select:none; }
+
+/* Stjernen står midt på siden. Kommer der tekst, rykker den op og bliver mindre. */
+.vc-star { grid-area:1 / 1; align-self:start; width:min(86vw, 360px); aspect-ratio:1; margin-top:calc(var(--app-h, 100dvh) * .13); padding:0; border:0; border-radius:50%; background:none; color:var(--accent); cursor:pointer; transition:transform .5s cubic-bezier(.32,.72,0,1); -webkit-tap-highlight-color:transparent; touch-action:manipulation; }
+.vc-star canvas { display:block; width:100%; height:100%; pointer-events:none; transition:transform .2s; }
+.vc-star:active:not(:disabled) canvas { transform:scale(.95); }
+.vc, .vc-star { outline:none; }
+.vc-star:focus-visible canvas { border-radius:50%; box-shadow:0 0 0 2px var(--focus); }
+.vc-now { grid-area:1 / 1; align-self:start; max-width:min(100%, 420px); margin:calc(var(--app-h, 100dvh) * .13 + min(86vw, 360px) + 4px) 0 0; color:var(--muted); font-size:17px; line-height:1.4; text-align:center; text-wrap:balance; overflow-wrap:anywhere;
+  display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; transition:transform .5s cubic-bezier(.32,.72,0,1); }
+.vc { --up:calc(var(--app-h, 100dvh) * -.13 - min(86vw, 360px) * .2); --small:.5; }
+.vc.talked .vc-star { transform:translateY(var(--up)) scale(var(--small)); }
+.vc.talked .vc-now { transform:translateY(calc(var(--up) - min(86vw, 360px) * .25)); }
+
+.vc-text { grid-area:1 / 1; align-self:stretch; width:min(100%, 620px); box-sizing:border-box; margin-top:calc(min(86vw, 360px) * .55 + 62px); padding:22px 4px 40px; overflow-y:auto; overscroll-behavior:contain; scrollbar-width:none; -webkit-user-select:text; user-select:text;
+  opacity:0; transition:opacity .3s; pointer-events:none; -webkit-mask:linear-gradient(transparent, #000 24px calc(100% - 48px), transparent); mask:linear-gradient(transparent, #000 24px calc(100% - 48px), transparent); }
+.vc.talked .vc-text { opacity:1; pointer-events:auto; }
+.vc-you { width:fit-content; max-width:min(88%, 480px); margin:0 0 22px auto; padding:10px 16px; border-radius:20px; background:var(--panel); color:var(--text); font-size:16px; line-height:1.45; overflow-wrap:anywhere; transition:opacity .2s; }
+.vc-you:empty { display:none; }
+.vc-you.part { opacity:.65; }
+.vc-reply { font-family:var(--serif); font-size:21px; line-height:1.5; transition:opacity .25s; }
+.vc.hearing .vc-reply { opacity:.4; }
+.vc-reply p { margin:0 0 .7em; overflow-wrap:anywhere; }
+.vc-reply .vc-h { font-weight:600; }
+.vc-reply .vc-li { position:relative; margin-bottom:.4em; padding-left:20px; }
+.vc-reply .vc-li::before { content:""; position:absolute; left:4px; top:.68em; width:5px; height:5px; border-radius:50%; background:var(--faint); }
+.vc-reply [data-num] { padding-left:28px; }
+.vc-reply [data-num]::before { content:attr(data-num); left:0; top:0; width:auto; height:auto; background:none; color:var(--faint); font-size:.85em; line-height:1.75; }
+.vc-reply span { color:var(--faint); transition:color .3s; }
+.vc-reply .now { color:var(--text); }
+.vc-reply .said { color:var(--muted); }
+.vc:not([data-mode="taler"]) .vc-reply span { color:var(--text); }
+.vc .vc-chip { display:flex; align-items:center; gap:8px; min-height:44px; margin:.7em 0 .9em; padding:0 16px; border:1px solid var(--border); border-radius:14px; background:var(--panel); font-family:-apple-system, "Segoe UI", Roboto, sans-serif; font-size:15px; cursor:pointer; }
+.vc-chip::after { content:"Se den i samtalen"; color:var(--muted); }
+.vc-chip:active { background:var(--panel-2); }
+
+.vc-note { grid-area:2 / 1; width:min(100%, 420px); text-align:center; font-size:15px; line-height:1.5; color:var(--text); }
+.vc-note:empty, .no-mic .vc-mic { display:none; }
+.vc:not(.talked) .vc-note { grid-area:1 / 1; align-self:start; margin-top:calc(var(--app-h, 100dvh) * .13 + min(86vw, 360px) + 30px); }
+.vc-note p { margin:12px 0 0; text-wrap:pretty; }
+.vc-again { min-height:44px; margin-top:14px; padding:0 22px; border:0; border-radius:999px; background:var(--primary); color:var(--on-primary); font:inherit; font-weight:500; cursor:pointer; }
+.vc-again:active { transform:scale(.97); }
+
+.vc-foot { grid-area:3 / 1; display:flex; justify-content:center; gap:36px; padding-top:22px; }
+.vc-foot button { width:64px; height:64px; display:grid; place-items:center; padding:0; border:0; border-radius:50%; background:var(--panel-2); color:var(--text); cursor:pointer; transition:transform .15s, background-color .2s, color .2s; -webkit-tap-highlight-color:transparent; }
+.vc-foot button:active { transform:scale(.93); }
+.vc-foot svg { width:26px; height:26px; }
+.vc-slash { opacity:0; stroke-dasharray:22; stroke-dashoffset:22; transition:stroke-dashoffset .22s, opacity .1s; }
+.vc-mic[aria-pressed="true"] { background:var(--primary); color:var(--on-primary); }
+.vc-mic[aria-pressed="true"] .vc-slash { opacity:1; stroke-dashoffset:0; }
+
+@media (min-width:821px) {
+  .vc { inset:auto 24px 24px auto; width:384px; height:min(620px, calc(100vh - 48px)); --app-h:min(620px, calc(100vh - 48px)); padding:18px 20px 22px; border:1px solid var(--border); border-radius:24px; background:var(--panel); box-shadow:0 24px 70px var(--shadow-c); }
+  .vc-star { width:260px; margin-top:64px; }
+  .vc-now { margin-top:326px; font-size:15px; }
+  .vc:not(.talked) .vc-note { margin-top:350px; }
+  .vc { --up:-122px; }
+  .vc.talked .vc-now { transform:translateY(-190px); }
+  .vc-text { margin-top:166px; }
+  .vc-you { background:var(--panel-2); font-size:15px; }
+  .vc-reply { font-size:18px; }
+  .vc-chip { background:var(--bg); }
+  .vc-foot { gap:20px; padding-top:14px; }
+  .vc-foot button { width:52px; height:52px; }
+  .vc-foot button:hover:not([aria-pressed="true"]) { background:var(--active); }
+  .vc-foot svg { width:22px; height:22px; }
+}
+/* Lave skærme, fx en telefon på siden */
+@media (max-height:560px) {
+  .vc-star { width:180px; margin-top:0; }
+  .vc-now { margin-top:178px; }
+  .vc:not(.talked) .vc-note { margin-top:200px; }
+  .vc { --up:-40px; }
+  .vc.talked .vc-now { transform:translateY(-68px); }
+  .vc-text { margin-top:124px; }
+}
+
+/* Knappen i skrivefeltet: lydbølge, så længe der ikke er skrevet noget */
+.vc-wave { display:none; }
+.shell .composer-shell:has(#chat-input:placeholder-shown) #chat-send-btn:not(.hidden) { display:inline-flex; align-items:center; justify-content:center; background:var(--text); color:var(--bg); border-radius:50%; font-size:0; }
+.composer-shell:has(#chat-input:placeholder-shown) #chat-send-btn > :not(.vc-wave) { display:none; }
+.composer-shell:has(#chat-input:placeholder-shown) .vc-wave { display:inline-flex; }
+.vc-wave svg { width:26px; height:26px; stroke-width:1.9; }
+@media (min-width:821px) { .vc-wave svg { width:22px; height:22px; } }
+
+.vc-set .push-choice { margin-top:12px; }
+.vc-set-foot { display:flex; flex-wrap:wrap; gap:8px; margin-top:14px; }
+.vc-set-foot .btn { min-height:44px; border-radius:999px; padding-inline:18px; }
+.vc-set [hidden] { display:none; }
+
+@media (prefers-reduced-motion:reduce) { .vc *, .vc-star { transition:none !important; } }

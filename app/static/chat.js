@@ -358,6 +358,8 @@
   async function loadChats() {
     const data = await api('/api/chats');
     chatState.chats = data.chats || [];
+    chatState.listSig = data.sig;
+    window.__husk?.list(data);
     const badge = $('nav-chat-count');
     if (badge) badge.textContent = chatState.chats.length;
     renderProviderPills();
@@ -394,6 +396,7 @@
     const isUnread = chatState.unreadChatIds.has(c.id) && c.id !== chatState.activeChatId;
     const isRun = !!c.running || isChatBusy(c.id);
     const qLen = queueLength(c);
+    const draft = c.id !== chatState.activeChatId && window.__husk?.draftOf(c);
     const badgeDot = isRun
       ? '<span class="running-dot" title="Arbejder på svar..."></span>'
       : (isUnread ? '<span class="unread-dot" title="Nyt svar klar!"></span>' : '');
@@ -410,7 +413,7 @@
           </div>
           <div class="chat-thread-meta">
             <span class="thread-prov-tag" style="border-left:2px solid ${esc(tag.color)};">${esc(tag.label)}</span>
-            ${c.message_count} besk.${qLen ? ` · <strong style="color:var(--warn-text);">📥 ${qLen} i kø</strong>` : ''}${isUnread ? ' · <strong style="color:var(--link);">Nyt svar</strong>' : ''}
+            ${draft ? `<span class="thread-draft">Kladde: ${esc(draft)}</span>` : `${c.message_count} besk.`}${qLen ? ` · <strong style="color:var(--warn-text);">📥 ${qLen} i kø</strong>` : ''}${isUnread ? ' · <strong style="color:var(--link);">Nyt svar</strong>' : ''}
           </div>
         </div>
         ${badgeDot}
@@ -435,6 +438,7 @@
     const el = $('chat-thread-list');
     if (!el) return;
     const filtered = chatState.chats.filter(matchesThreadFilter);
+    if (window.__threadList) { window.__threadList(el, filtered); return; } // det nye udseende tegner selv listen
     const groups = [
       ...chatState.chatProjects.map((p) => ({
         id: p.id, name: p.name, icon: p.icon || '📁', color: p.color || '#a19e94', cwd: p.cwd || '',
@@ -589,6 +593,10 @@
 
   window.__chatState = chatState;
   window.__getActiveChatId = () => chatState.activeChatId;
+  // Til husk.js: hvilken kladde står i feltet lige nu (tom streng: det vides ikke endnu).
+  window.__draftKey = () => chatState.activeChatId || (atHome ? HOME : '');
+  window.__setAttachments = (list) => { chatState.attachments = [...list]; renderAttachments(); };
+  window.__renderThreads = () => renderChatThreads();
 
   window.__pushChatAttachment = (att) => {
     chatState.attachments.push(att);
@@ -720,6 +728,7 @@
     delete chatState.queuesByChat[cid];
     delete chatState.draftsByChat[cid];
     delete chatState.attachmentsByChat[cid];
+    window.__husk?.forget(cid);
     delete chatState.activeRuns[cid];
     chatState.streamingChats.delete(cid);
     chatState.abortByChat[cid]?.abort();
@@ -727,8 +736,9 @@
     if (chatState.activeChatId === cid) {
       chatState.activeChatId = null;
       chatState.activeChat = null;
-      chatState.attachments = [];
-      if ($('chat-input')) $('chat-input').value = '';
+      atHome = true; // forsiden igen, med dens egen kladde
+      chatState.attachments = chatState.attachmentsByChat[HOME] || [];
+      $('chat-input').value = chatState.draftsByChat[HOME] || '';
       renderAttachments();
       renderMessages();
       renderQueue();
@@ -769,6 +779,7 @@
     const activeRun = chatState.activeChatId ? chatState.activeRuns[chatState.activeChatId] : null;
     const waiting = getChatQueue(chatState.activeChatId);
     if ((!chatState.activeChat || !chatState.activeChat.messages.length) && !activeRun && !waiting.length) {
+      if (window.__home) { window.__home(box); return; }
       box.innerHTML = `
         <div class="chat-empty">
           <div class="brand-badge">AI CLI HUB · CLAUDE · GPT · ANTIGRAVITY</div>
@@ -851,6 +862,7 @@
     } else {
       chatState.draftsByChat[cid] = both(chatState.draftsByChat[cid]);
       chatState.attachmentsByChat[cid] = [...(item.attachments || []), ...(chatState.attachmentsByChat[cid] || [])];
+      window.__husk?.set(cid, chatState.draftsByChat[cid], chatState.attachmentsByChat[cid]);
     }
   }
 
@@ -885,6 +897,7 @@
     const attachments = chatState.attachments;
     input.value = '';
     chatState.attachments = [];
+    window.__husk?.capture();
     if (!opening) window.__onSend?.(prompt);
     if (atHome) keepHomePick();
     let targetChatId;
@@ -1111,6 +1124,13 @@
     if (ev.type === 'part') {
       run.parts[ev.at] = ev.part;
       run.status = ev.status || run.status;
+    } else if (ev.type === 'step') { // ét trin i en gruppe, siden allerede har
+      const part = run.parts[ev.at];
+      if (!part?.steps) return false;
+      part.steps.splice(0, ev.cut - (part.cut || 0));
+      part.cut = ev.cut;
+      part.steps[ev.nr] = ev.step;
+      run.status = ev.status || run.status;
     } else if (ev.type === 'delta') {
       addText(run, ev.text);
       run.status = 'Skriver';
@@ -1221,6 +1241,15 @@
     });
   };
 
+  // Fortsætter efter et svar, der blev afbrudt. Det sker kun, når man selv trykker.
+  window.__continue = () => {
+    const cid = chatState.activeChatId;
+    if (cid && !isChatBusy(cid)) sendMessagePayload({
+      chatId: cid, prompt: 'Fortsæt, hvor du slap.', provider: $('chat-provider').value, model: $('chat-model').value, effort: $('chat-effort').value,
+      mode: $('chat-mode')?.value || 'auto', surface, cwd: $('chat-cwd').value, skill_ids: [], attachments: [],
+    });
+  };
+
   async function stopMessage(targetChatId) {
     const cid = (typeof targetChatId === 'string' && targetChatId) ? targetChatId : chatState.activeChatId;
     if (cid) {
@@ -1238,7 +1267,6 @@
     const data = await api('/api/skills');
     chatState.skills = data.skills || [];
     renderSkillChips();
-    renderSkillsView();
   }
 
   function renderSkillChips() {
@@ -1256,45 +1284,6 @@
     if (chatState.selectedSkillIds.has(sid)) chatState.selectedSkillIds.delete(sid);
     else chatState.selectedSkillIds.add(sid);
     renderSkillChips();
-  };
-
-  function renderSkillsView() {
-    const list = $('skills-list');
-    if (!list) return;
-    list.innerHTML = chatState.skills.map((s) => `
-      <div class="card">
-        <div class="card-top">
-          <div>
-            <div class="card-title">${esc(s.name)} <code>/${esc(s.slug)}</code></div>
-            <div class="muted">${esc(s.description)}</div>
-          </div>
-          <span class="badge ${s.enabled ? 'badge-ok' : 'badge-muted'}">${s.enabled ? 'Aktiv' : 'Slået fra'}</span>
-        </div>
-        <div class="muted" style="white-space:pre-wrap;font-size:12px;">${esc(s.prompt)}</div>
-        <div class="btn-row">
-          <button class="btn btn-ghost btn-sm" onclick="window.__editSkill('${esc(s.id)}')">Redigér</button>
-          <button class="btn btn-danger btn-sm" onclick="window.__deleteSkill('${esc(s.id)}')">Slet</button>
-        </div>
-      </div>
-    `).join('');
-  }
-
-  window.__editSkill = (sid) => {
-    const s = chatState.skills.find((x) => x.id === sid);
-    if (!s) return;
-    $('sk-id').value = s.id;
-    $('sk-name').value = s.name;
-    $('sk-slug').value = s.slug;
-    $('sk-desc').value = s.description;
-    $('sk-prompt').value = s.prompt;
-    $('sk-enabled').checked = !!s.enabled;
-    $('sk-name').focus();
-  };
-
-  window.__deleteSkill = async (sid) => {
-    await api(`/api/skills/${sid}`, { method: 'DELETE' });
-    chatState.selectedSkillIds.delete(sid);
-    await loadSkills();
   };
 
   // --- Slash autocomplete ---
@@ -1391,6 +1380,8 @@
       const saved = chatState.chats.find((c) => c.id === savedId);
       if (onPhone() && !inUse(saved)) window.__closeChat();
       else await window.__openChat((saved || chatState.chats[0]).id, true);
+    } else if (!chatState.activeChatId && !opening) {
+      window.__closeChat();
     } else {
       renderMessages();
     }
@@ -1563,6 +1554,7 @@
     ].join('');
     showCtxMenu(ev.clientX, ev.clientY, `
       ${/^https:\/\/claude\.ai\//.test(c?.app_url || '') ? `<a class="ctx-item" href="${esc(c.app_url)}" target="_blank" rel="noopener"><span>↗</span><span>Åbn i Claude-appen</span></a>` : ''}
+      <button type="button" class="ctx-item" onclick="window.__pages?.pin('${esc(cid)}', ${!c?.pinned})"><span>📌</span><span>${c?.pinned ? 'Frigør' : 'Fastgør'} samtale</span></button>
       <button type="button" class="ctx-item" onclick="window.__renameChat('${esc(cid)}')"><span>✏️</span><span>Omdøb samtale</span></button>
       <button type="button" class="ctx-item" onclick="window.open('/api/chats/${esc(cid)}/export', '_blank')"><span>💾</span><span>Eksportér (Markdown)</span></button>
       <div class="ctx-sep"></div>
@@ -1751,28 +1743,22 @@
     }
   });
 
-  // Drag & Drop over hele chat-vinduet
-  const chatMain = $('chat-main');
+  // Filer kan slippes hvor som helst i vinduet, når samtalen er fremme. Samtaler, der trækkes i listen, er ikke filer.
   const dropOverlay = $('chat-drop-overlay');
-  if (chatMain && dropOverlay) {
-    let dragDepth = 0;
-    chatMain.addEventListener('dragenter', (e) => {
-      e.preventDefault();
-      dragDepth++;
-      dropOverlay.classList.remove('hidden');
-    });
-    chatMain.addEventListener('dragover', (e) => e.preventDefault());
-    chatMain.addEventListener('dragleave', () => {
-      dragDepth = Math.max(0, dragDepth - 1);
-      if (dragDepth === 0) dropOverlay.classList.add('hidden');
-    });
-    chatMain.addEventListener('drop', async (e) => {
-      e.preventDefault();
-      dragDepth = 0;
-      dropOverlay.classList.add('hidden');
-      if (e.dataTransfer?.files?.length) {
-        await uploadFiles(e.dataTransfer.files);
-      }
+  const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+  if (dropOverlay) {
+    let depth = 0;
+    const show = (on) => dropOverlay.classList.toggle('hidden', !on || !$('view-chat').classList.contains('active'));
+    window.addEventListener('dragenter', (e) => { if (hasFiles(e)) { depth++; show(true); } });
+    window.addEventListener('dragleave', (e) => { if (hasFiles(e) && --depth <= 0) { depth = 0; show(false); } });
+    window.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
+    window.addEventListener('drop', async (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault(); // ellers åbner browseren filen i stedet for appen
+      depth = 0;
+      const here = !dropOverlay.classList.contains('hidden');
+      show(false);
+      if (here) await uploadFiles(e.dataTransfer.files);
     });
   }
 
@@ -1993,34 +1979,6 @@
     }, 1200);
   });
 
-  // Skills form
-  $('skill-form')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    await api('/api/skills', {
-      method: 'POST',
-      body: JSON.stringify({
-        id: $('sk-id').value || null,
-        name: $('sk-name').value.trim(),
-        slug: $('sk-slug').value.trim() || null,
-        description: $('sk-desc').value.trim(),
-        prompt: $('sk-prompt').value.trim(),
-        enabled: $('sk-enabled').checked,
-      }),
-    });
-    $('sk-id').value = '';
-    $('sk-name').value = '';
-    $('sk-slug').value = '';
-    $('sk-desc').value = '';
-    $('sk-prompt').value = '';
-    $('sk-enabled').checked = true;
-    await loadSkills();
-  });
-
-  $('skills-sync-btn')?.addEventListener('click', async () => {
-    const res = await api('/api/skills/sync', { method: 'POST' });
-    $('skills-sync-msg').textContent = `Synkroniseret til Claude, Codex og Antigravity (${Object.values(res.synced || {}).join(' / ')} skills).`;
-  });
-
   // Kør når appen er logget ind eller når man klikker på Chat/Skills
   document.querySelectorAll('.nav-item').forEach((b) => {
     b.addEventListener('click', () => {
@@ -2092,17 +2050,20 @@
     if (!chatView || (!chatView.classList.contains('active') && !listVisible)) return;
     syncing = true;
     try {
-      const listData = await api('/api/chats', { signal: AbortSignal.timeout(10000) }).catch((err) => {
+      const listData = await api(`/api/chats?have=${chatState.listSig || ''}`, { signal: AbortSignal.timeout(10000) }).catch((err) => {
         if (err instanceof TypeError || err.name === 'TimeoutError' || /HTTP 50[234]/.test(err.message)) netState(false);
         throw err;
       });
       netState(true);
       window.__seenVersion?.(listData.version);
-      const newChats = listData.chats || [];
+      const newChats = listData.chats || chatState.chats;
+      window.__husk?.list({ prefs: listData.prefs, chats: newChats });
+      let news = false;
       newChats.forEach((c) => {
         const prevCount = chatState.lastMsgCountByChat[c.id];
         if (prevCount !== undefined && c.message_count > prevCount && c.id !== chatState.activeChatId) {
           chatState.unreadChatIds.add(c.id);
+          news = true;
           if (window.__notifyTaskDone) window.__notifyTaskDone(c.title, c.id);
         }
         chatState.lastMsgCountByChat[c.id] = c.message_count;
@@ -2113,19 +2074,22 @@
         if (c.running || c.id === chatState.activeChatId || chatState.streamingChats.has(c.id)) return;
         if (chatState.activeRuns[c.id]) ended = delete chatState.activeRuns[c.id];
       });
-      const prevSig = chatState.chats.map((c) => `${c.id}:${c.updated_at}:${c.message_count}:${c.running}:${c.queued}:${c.doing}:${c.title}`).join('|');
-      const nextSig = newChats.map((c) => `${c.id}:${c.updated_at}:${c.message_count}:${c.running}:${c.queued}:${c.doing}:${c.title}`).join('|');
-      if (prevSig !== nextSig || ended) {
+      const sigOf = (list) => list.map((c) => `${c.id}:${c.updated_at}:${c.message_count}:${c.running}:${c.queued}:${c.doing}:${c.title}:${c.pinned}:${c.draft}`).join('|');
+      const prevSig = sigOf(chatState.chats);
+      const nextSig = sigOf(newChats);
+      if (prevSig !== nextSig || ended || news) {
         chatState.chats = newChats;
         const badge = $('nav-chat-count');
         if (badge) badge.textContent = newChats.length;
         renderChatThreads();
       }
+      chatState.listSig = listData.sig;
       // Opdatér aktiv chat + serverens live active_run (hvis vi ikke selv ejer SSE-streamen for denne chat, fx efter F5!)
       if (chatState.activeChatId && !chatState.streamingChats.has(chatState.activeChatId)) {
         const cid = chatState.activeChatId;
         const sent = chatState.sendCount[cid];
-        const cdata = await api(`/api/chats/${cid}?have=${encodeURIComponent(chatState.sigs[cid] || '')}`, { signal: AbortSignal.timeout(10000) });
+        const direct = following?.cid === cid;
+        const cdata = await api(`/api/chats/${cid}?have=${encodeURIComponent(chatState.sigs[cid] || '')}${direct ? '&following=1' : ''}`, { signal: AbortSignal.timeout(10000) });
         // Er der sendt en besked eller åbnet en anden samtale imens, er svaret her forældet.
         if (chatState.activeChatId !== cid || chatState.streamingChats.has(cid) || chatState.sendCount[cid] !== sent) return;
         const srvRun = cdata.active_run;
@@ -2137,7 +2101,8 @@
           chatState.lastMsgCountByChat[cid] = cdata.chat.messages?.length || 0;
           changed = true;
         }
-        if (srvRun && following?.cid !== cid) {
+        if (srvRun && direct && following?.cid !== cid) followRun(cid); // forbindelsen røg imens
+        else if (srvRun && following?.cid !== cid) {
           const next = runFrom(srvRun);
           if (!prev || !!prev.external !== next.external) changed = true;
           if (prev?.external && next.external) { changed ||= prev.status !== next.status; Object.assign(prev, next); }

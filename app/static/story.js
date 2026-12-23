@@ -223,8 +223,9 @@
       const answer = [...items].reverse().find((p) => p.t === 'text')?.text || '';
       const facts = [last.stopped ? 'Stoppet' : '', ms ? time(ms) : '', changed ? '' : by.model].filter(Boolean).join(' · ');
       const retry = end === messages.length - 1 && !run && /(^|\n)⚠️ /.test(answer) ? '<button type="button" data-retry>Prøv igen</button>' : '';
-      const foot = going ? '' : `<div class="msg-foot">${spark(false)}${answer ? `<button type="button" class="ic" data-copy aria-label="Kopiér svaret" title="Kopiér svaret">${COPY}</button>` : ''}${retry}<span>${esc(facts)}</span></div>`;
-      out.push({ key, cls: `assistant${serif(last)}`, copy: answer, html: `${changed ? headHtml(by) : ''}<div class="msg-bubble">${think}${body}${strip}</div>${foot}` });
+      const more = last.interrupted && end === messages.length - 1 && !run && !queue?.length ? '<button type="button" data-continue>Fortsæt</button>' : '';
+      const foot = going ? '' : `<div class="msg-foot">${spark(false)}${answer ? `<button type="button" class="ic" data-copy aria-label="Kopiér svaret" title="Kopiér svaret">${COPY}</button>` : ''}${retry}${more}<span>${esc(facts)}</span></div>`;
+      out.push({ key, cls: `assistant${serif(last)}`, copy: answer, html: `${changed ? headHtml(by) : ''}<div class="msg-bubble">${think}${body}${strip}${going ? '' : window.__changes?.line(turn) || ''}</div>${foot}` });
       shown = by.model || !shown ? by : { ...by, model: shown.model };
       i = end;
     }
@@ -568,7 +569,7 @@
     // Uden https giver browseren ikke adgang til udklipsholderen.
     const t = document.createElement('textarea');
     t.value = text; t.style.cssText = 'position:fixed;opacity:0';
-    document.body.append(t); t.select();
+    (document.querySelector('dialog:modal') || document.body).append(t); t.select();
     const ok = document.execCommand('copy');
     t.remove();
     if (!ok) throw new Error('Kunne ikke kopiere');
@@ -584,6 +585,7 @@
       return;
     }
     if (e.target.closest?.('[data-retry]')) { window.__retry?.(); return; }
+    if (e.target.closest?.('[data-continue]')) { window.__continue?.(); return; }
     const more = e.target.closest?.('.more-text');
     if (more) { more.textContent = more.parentElement.classList.toggle('all') ? 'Vis mindre' : 'Vis hele'; return; }
     const q = e.target.closest?.('[data-q]');
@@ -595,5 +597,5 @@
     }
   });
 
-  window.__story = { rows, paint, paintLive: syncLive, finish, follow, fit, toEnd, spark, time, svg, ICON, COPY, doing, now, past, summary };
+  window.__story = { copyText, rows, paint, paintLive: syncLive, finish, follow, fit, toEnd, spark, time, svg, ICON, COPY, doing, now, past, summary };
 })();

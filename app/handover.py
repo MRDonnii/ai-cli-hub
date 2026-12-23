@@ -9,6 +9,8 @@ import asyncio
 import json
 import os
 import re
+import time
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
@@ -45,8 +47,25 @@ def follow(old: str) -> None:
     _client = httpx.AsyncClient(transport=httpx.AsyncHTTPTransport(uds=old), base_url="http://hub", timeout=httpx.Timeout(10, read=None)) if old else None
 
 
-async def refresh() -> bool:
-    """Spørger den gamle, hvilke svar den er i gang med. False, når den er lukket."""
+def still_running() -> str:
+    """En udgave, der stadig gør svar færdige, efter at den, der tog over fra den, er gået ned. Vagten nævner den ikke."""
+    import socket
+
+    for path in Path(RUN_DIR).glob("hub-*.sock"):
+        if str(path) == os.environ.get("AI_HUB_PRIVATE_SOCKET"):
+            continue
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(1)
+            try:
+                s.connect(str(path))
+                return str(path)
+            except OSError:
+                pass  # en fil, der er blevet tilbage
+    return ""
+
+
+async def refresh() -> bool | None:
+    """Spørger den gamle, hvilke svar den er i gang med. False, når den er lukket. None, når den ikke svarer lige nu."""
     global _elsewhere, _client, _old
     if not _client:
         return False
@@ -58,11 +77,21 @@ async def refresh() -> bool:
         _elsewhere, _client, _old = {}, None, ""
         return False
     except (httpx.HTTPError, ValueError, KeyError):
-        return True
+        return None
+
+
+async def first_answer(patience: float = 20) -> bool:
+    """Venter, til den gamle har sagt, hvad den er i gang med. Ellers kunne to udgaver svare i samme samtale."""
+    end = time.monotonic() + patience
+    while await refresh() is None:
+        if time.monotonic() > end:
+            return False
+        await asyncio.sleep(0.3)
+    return True
 
 
 async def watch() -> None:
-    while await refresh():
+    while await refresh() is not False:
         await asyncio.sleep(1)
 
 

@@ -51,13 +51,13 @@ a.msg-att-file:hover { background:var(--hover); }
 .md-table :is(th, td) { padding:8px 18px 8px 0; border-bottom:1px solid var(--border); text-align:left; vertical-align:top; }
 .md-table th { font-weight:600; }
 .code-wrap { margin:12px 0 16px; border:1px solid var(--border); border-radius:14px; background:var(--bg-2); font-family:var(--sans, inherit); }
-.code-head { display:flex; align-items:center; gap:4px; min-height:40px; padding:0 4px 0 14px; font-family:system-ui, sans-serif; font-size:13px; line-height:1; color:var(--faint); }
+.code-head { display:flex; align-items:center; gap:4px; min-height:36px; padding:0 4px 0 14px; font-family:system-ui, sans-serif; font-size:13px; line-height:1; color:var(--faint); }
 .code-head span { flex:1; }
 .code-wrap { position:relative; }
 .code-head:has(> span:empty) { position:absolute; top:0; right:0; }
 .code-head:has(> span:empty) + pre { padding:11px 48px 11px 14px; }
 .code-copy { min-height:36px; padding:0 10px; border:0; border-radius:9px; background:none; color:var(--muted); font-size:13px; cursor:pointer; }
-.code-wrap pre { margin:0; padding:2px 14px 14px; overflow-x:auto; font-size:13.5px; line-height:1.55; color:var(--text); }
+.code-wrap pre { margin:0; padding:0 14px 13px; overflow-x:auto; font-size:13.5px; line-height:1.55; color:var(--text); }
 .md-body pre code { padding:0; background:none; font-size:inherit; }
 
 /* Små knapper med ikon */
@@ -68,9 +68,11 @@ a.msg-att-file:hover { background:var(--hover); }
 :is(.code-copy, .msg-foot button).ok { color:var(--ok-text); }
 
 /* Under svaret */
-.msg-foot { display:flex; align-items:center; gap:4px; min-height:36px; margin:8px 0 0 -9px; font-size:13px; color:var(--faint); }
+.msg-foot { display:flex; flex-wrap:wrap; align-items:center; gap:0 4px; min-height:36px; margin:8px 0 0 -9px; font-size:13px; color:var(--faint); }
 .msg-foot button { height:36px; padding:0 12px; border:0; border-radius:10px; background:none; color:var(--muted); font-size:14px; cursor:pointer; }
-.msg-foot .spark { display:none; margin:0 4px 0 9px; }
+.msg-foot > span { flex:1 1 0; min-width:0; line-height:18px; }
+/* Stjernen står for sig selv under knapperne, så den ikke ligner en af dem */
+.msg-foot .spark { display:none; order:1; width:20px; height:20px; margin:6px calc(100% - 34px) 6px 10px; }
 .last .msg-foot .spark { display:block; }
 .oops { display:flex; gap:12px; margin:12px 0; padding:14px 16px; border-radius:16px; background:rgba(224,108,90,.12); }
 .oops > svg { flex:none; width:20px; height:20px; margin-top:3px; color:var(--err-text); }
@@ -149,7 +151,10 @@ details[open] > summary > .chev { transform:rotate(90deg); }
   .q-foot button, .code-copy, .msg-foot button { min-height:44px; }
   .code-copy.ic, .msg-foot button.ic { width:44px; }
   .msg-foot { margin-left:-13px; }
-  .msg-foot .spark { margin-left:13px; }
+  .msg-foot .spark { margin-left:14px; }
+  .code-copy.ic { height:36px; min-height:0; position:relative; }
+  .code-copy.ic::after { content:""; position:absolute; inset:-4px 0; }
+  .live-parts > .live-work { margin-block:-6px 4px; }
 }
 @media (prefers-reduced-motion:reduce) {
   .shine { background:none; color:inherit; }

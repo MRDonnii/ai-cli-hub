@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
+from app import changes as file_changes
 from app import flow, handover, media, plain_text, sources
 from app.chat_manager import CHATS_DIR, _save_chat, load_chat
 
@@ -340,17 +341,17 @@ _msg_cache: dict[tuple[str, str], dict[str, Any]] = {}
 _msg_lock = threading.Lock()
 
 
-def _read_from(src: Path, start: int) -> tuple[list[str], int]:
-    """Hele linjer fra `start`. En halv linje til sidst gemmes til næste læsning."""
+def _read_from(src: Path, start: int, stop: int | None = None) -> tuple[list[str], int]:
+    """Hele linjer fra `start` til `stop` eller filens slutning. En halv linje til sidst gemmes til næste læsning."""
     with src.open("rb") as fh:
         if start > 0:
             fh.seek(start - 1)
             if fh.read(1) != b"\n":
                 fh.readline()
         begin = fh.tell()
-        raw = fh.read()
+        raw = fh.read() if stop is None else fh.read(max(0, stop - begin))
     end = raw.rfind(b"\n") + 1
-    lines = [ln.decode("utf-8", errors="replace") for ln in raw[:end].split(b"\n") if b'"text"' in ln or b'"content"' in ln or b'"queued_command"' in ln]
+    lines = [ln.decode("utf-8", errors="replace") for ln in raw[:end].split(b"\n") if any(w in ln for w in (b'"text"', b'"content"', b'"queued_command"', b'"FileChange"', b'"tool_calls"'))]
     return lines, begin + end
 
 
@@ -420,7 +421,8 @@ def _parse_messages(provider: str, lines: list[str], item: dict[str, Any]) -> li
                 blocks = [b for b in m.get("content") or () if isinstance(b, dict)] if isinstance(m.get("content"), list) else []
                 results = {str(b.get("tool_use_id")): bool(b.get("is_error")) for b in blocks if b.get("type") == "tool_result"}
                 if results:
-                    msgs.append({"role": "result", "ids": results})
+                    edit = file_changes.claude_edit(ev.get("toolUseResult"))
+                    msgs.append({"role": "result", "ids": results, "files": {i: [file_changes.summary(edit["p"], [edit])] for i in results} if edit else {}})
                 raw = _raw_claude_text(m.get("content"))
                 txt = plain_text.clean(raw)
                 atts = [*plain_text.files(raw), *media.pictures(blocks)] if etype == "user" else []
@@ -449,6 +451,14 @@ def _parse_messages(provider: str, lines: list[str], item: dict[str, Any]) -> li
                 ev = json.loads(line)
             except Exception:
                 continue
+            changed = (ev.get("payload") or {}).get("item") if ev.get("type") == "event_msg" else None
+            if isinstance(changed, dict) and changed.get("type") == "FileChange":
+                told, key = file_changes.codex_edits(changed.get("changes")), str(changed.get("id"))
+                msgs.append({
+                    "id": secrets.token_hex(4), "role": "work", "provider": provider, "model": "", "created_at": _event_time(ev, item["updated_at"]),
+                    "work": [{"id": key, **flow.step("file_change", {"path": ", ".join(e["p"] if len(told) == 1 else e["p"].rsplit("/", 1)[-1] for e in told)})}],
+                })
+                msgs.append({"role": "result", "ids": {key: changed.get("status") == "failed"}, "files": {key: [file_changes.summary(e["p"], [e]) for e in told]}})
             if ev.get("type") == "response_item":
                 p = ev.get("payload") or {}
                 role = p.get("role")
@@ -477,6 +487,7 @@ def _parse_messages(provider: str, lines: list[str], item: dict[str, Any]) -> li
                         })
 
     elif provider == "agy":
+        edits: dict[str, Any] = {}
         for line in lines:
             if not line.strip():
                 continue
@@ -485,9 +496,19 @@ def _parse_messages(provider: str, lines: list[str], item: dict[str, Any]) -> li
             except Exception:
                 continue
             etype = str(ev.get("type") or "")
-            raw_content = ev.get("content")
-            if not raw_content:
+            at = int(ev.get("step_index") or 0)
+            work = []
+            for n, call in enumerate(ev.get("tool_calls") or (), at + 1):  # værktøjerne er trinnene lige efter
+                name, args = str(call.get("name") or ""), call.get("args")
+                work.append({"id": str(n), **flow.step(name, file_changes.unwrap(args))})
+                if edit := file_changes.gemini_edit(name, args):
+                    edits[str(n)] = edit
+            if etype == "GENERIC":
+                said = str(ev.get("content") or "")
+                bad = "Encountered error in step" in said
+                msgs.append({"role": "result", "ids": {str(at): bad}, "files": {str(at): [file_changes.gemini_summary(edits[str(at)], said)]} if str(at) in edits else {}})
                 continue
+            raw_content = ev.get("content") or ""
             if isinstance(raw_content, list):
                 raw_content = "\n".join(str(x.get("text") or "") for x in raw_content if isinstance(x, dict))
             txt = str(raw_content).strip()
@@ -506,20 +527,12 @@ def _parse_messages(provider: str, lines: list[str], item: dict[str, Any]) -> li
                     "model": "",
                     "created_at": _event_time(ev, item["updated_at"]),
                 })
-            elif etype == "PLANNER_RESPONSE" and txt:
-                tools = []
-                for tc in (ev.get("tool_calls") or []):
-                    if isinstance(tc, dict):
-                        tools.append({"name": str(tc.get("name") or "tool"), "input": str(tc.get("args") or "")[:200]})
-                msgs.append({
-                    "id": secrets.token_hex(4),
-                    "role": "assistant",
-                    "content": _cap(txt),
-                    "provider": "agy",
-                    "model": str(ev.get("model") or ""),
-                    "tools": tools,
-                    "created_at": _event_time(ev, item["updated_at"]),
-                })
+            elif etype == "PLANNER_RESPONSE":
+                about = {"provider": "agy", "model": str(ev.get("model") or ""), "created_at": _event_time(ev, item["updated_at"])}
+                if txt:
+                    msgs.append({"id": secrets.token_hex(4), "role": "assistant", "content": _cap(txt), **about})
+                if work:
+                    msgs.append({"id": secrets.token_hex(4), "role": "work", "work": work, **about})
     return msgs
 
 
@@ -624,6 +637,14 @@ def _source_changes(chat: dict[str, Any]) -> dict[str, Any]:
         return {}
     # Svar fra et hold af agenter findes kun i hubben, så dem skal kilden ikke erstatte.
     team = [m for m in chat.get("messages", []) if m.get("provider") == "team" or m.get("agent_role")]
+    # Et halvt svar findes også kun i hubben. Det bliver stående, til kilden har mere at vise eller samtalen er gået videre.
+    cut = next((m for m in chat.get("messages", [])[-1:] if (m.get("interrupted") or m.get("stopped")) and m not in team), None)
+    question = next((m for m in reversed(chat.get("messages", [])) if m["role"] == "user"), None) if cut else None
+    asked = max((i for i, m in enumerate(fresh_msgs) if m["role"] == "user"), default=-1)
+    if question and (asked < 0 or fresh_msgs[asked]["created_at"] < question["created_at"]):
+        fresh_msgs = [*fresh_msgs, question, cut]  # stoppet, før spørgsmålet nåede at komme med i kilden
+    elif cut and asked >= 0 and fresh_msgs[asked]["created_at"] <= cut["created_at"] and sum(len(m["content"]) for m in fresh_msgs[asked + 1:]) < len(cut["content"]):
+        fresh_msgs = [*fresh_msgs[:asked + 1], cut]
     if team:
         fresh_msgs = sorted([*fresh_msgs, *team], key=lambda m: m.get("created_at") or 0)
     return {

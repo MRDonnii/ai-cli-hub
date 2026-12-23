@@ -132,7 +132,7 @@ async def run_task_now(task_id: str) -> dict[str, Any]:
         raise ValueError("Opgave ikke fundet")
 
     chat = create_chat(
-        title=f"🕒 {task['name']}",
+        title=f"{task['name']}",
         cwd=task.get("cwd"),
         provider=task.get("provider", "claude-primary"),
         model=task.get("model", ""),

@@ -1,139 +1,75 @@
+// Adgang udefra med Tailscale: forbind, godkend, og vælg, hvem der slipper for adgangskoden.
 (() => {
-  const box = document.getElementById('ts-box');
-  let timer = null;
-  let shownState = '';
-  let edited = false; // der er skrevet noget, som ikke er gemt
+  const ui = window.__ui;
+  const { $, el, row, group, note } = ui;
+  const box = $('ts-box');
+  let timer, shown = '', edited = false; // der er skrevet noget, som ikke er gemt
 
-  async function api(path, body) {
-    const res = await fetch(`/api/tailscale/${path}`, {
-      credentials: 'same-origin',
-      ...(body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : `HTTP ${res.status}`);
-    return data;
-  }
-
-  function el(tag, cls, text) {
-    const n = document.createElement(tag);
-    if (cls) n.className = cls;
-    if (text !== undefined) n.textContent = text;
-    return n;
-  }
-
-  function link(cls, text, href) {
-    const a = el('a', cls, text);
+  const api = (path, body) => ui.api(`/api/tailscale/${path}`, body);
+  const button = (label, path, cls = '') => ui.button(label, async () => paint(await api(path, path === 'status' ? undefined : {})), { cls });
+  function link(label, href) {
+    const a = el('a', 'u-btn lead', label);
     if (/^https?:\/\//.test(href)) a.href = href;
     a.target = '_blank';
     a.rel = 'noopener';
     return a;
   }
+  const card = (title, text, ...btns) => el('div', 'u-card u-hero', el('h2', '', title), note(text, 'soft'), btns.length > 0 && el('div', 'u-btns', ...btns));
 
-  function row(...nodes) {
-    const r = el('div', 'btn-row');
-    r.append(...nodes);
-    return r;
-  }
-
-  const problem = el('div', 'muted');
-  function button(cls, text, busyText, work) {
-    const b = el('button', `btn btn-sm ${cls}`, text);
-    b.type = 'button';
-    b.addEventListener('click', async () => {
-      b.disabled = true;
-      b.textContent = busyText;
-      try {
-        render(await work());
-      } catch (e) {
-        // Det, man har skrevet, bliver stående.
-        problem.textContent = `Fejl: ${e.message}`;
-        b.closest('.btn-row').after(problem);
-        b.disabled = false;
-        b.textContent = text;
-      }
-    });
-    return b;
-  }
-
-  // Hvem der logges ind uden kode, når de kommer gennem Tailscale.
+  // Hvem der logges ind uden kode, når de kommer gennem Tailscale
   function loginChoices(ts) {
-    const wrap = el('div', 'form-stack');
-    const label = el('label');
-    label.style.cssText = 'display:flex;flex-direction:row;gap:10px;align-items:center';
-    const on = el('input');
-    on.type = 'checkbox';
-    on.checked = ts.sso;
-    on.disabled = ts.sso_locked;
-    label.append(on, el('span', '', 'Log mig automatisk ind, når jeg kommer gennem Tailscale'));
-    wrap.append(label);
     const always = ts.allow_fixed.length ? ts.allow_fixed : ts.owner ? [ts.owner] : [];
-    if (always.length) wrap.append(el('div', 'muted', `Gælder: ${always.join(', ')}. Alle andre skal bruge adgangskode.`));
-    const others = el('label');
-    const field = el('input', 'input');
-    field.value = ts.allow.join(', ');
-    field.placeholder = 'navn@eksempel.dk, flere adskilles med komma';
-    others.append(el('span', '', 'Andre, der også må logge automatisk ind (valgfrit)'), field);
-    wrap.addEventListener('input', () => { edited = true; });
-    wrap.append(others, row(button('btn-ghost', 'Gem', 'Gemmer …', () => api('settings', { sso: on.checked, allow: field.value.split(',') }))));
-    return wrap;
+    const others = ui.field('Andre, der også må', { value: ts.allow.join(', '), placeholder: 'navn@eksempel.dk, flere med komma imellem', inputMode: 'email' });
+    const auto = row({ icon: 'key', title: 'Log mig ind uden kode', sub: 'Når jeg kommer gennem Tailscale', on: ts.sso, onToggle: () => save() });
+    const on = auto.querySelector('input');
+    on.disabled = ts.sso_locked;
+    const save = async () => paint(await api('settings', { sso: on.checked, allow: others.value.split(',') }));
+    const keep = ui.button('Gem', save);
+    keep.hidden = true;
+    others.addEventListener('input', () => { edited = true; keep.hidden = false; });
+    return el('div', 'u-stack',
+      group('Login', [auto], always.length ? `Gælder ${always.join(', ')}. Alle andre skal bruge adgangskode.` : ''),
+      el('div', 'ts-others', others.box, keep));
   }
 
-  function render(ts, error) {
+  function paint(ts) {
     clearTimeout(timer);
-    shownState = JSON.stringify(ts);
+    shown = JSON.stringify(ts);
     edited = false;
-    if (!ts) {
-      box.replaceChildren(el('div', 'muted', error), row(button('btn-ghost', 'Prøv igen', 'Henter …', () => api('status'))));
-      return;
-    }
+    ui.setValue('access', ts.state === 'Running' ? 'Forbundet' : 'Fra');
+    const off = () => button('Afbryd', 'disconnect');
     const out = [];
-    const connect = (text) => row(button('btn-primary', text, 'Forbinder …', () => api('connect', {})));
-    const off = () => row(button('btn-ghost', 'Afbryd', 'Afbryder …', () => api('disconnect', {})));
-    if (!ts.installed) {
-      out.push(el('div', 'muted', 'Tailscale følger med fra version 4.10.3. Opdatér hubben, så kan du slå det til her.'));
-    } else if (ts.state === 'Running') {
-      out.push(row(el('span', 'badge badge-ok', 'Forbundet'), ...(ts.url ? [link('', ts.url.replace('https://', ''), ts.url)] : [])));
-      if (ts.serve_url) {
-        out.push(el('div', 'muted', 'Mangler ét klik: Sikre adresser (HTTPS) skal slås til i din Tailscale. Siden her opdaterer sig selv bagefter.'),
-          row(link('btn btn-sm btn-primary', 'Slå sikker adresse til', ts.serve_url)));
-      } else {
-        out.push(el('div', 'muted', 'Åbn adressen på dine egne enheder med Tailscale, også når du ikke er hjemme.'));
-      }
-      out.push(loginChoices(ts));
-      out.push(ts.external ? el('div', 'muted', 'Forbindelsen styres uden for hubben, f.eks. af Unraid.') : off());
-    } else if (ts.login_url) {
-      out.push(el('div', 'muted', 'Tryk på knappen, og log ind med din Tailscale-konto. Siden her opdaterer sig selv, når du har godkendt hubben.'),
-        row(link('btn btn-sm btn-primary', 'Godkend i Tailscale', ts.login_url)), off());
-    } else if (ts.state === 'NeedsMachineAuth') {
-      out.push(el('div', 'muted', 'Hubben venter på at blive godkendt af den, der bestyrer jeres Tailscale.'), off());
-    } else if (ts.enabled && !ts.error && ts.state !== 'NeedsLogin') {
-      out.push(el('div', 'muted', 'Starter Tailscale …'), off());
-    } else {
-      out.push(el('div', 'muted', 'Med Tailscale kan du bruge hubben sikkert fra telefon og computer, også når du ikke er hjemme. Der skal ikke åbnes noget i din router. Det er indbygget, og du skal kun have en gratis Tailscale-konto.'),
-        connect('Forbind Tailscale'));
-    }
-    if (ts.error) out.push(el('div', 'muted', `Fejl: ${ts.error}`));
+    if (!ts.installed) out.push(card('Opdatér hubben først', 'Adgang udefra følger med fra version 4.10.3.', ui.button('Gå til Opdateringer', () => ui.open('updates'), { cls: 'lead' })));
+    else if (ts.state === 'Running') {
+      out.push(ts.serve_url
+        ? card('Der mangler ét klik', 'Sikre adresser skal slås til i din Tailscale. Siden her følger selv med bagefter.', link('Slå sikker adresse til', ts.serve_url))
+        : card('Du er forbundet', 'Åbn adressen på dine egne enheder med Tailscale, også når du ikke er hjemme.'));
+      if (ts.url) out.push(group('Din adresse', [row({ icon: 'globe', title: ts.url.replace('https://', ''), href: ts.url })]));
+      out.push(loginChoices(ts), ts.external ? note('Forbindelsen styres uden for hubben, f.eks. af serveren.', 'soft') : off());
+    } else if (ts.login_url) out.push(card('Godkend hubben', 'Log ind med din Tailscale-konto. Siden her følger selv med, når du har sagt ja.', link('Godkend i Tailscale', ts.login_url), off()));
+    else if (ts.state === 'NeedsMachineAuth') out.push(card('Venter på godkendelse', 'Den, der bestyrer jeres Tailscale, skal godkende hubben.', off()));
+    else if (ts.enabled && !ts.error && ts.state !== 'NeedsLogin') out.push(card('Forbinder …', 'Det tager normalt under et halvt minut.', off()));
+    else out.push(card('Brug hubben, når du er ude', 'Med Tailscale kan du åbne den sikkert fra telefon og computer. Der skal ikke åbnes noget i din router, og du skal kun have en gratis konto.', button('Forbind Tailscale', 'connect', 'lead')));
+    if (ts.error) out.push(note(ts.error, 'bad'));
     box.replaceChildren(...out);
-    waitForMore(ts);
+    follow(ts);
   }
 
   // Siden følger selv med, mens der mangler noget. Den tegnes kun om, når noget er ændret, og aldrig midt i en indtastning.
-  function waitForMore(ts) {
+  const visible = () => box.offsetParent !== null;
+  function follow(ts) {
     clearTimeout(timer);
     if (!ts.enabled || (ts.state === 'Running' && !ts.serve_url)) return;
     timer = setTimeout(async () => {
-      if (!box.isConnected || box.offsetParent === null) return;
-      let now = null;
-      try { now = await api('status'); } catch {}
-      if (now && !edited && JSON.stringify(now) !== shownState) render(now);
-      else waitForMore(edited || !now ? ts : now);
+      if (!visible()) return;
+      const now = await api('status').catch(() => null);
+      if (now && !edited && JSON.stringify(now) !== shown) paint(now);
+      else follow(edited || !now ? ts : now);
     }, 3000);
   }
 
-  async function load() {
-    if (!box.isConnected || box.offsetParent === null) return;
-    try { render(await api('status')); } catch (e) { render(null, e.message); }
-  }
-
-  window.__loadTailscale = load;
+  ui.onView('access', async () => {
+    if (!box.childElementCount) box.append(ui.loading());
+    try { paint(await api('status')); } catch (e) { box.replaceChildren(note(e.message, 'bad'), button('Prøv igen', 'status')); }
+  });
 })();

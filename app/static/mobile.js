@@ -41,6 +41,8 @@
     plus: '<path d="M12 5.500v13M5.500 12h13"/>',
     send: '<path d="M12 19V5.500M6 11.200 12 5.200l6 6"/>',
     shield: '<path d="M12 3.800 18.500 6v5.500c0 4-2.600 7-6.500 8.700-3.900-1.700-6.500-4.700-6.500-8.700V6z"/>',
+    pin: '<path d="M9 4h6l-.8 5.500 2.800 3.500H7l2.800-3.500zM12 13v7"/>',
+    phone: '<rect x="7" y="3.500" width="10" height="17" rx="2.500"/><path d="M11 17.500h2"/>',
     exit: '<path d="M10 4.500H6.500a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2H10M15 8l4 4-4 4M19 12H10"/>',
   };
   // Ikonrækken er fyldt, som i Claudes app, så den valgte er tydelig.
@@ -93,7 +95,8 @@
   const busy = (c) => Boolean(c.running || state.activeRuns[c.id] || state.streamingChats.has(c.id));
   const fresh = (c) => state.unreadChatIds.has(c.id) && c.id !== state.activeChatId;
   const kindOf = (c) => (c.surface === 'chat' ? 'chat' : 'code');
-  const listed = () => state.chats.filter((c) => c.message_count || busy(c) || c.queued);
+  const draftOf = (c) => (c.id === state.activeChatId ? '' : window.__husk?.draftOf(c) || '');
+  const listed = () => state.chats.filter((c) => c.message_count || busy(c) || c.queued || draftOf(c));
   const titleOf = (c) => (c.title && c.title !== 'Ny opgave' ? c.title : 'Ny samtale');
   function ago(sec) {
     const min = Math.floor((Date.now() / 1000 - sec) / 60);
@@ -105,7 +108,7 @@
     if (days === 1) return 'i går';
     return then.toLocaleDateString('da-DK', days < 7 ? { weekday: 'long' } : { day: 'numeric', month: 'short' });
   }
-  const statusOf = (c) => (busy(c) ? 'Svarer' : fresh(c) ? 'Nyt svar' : ago(c.updated_at));
+  const statusOf = (c) => (busy(c) ? 'Svarer' : fresh(c) ? 'Nyt svar' : draftOf(c) ? `Kladde: ${draftOf(c)}` : ago(c.updated_at));
   const chatItem = (c) => ({ icon: kindOf(c), text: titleOf(c), sub: statusOf(c), dot: fresh(c), live: busy(c), run: () => openChat(c.id) });
 
   // Svar, der er blevet færdige, mens appen var lukket, skal også have en blå prik.
@@ -141,15 +144,18 @@
     const at = where();
     return overlays.length + inProject() + (at === 'chat' || at === 'view' ? 1 : 0) + (at === 'view' && talking() ? 1 : 0);
   };
+  // Skridt fra før en genindlæsning tælles ikke med. Går man tilbage gennem dem, bryder iPhones browser ned ved næste indlæsning.
+  const visit = Date.now().toString(36);
+  const step = (s) => (s?.visit === visit ? s.mb : 0);
   let goingBack = 0, settling = 0;
   function settle() {
     clearTimeout(settling);
     settling = setTimeout(() => {
       const now = history.state;
       if (goingBack || now?.vw || (now && now.mb === undefined)) return; // en anden del af siden har selv lagt noget i historikken
-      const have = now?.mb || 0, want = depth();
-      if (!now) history.replaceState({ mb: 0 }, '');
-      for (let i = have + 1; i <= want; i += 1) history.pushState({ mb: i }, '');
+      const have = step(now), want = depth();
+      if (now?.visit !== visit) history.replaceState({ mb: 0, visit }, '');
+      for (let i = have + 1; i <= want; i += 1) history.pushState({ mb: i, visit }, '');
       if (want < have) {
         goingBack = setTimeout(() => { goingBack = 0; settle(); }, 900);
         history.go(want - have);
@@ -159,7 +165,7 @@
   window.addEventListener('popstate', (e) => {
     if (goingBack) { clearTimeout(goingBack); goingBack = 0; settle(); return; }
     if (e.state && e.state.mb === undefined) return;
-    for (let n = depth() - (e.state?.mb || 0); n > 0; n -= 1) goBack(Boolean(e.hasUAVisualTransition));
+    for (let n = depth() - step(e.state); n > 0; n -= 1) goBack(Boolean(e.hasUAVisualTransition));
     settle();
   });
   function goBack(instant) {
@@ -274,7 +280,7 @@
 
   function hour() {
     const h = new Date().getHours();
-    return h < 5 ? 'God nat' : h < 9 ? 'God morgen' : h < 12 ? 'God formiddag' : h < 18 ? 'God eftermiddag' : h < 23 ? 'God aften' : 'God nat';
+    return h < 5 || h >= 18 ? 'God aften' : h < 10 ? 'God morgen' : h < 12 ? 'God formiddag' : 'God eftermiddag';
   }
   function person() {
     const n = $('current-user').textContent.trim().split(/[\s.@_-]/)[0];
@@ -297,13 +303,18 @@
     }
     // Én rolig linje: det, der svares på nu, et nyt svar, eller det, man sidst var i gang med.
     const all = listed();
-    const c = proj ? null : all.find(busy) || all.find(fresh) || all.find((x) => Date.now() / 1000 - x.updated_at < 86400);
+    // Har man lige siddet ved en anden enhed, er det den samtale, man vil videre med.
+    const from = proj ? null : window.__husk?.elsewhere();
+    const c = proj ? null : from?.chat || all.find(busy) || all.find(fresh) || all.find((x) => Date.now() / 1000 - x.updated_at < 86400);
     resume.hidden = !c;
     if (!c) return;
-    const now = `${c.id}|${c.title}|${statusOf(c)}|${c.doing}`;
+    const now = `${c.id}|${c.title}|${statusOf(c)}|${c.doing}|${from?.kind}`;
     if (resume.dataset.key === now) return;
     resume.dataset.key = now;
-    resume.replaceChildren(busy(c) ? star() : fresh(c) ? el('i', 'mb-dot') : svg(kindOf(c)), el('span', 'mb-resume-t', titleOf(c)), el('span', 'mb-resume-s', busy(c) ? 'svarer nu' : fresh(c) ? 'nyt svar' : ago(c.updated_at)));
+    resume.classList.toggle('from', Boolean(from));
+    resume.dataset.id = c.id;
+    if (from) resume.replaceChildren(svg(from.icon), el('span', 'mb-resume-s', `Fortsæt fra ${from.kind}:`), el('span', 'mb-resume-t', titleOf(c)));
+    else resume.replaceChildren(busy(c) ? star() : fresh(c) ? el('i', 'mb-dot') : svg(kindOf(c)), el('span', 'mb-resume-t', titleOf(c)), el('span', 'mb-resume-s', busy(c) ? 'svarer nu' : fresh(c) ? 'nyt svar' : ago(c.updated_at)));
     resume.onclick = () => openChat(c.id);
   }
 
@@ -463,9 +474,11 @@
     closeSide();
   }
   function setProject(pid) {
+    const made = state.chatProjects.find((p) => p.id === pid), sel = $('chat-project-sel');
+    if (made && ![...sel.options].some((o) => o.value === pid)) sel.add(new Option(made.name, pid)); // lige oprettet
     setSelect('chat-project-sel', pid);
     // Uden en oprettet samtale følger mappen projektet her. Ellers gør chat.js det.
-    const folder = state.chatProjects.find((p) => p.id === pid)?.cwd;
+    const folder = made?.cwd;
     if (!state.activeChatId && folder && [...$('chat-cwd').options].some((o) => o.value === folder)) $('chat-cwd').value = folder;
     sync();
   }
@@ -507,7 +520,7 @@
     const fill = (list) => {
       node.replaceChildren(...list.filter(Boolean).map((it) => {
         if (it === '-') return el('hr', '');
-        const b = el('button', `mb-item${it.danger ? ' danger' : ''}${it.plus ? ' plus' : ''}`, svg(it.icon), el('span', 'mb-item-t', it.text), it.live ? star() : it.dot ? el('i', 'mb-dot') : it.check ? svg('check') : null, it.sub ? el('span', 'mb-item-s', it.sub) : null);
+        const b = el('button', `mb-item${it.danger ? ' danger' : ''}${it.check ? ' on' : ''}`, svg(it.icon), el('span', 'mb-item-t', it.text), it.live ? star() : it.dot ? el('i', 'mb-dot') : it.check ? svg('check') : null, it.sub ? el('span', 'mb-item-s', it.sub) : null);
         b.type = 'button';
         b.setAttribute('role', 'menuitem');
         b.__run = () => { if (it.keep) it.run(b); else { close(); it.run(b); } };
@@ -519,7 +532,7 @@
     layer.append(scrim, node);
     place(node);
     node.style.transformOrigin = origin;
-    if (dim) root.setAttribute('data-mb-dim', '');
+    if (dim) root.dataset.mbDim = dim;
     move(node, [{ transform: 'scale(.6)', opacity: 0 }, { transform: 'none', opacity: 1 }], 240);
     let open = true;
     const release = overlay((instant) => close(instant));
@@ -529,7 +542,7 @@
       if (openCard === me) openCard = null;
       release();
       onClose?.();
-      if (dim) root.removeAttribute('data-mb-dim');
+      if (dim) delete root.dataset.mbDim;
       scrim.remove();
       node.style.pointerEvents = 'none';
       if (instant) node.remove();
@@ -548,11 +561,12 @@
   };
 
   function quickSwitch() {
-    const list = listed().filter((c) => c.id !== state.activeChatId).sort((a, b) => (busy(b) - busy(a)) || (fresh(b) - fresh(a)) || b.updated_at - a.updated_at).slice(0, 7);
+    const list = listed().filter((c) => c.id !== state.activeChatId).sort((a, b) => (busy(b) - busy(a)) || (fresh(b) - fresh(a)) || b.updated_at - a.updated_at).slice(0, 5);
+    const now = activeRow();
     const kind = root.classList.contains('chat-surface') ? 'chat' : 'agent';
     card({
-      cls: 'wide', origin: '50% 0', place: under(title),
-      items: [...list.map(chatItem), '-', { icon: 'plus', plus: true, text: kind === 'chat' ? 'Ny samtale' : 'Ny opgave', run: () => newChat({ surface: kind }) }],
+      cls: 'wide', dim: 'soft', origin: '50% 0', place: under(title),
+      items: [now && { ...chatItem(now), sub: '', check: true, run: () => {} }, ...list.map(chatItem), '-', { icon: 'plus', text: kind === 'chat' ? 'Ny samtale' : 'Ny opgave', run: () => newChat({ surface: kind }) }],
     });
   }
 
@@ -561,7 +575,7 @@
     if (!c) return;
     const agent = !root.classList.contains('chat-surface');
     card({
-      origin: '100% 0', place: under(anchor, 'right'),
+      dim: 'soft', origin: '100% 0', place: under(anchor, 'right'),
       items: [
         { icon: 'edit', text: 'Omdøb', run: () => window.__renameChat(c.id) },
         { icon: 'projects', text: 'Flyt til projekt', run: () => projectPicker(c) },
@@ -614,7 +628,7 @@
       { icon: 'more', text: 'Mere', keep: true, run: () => me.fill(more) },
     ];
     const me = card({
-      items: first, cls: 'from-field', origin: '24px calc(100% - 24px)',
+      items: first, cls: 'from-field', dim: 'soft', origin: '24px calc(100% - 24px)',
       place: (node) => { const r = inLayer(field); node.style.left = `${r.left}px`; node.style.bottom = `${r.bottom}px`; },
     });
   }
@@ -715,18 +729,27 @@
     const b = el('button', `mb-row${danger ? ' danger' : ''}${quiet ? ' quiet' : ''}`, icon && svg(icon), el('span', 'mb-row-t', words), live ? star() : dot ? el('i', 'mb-dot') : null, sub && el('span', 'mb-row-s', sub), check !== undefined && el('span', `mb-check${check ? ' on' : ''}`, svg('check')));
     b.type = 'button';
     if (check !== undefined) b.setAttribute('aria-pressed', String(check));
-    if (color) b.firstChild.style.color = color;
+    if (color) { b.firstChild.classList.add('mb-tile'); b.firstChild.style.setProperty('--c', color); }
     b.addEventListener('click', () => run(b));
     return b;
   }
   const group = (name, ...kids) => el('div', 'mb-group', name && el('h3', '', name), el('div', 'mb-list', ...kids));
 
+  const colorOf = (p) => p.color || 'var(--faint)';
+  // Samme rækkefølge som på siden Projekter: det, der sidst er brugt, øverst.
+  function projectsByUse() {
+    const last = new Map();
+    listed().forEach((c) => last.set(c.project_id, Math.max(last.get(c.project_id) || 0, c.updated_at)));
+    return [...state.chatProjects].sort((a, b) => (last.get(b.id) || 0) - (last.get(a.id) || 0));
+  }
+  const newProject = (then) => window.__pages.newProject(then);
+
   function projectPicker(chat) {
     const now = chat ? chat.project_id || '' : $('chat-project-sel').value;
     const me = sheet({
       title: chat ? 'Flyt til projekt' : 'Projekt',
-      body: group('', ...[{ id: '', name: 'Uden projekt' }, ...state.chatProjects].map((p) => row({
-        icon: p.id ? 'projects' : 'chat', color: p.color, text: p.name, check: p.id === now,
+      body: group('', ...[{ id: '', name: 'Uden projekt' }, ...projectsByUse()].map((p) => row({
+        icon: p.id ? 'projects' : 'chat', color: p.id && colorOf(p), text: p.name, check: p.id === now,
         run: () => {
           me.close();
           if (chat && chat.id !== state.activeChatId) window.__moveChatToProj(chat.id, p.id);
@@ -734,7 +757,7 @@
         },
       }))),
     });
-    me.body.append(group('', row({ icon: 'plus', text: 'Nyt projekt', run: () => { me.close(); $('chat-new-proj-btn').click(); } })));
+    me.body.append(group('', row({ icon: 'plus', text: 'Nyt projekt', run: () => { me.close(); newProject((p) => (chat && chat.id !== state.activeChatId ? window.__moveChatToProj(chat.id, p.id) : setProject(p.id))); } })));
   }
 
   function skillSheet() {
@@ -873,18 +896,20 @@
         again = () => {
           const y = content.scrollTop;
           const chat = root.classList.contains('chat-surface');
-          const kinds = el('div', 'mb-kinds', ...[['chat', 'chat', 'Chat', 'Almindelig samtale'], ['agent', 'code', 'Agent', 'Arbejder i dine projekter']].map(([id, icon, name, what]) => {
-            const b = el('button', '', svg(icon), el('b', '', name), el('small', '', what));
+          const kinds = el('div', 'mb-kinds', ...[['chat', 'chat', 'Chat'], ['agent', 'code', 'Agent']].map(([id, icon, name]) => {
+            const b = el('button', '', svg(icon), name);
             b.type = 'button';
             b.setAttribute('aria-pressed', String((id === 'chat') === chat));
             b.addEventListener('click', () => { pickSurface(id); again(); });
             return b;
-          }));
+          }), el('p', '', chat ? 'En almindelig samtale' : 'Arbejder selv i dine projekter'));
           const agents = el('div', 'mb-agents', ...[...$('chat-provider').options].map((o) => {
             const b = el('button', '', el('i', ''), o.textContent.replace(/^\P{L}+/u, '').trim());
             b.type = 'button';
             b.firstChild.style.background = state.catalog.providers.find((p) => p.id === o.value)?.color || 'currentColor';
-            b.setAttribute('aria-pressed', String(o.value === $('chat-provider').value));
+            const on = o.value === $('chat-provider').value;
+            b.setAttribute('aria-pressed', String(on));
+            if (on) b.append(svg('check'));
             b.addEventListener('click', () => { setSelect('chat-provider', o.value); again(); });
             return b;
           }));
@@ -892,8 +917,9 @@
           const options = [...$('chat-model').options];
           const models = allModels || options.length < 6 ? options : options.filter((o, i) => i < 3 || o.selected);
           content.replaceChildren(...[
+            window.__husk?.picks(again),
             kinds,
-            el('div', 'mb-group', el('h3', '', 'Agent'), agents),
+            el('div', 'mb-group', el('h3', '', 'Hvem svarer'), agents),
             group('Model', ...models.map((o) => row({ text: o.textContent.replace(/^Claude (?=.)/, '').trim(), check: o.value === $('chat-model').value, run: () => { setSelect('chat-model', o.value); again(); } })),
               models.length < options.length && row({ text: 'Flere modeller', quiet: true, run: () => { allModels = true; again(); } })),
             effortSlider(),
@@ -915,7 +941,7 @@
   const HOLD = 450;
   const NEW = {
     chat: ['Ny samtale', () => newChat({ surface: 'chat' })],
-    projects: ['Nyt projekt', () => $('chat-new-proj-btn').click()],
+    projects: ['Nyt projekt', () => { go('projects'); newProject(); }],
     code: ['Ny opgave', () => newChat({ surface: 'agent' })],
     artifacts: ['Ny visning', () => newChat({ text: 'Lav en side, der viser ' })],
   };
@@ -936,8 +962,7 @@
   }
   function lastFour(name) {
     if (name === 'projects') {
-      const rank = (p) => Math.max(0, ...listed().filter((c) => c.project_id === p.id).map((c) => c.updated_at));
-      return [...state.chatProjects].sort((a, b) => rank(b) - rank(a)).slice(0, 4).map((p) => {
+      return projectsByUse().slice(0, 4).map((p) => {
         const mine = listed().filter((c) => c.project_id === p.id);
         return { icon: 'projects', text: p.name, dot: mine.some(fresh), live: mine.some(busy), run: () => openProject(p.id) };
       });
@@ -951,7 +976,7 @@
     const r = inLayer(b);
     const [words, run] = NEW[name];
     card({
-      dim: true, cls: 'hold', items: [...lastFour(name), { icon: 'plus', plus: true, text: words, run }],
+      dim: 'deep', cls: 'hold', items: [...lastFour(name), { icon: 'plus', text: words, run }],
       origin: `${r.left + r.w / 2 - 16}px 100%`,
       place: (node) => {
         const left = Math.min(layer.clientWidth - node.offsetWidth - 12, Math.max(12, r.left + r.w / 2 - node.offsetWidth / 2));
@@ -1035,7 +1060,7 @@
   const sideEl = el('aside', '',
     el('div', 'mb-side-top', el('b', '', 'AI CLI Hub'), button('mb-round', 'Indstillinger', null, () => openPage('settings'))),
     sideList,
-    el('div', 'mb-side-foot', el('label', 'mb-find', svg('search'), sideFind), button('mb-round mb-solid', 'Ny samtale', 'plus', () => newChat())));
+    el('div', 'mb-side-foot', el('label', 'mb-find', svg('search'), sideFind), button('mb-round mb-new', 'Ny samtale', 'plus', () => newChat())));
   sideEl.id = 'mb-side';
   sideEl.setAttribute('aria-label', 'Menu');
   const settingsIcon = nav('settings').querySelector('svg');
@@ -1058,6 +1083,7 @@
   const sideChat = (c) => {
     const b = row({ icon: kindOf(c), text: titleOf(c), dot: fresh(c), live: busy(c), run: () => openChat(c.id) });
     b.classList.toggle('on', c.id === state.activeChatId);
+    if (draftOf(c)) b.querySelector('.mb-row-t').append(el('small', '', `Kladde: ${draftOf(c)}`));
     onHold(b, () => chatActions(c));
     return b;
   };
@@ -1072,14 +1098,14 @@
   function paintSide() {
     const q = sideFind.value.trim().toLowerCase();
     if (q) return;
-    const all = listed(), show = all.slice(0, sideAll ? 40 : 5);
+    const all = listed(), show = sideAll ? all.slice(0, 40) : [...all.slice(0, 5), ...all.slice(5).filter(draftOf).slice(0, 3)];
     const projects = state.chatProjects;
-    const key = JSON.stringify([sideAll, state.activeChatId, show.map((c) => [c.id, c.title, busy(c), fresh(c)]), projects.map((p) => [p.id, p.name, p.color])]);
+    const key = JSON.stringify([sideAll, state.activeChatId, show.map((c) => [c.id, c.title, busy(c), fresh(c), draftOf(c)]), projects.map((p) => [p.id, p.name, p.color])]);
     if (key === sideKey) return;
     sideKey = key;
     sideList.replaceChildren(
       el('div', 'mb-group', el('h3', '', 'Seneste'), ...show.map(sideChat), !sideAll && all.length > 5 && row({ text: 'Vis flere', quiet: true, run: () => { sideAll = true; paintSide(); } })),
-      el('div', 'mb-group', el('h3', '', 'Projekter'), ...projects.slice(0, 4).map((p) => row({ icon: 'projects', color: p.color, text: p.name, run: () => { closeSide(); openProject(p.id); } })), projects.length > 4 && row({ text: 'Vis alle', quiet: true, run: () => { closeSide(); go('projects'); } })),
+      el('div', 'mb-group', el('h3', '', 'Projekter'), ...projectsByUse().slice(0, 4).map((p) => row({ icon: 'projects', color: colorOf(p), text: p.name, run: () => { closeSide(); openProject(p.id); } })), projects.length > 4 && row({ text: 'Vis alle', quiet: true, run: () => { closeSide(); go('projects'); } })),
       el('div', 'mb-group', el('h3', '', 'Sider'), ...PAGES.map(pageRow), row({ icon: 'exit', text: 'Log ud', run: () => { closeSide(true); $('logout-btn').click(); } })),
     );
   }
@@ -1092,14 +1118,14 @@
     if (!q) { paintSide(); return; }
     const has = (s) => String(s || '').toLowerCase().includes(q);
     const chats = listed().filter((c) => has(titleOf(c))).slice(0, 20);
-    const projects = state.chatProjects.filter((p) => has(p.name));
+    const projects = projectsByUse().filter((p) => has(p.name));
     const sites = PAGES.filter((p) => has(p[1]));
     const inside = el('div', 'mb-group');
     const none = el('p', 'mb-hint', 'Ingen fundet.');
     none.hidden = Boolean(chats.length || projects.length || sites.length);
     sideList.replaceChildren(...[
       chats.length && el('div', 'mb-group', el('h3', '', 'Samtaler'), ...chats.map(sideChat)),
-      projects.length && el('div', 'mb-group', el('h3', '', 'Projekter'), ...projects.map((p) => row({ icon: 'projects', color: p.color, text: p.name, run: () => { closeSide(); openProject(p.id); } }))),
+      projects.length && el('div', 'mb-group', el('h3', '', 'Projekter'), ...projects.map((p) => row({ icon: 'projects', color: colorOf(p), text: p.name, run: () => { closeSide(); openProject(p.id); } }))),
       sites.length && el('div', 'mb-group', el('h3', '', 'Sider'), ...sites.map(pageRow)),
       inside, none,
     ].filter(Boolean));
@@ -1199,7 +1225,7 @@
     if (!phone.matches || !lastH) return;
     const grow = field.offsetHeight - lastH;
     if (grow <= 0) return;
-    const go3 = move(field, [{ clipPath: `inset(${grow}px 0 0 0 round 26px)` }, { clipPath: 'inset(0 0 0 0 round 26px)' }], 240);
+    const go3 = move(field, [{ clipPath: `inset(${grow}px 0 0 0 round 24px)` }, { clipPath: 'inset(0 0 0 0 round 24px)' }], 240);
     after(go3, () => go3?.cancel());
     const words = move(input, [{ transform: `translateY(${grow}px)` }, { transform: 'none' }], 240);
     after(words, () => words?.cancel());
@@ -1260,7 +1286,7 @@
   }).observe(home);
   document.addEventListener('touchstart', () => {}, { passive: true }); // giver :active på iPhone
 
-  window.__mobile = { go, home: () => { go('chat'); window.__closeChat(); setProject(''); }, sheet, openChat, card, layer: overlay, newChat, back: goBack };
+  window.__mobile = { repaint: () => { sideKey = ''; sync(); if (side.open) paintSide(); }, icon: svg, go, home: () => { go('chat'); window.__closeChat(); setProject(''); }, sheet, openChat, card, layer: overlay, newChat, back: goBack };
   paintChip();
   watchPanes();
   sync();

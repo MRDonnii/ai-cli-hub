@@ -1,0 +1,144 @@
+/* Ændringer i filer: linjen under et svar og visningen. Hører sammen med changes.js. */
+.chg-line { display:inline-flex; align-items:center; gap:10px; min-height:36px; margin:6px 0 0 -10px; padding:0 8px 0 10px; border:0; border-radius:10px; background:none; color:var(--muted); font:inherit; font-size:14px; cursor:pointer; -webkit-tap-highlight-color:transparent; }
+.chg-line:hover { background:var(--hover); color:var(--text); }
+.chg-line:active { background:var(--active); }
+.chg-line .chev { width:14px; height:14px; margin-left:-4px; color:var(--faint); }
+.chg-n { flex:none; display:inline-flex; gap:7px; font-variant-numeric:tabular-nums; }
+.chg-n ins { color:var(--ok-text); text-decoration:none; }
+.chg-n del { color:var(--err-text); text-decoration:none; }
+
+dialog.chg { --add:color-mix(in srgb, var(--ok) 15%, transparent); --del:color-mix(in srgb, var(--err) 15%, transparent); --add-2:color-mix(in srgb, var(--ok) 34%, transparent); --del-2:color-mix(in srgb, var(--err) 36%, transparent);
+  position:fixed; inset:var(--app-top, 0px) 0 auto; width:100%; height:var(--app-h, 100dvh); max-width:none; max-height:none; margin:0; padding:0; border:0; background:none; color:var(--text); overflow:hidden; }
+dialog.chg:not([open]) { display:none; }
+dialog.chg::backdrop { background:var(--scrim); transition:opacity .22s; }
+dialog.chg.leaving::backdrop { opacity:0; }
+.chg-in { position:relative; display:flex; flex-direction:column; height:100%; margin-left:auto; background:var(--bg); }
+dialog.chg:focus { outline:none; }
+.chg [hidden] { display:none !important; }
+.chg button { font:inherit; color:inherit; cursor:pointer; -webkit-tap-highlight-color:transparent; }
+.chg :focus-visible { outline:2px solid var(--focus); outline-offset:-2px; }
+.chg svg { width:20px; height:20px; flex:none; }
+.chg-ic { flex:none; display:inline-flex; align-items:center; justify-content:center; width:44px; height:44px; padding:0; border:0; border-radius:50%; background:none; color:var(--muted) !important; transition:background-color .15s, transform .12s; }
+.chg-ic:active { transform:scale(.94); background:var(--active); }
+.chg-ic:disabled { opacity:.35; }
+.chg-ic[aria-pressed="true"] { color:var(--text) !important; }
+.chg-ic[aria-pressed="false"] { opacity:.6; }
+
+.chg-top { flex:none; display:flex; align-items:center; gap:8px; padding:calc(var(--sat, 0px) + 6px) 8px 6px; }
+.chg-title { flex:1; min-width:0; display:flex; align-items:baseline; justify-content:center; gap:10px; white-space:nowrap; }
+.chg-title b { font-size:16px; font-weight:600; }
+.chg-title span { font-size:14px; }
+.chg-modes { flex:none; display:grid; grid-template-columns:1fr 1fr; margin:2px 16px 10px; padding:3px; border-radius:999px; background:var(--panel); }
+.chg-modes button { min-height:38px; padding:0 12px; border:0; border-radius:999px; background:none; color:var(--muted); font-size:14.5px; }
+.chg-modes button[aria-pressed="true"] { background:var(--panel-2); color:var(--text); }
+
+.chg-scroll { flex:1; min-height:0; position:relative; overflow:hidden auto; overscroll-behavior:contain; padding-bottom:calc(var(--sab, 0px) + 84px); border-top:1px solid var(--border); }
+.chg-file { border-bottom:1px solid var(--border); }
+.chg-head { position:sticky; top:0; z-index:2; display:flex; align-items:center; padding-right:4px; background:var(--bg); }
+.chg-name { flex:1; min-width:0; display:flex; align-items:center; gap:10px; min-height:58px; padding:6px 4px 6px 14px; border:0; background:none; text-align:left; }
+.chg-name .chev { width:16px; height:16px; color:var(--faint); transform:rotate(-90deg); transition:transform .2s cubic-bezier(.32,.72,0,1); }
+.chg-name[aria-expanded="true"] .chev { transform:none; }
+.chg-file-t { flex:1; min-width:0; display:flex; flex-direction:column; gap:1px; line-height:1.35; }
+.chg-file-t :is(b, small) { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.chg-file-t b { font-size:15px; font-weight:500; }
+.chg-file-t small { font-size:12.5px; color:var(--faint); }
+/* Er mappen for lang, er det slutningen, der er vigtig. */
+.chg-file-t small:not(:has(i)) { direction:rtl; text-align:left; }
+.chg-file-t small:empty, .chg-file-t small:has(> bdi:only-child:empty) { display:none; }
+.chg-file-t i { margin-right:8px; font-style:normal; color:var(--ok-text); }
+.chg-file-t i.delete { color:var(--err-text); }
+.chg-name .chg-n { font-size:13.5px; }
+
+.chg-body { padding-bottom:10px; }
+.chg-code { overflow-x:auto; overscroll-behavior-x:contain; font:12.5px/1.6 ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace; tab-size:4; }
+.chg-r { position:relative; min-height:1.6em; padding:0 14px 0 62px; white-space:pre; width:max-content; min-width:100%; box-sizing:border-box; cursor:pointer; }
+.chg-r::before { content:attr(data-n); position:absolute; left:0; top:0; width:40px; text-align:right; color:var(--faint); font-size:11px; line-height:20px; font-variant-numeric:tabular-nums; }
+.chg-r::after { position:absolute; left:47px; top:0; }
+.chg-r.add { background:var(--add); }
+.chg-r.del { background:var(--del); }
+.chg-r.add::after { content:"+"; color:var(--ok-text); }
+.chg-r.del::after { content:"−"; color:var(--err-text); }
+.chg-r mark { color:inherit; border-radius:3px; background:var(--add-2); }
+.chg-r.del mark { background:var(--del-2); }
+.chg-r em { margin:0 6px; padding:1px 7px; border-radius:6px; background:var(--active); color:var(--muted); font:11px/1.4 system-ui, sans-serif; user-select:none; -webkit-user-select:none; white-space:nowrap; }
+.chg.wrap .chg-r { width:auto; white-space:pre-wrap; overflow-wrap:anywhere; }
+.chg.wrap .chg-code { overflow-x:clip; tab-size:2; }
+.chg-r.on { background-image:linear-gradient(var(--active), var(--active)); }
+.chg-r.on::before { color:var(--text); }
+.chg-r.on { box-shadow:inset 3px 0 var(--accent); }
+.chg-r.noted::before { color:var(--accent); font-weight:700; }
+@media (hover:hover) { .chg-r:not(.on):hover::before { color:var(--text); } }
+.chg-gap { display:flex; align-items:center; gap:10px; width:100%; min-height:44px; padding:0 14px 0 20px; border:0; background:color-mix(in srgb, var(--hover) 60%, transparent); color:var(--muted) !important; font:13px system-ui, sans-serif !important; text-align:left; box-sizing:border-box; position:sticky; left:0; }
+.chg-gap:not(button) { min-height:28px; padding-left:62px; }
+button.chg-gap:active { background:var(--active); }
+.chg-gap svg { width:18px; height:18px; margin-right:14px; }
+.chg-part { padding:12px 14px 6px 62px; font:12.5px system-ui, sans-serif; color:var(--muted); }
+.chg-say { margin:0; padding:10px 20px 14px 40px; color:var(--muted); font-size:14px; line-height:1.5; }
+.chg-scroll > .chg-say { padding:18px 24px; text-align:center; text-wrap:balance; }
+.chg-scroll > .chg-say:only-child { padding-top:22vh; }
+.chg-say.done { color:var(--ok-text); }
+.chg-end { height:1px; }
+.chg-wait { height:64px; display:flex; align-items:center; justify-content:center; opacity:0; animation:chg-late 0s .2s forwards; }
+.chg-wait::before { content:""; width:22px; height:22px; box-sizing:border-box; border:2px solid var(--border-2); border-top-color:var(--text); border-radius:50%; animation:chg-spin .8s linear infinite; }
+.chg-scroll > .chg-wait { height:40vh; }
+.chg-scroll > .chg-btn, .chg-body > .chg-btn { display:block; margin:0 auto 16px; }
+@keyframes chg-spin { to { transform:rotate(360deg); } }
+@keyframes chg-late { to { opacity:1; } }
+
+.chg-btn { min-height:44px; padding:0 18px; border:1px solid var(--border-2); border-radius:999px; background:none; font-size:15px !important; transition:transform .12s; }
+.chg-btn:active { transform:scale(.97); }
+.chg-btn.go { border-color:transparent; background:var(--primary); color:var(--on-primary); }
+.chg-btn:disabled { opacity:.5; }
+.chg-ask { margin:4px 14px 14px; padding:14px 16px; border-radius:18px; background:var(--panel); font-size:15px; line-height:1.5; }
+.chg-ask p { margin:0 0 14px; color:var(--muted); }
+.chg-ask p b { display:block; margin-bottom:2px; color:var(--text); font-weight:600; }
+.chg-ask div { display:flex; justify-content:flex-end; gap:8px; }
+
+.chg-menu { position:absolute; right:10px; z-index:5; width:min(300px, 100% - 20px); padding:6px; border:1px solid var(--border); border-radius:18px; background:var(--panel); box-shadow:0 12px 40px var(--shadow-c); transform-origin:top right; }
+.chg-menu button { display:flex; align-items:center; gap:12px; width:100%; min-height:46px; padding:8px 12px; border:0; border-radius:12px; background:none; font-size:15px; text-align:left; }
+.chg-menu button:disabled { color:var(--muted); cursor:default; }
+.chg-menu button:disabled svg { align-self:flex-start; margin-top:2px; }
+.chg-menu svg { color:var(--muted); }
+.chg-menu small { display:block; margin-top:2px; color:var(--faint); font-size:12.5px; line-height:1.4; }
+.chg-menu button:not(:disabled):active { background:var(--active); }
+
+.chg-nav { position:absolute; left:50%; bottom:calc(100% + var(--sab, 0px) + 14px); z-index:3; display:flex; align-items:center; transform:translateX(-50%); border:1px solid var(--border); border-radius:999px; background:var(--panel); box-shadow:0 6px 24px var(--shadow-c); }
+.chg-nav span { min-width:56px; text-align:center; font-size:14px; font-variant-numeric:tabular-nums; }
+.chg.noting .chg-nav { display:none; }
+.chg-bottom { flex:none; position:relative; z-index:4; }
+.chg-foot { overflow:clip; }
+.chg:has(.chg-ready) .chg-nav { bottom:calc(100% + 14px); }
+.chg-note { padding:6px 12px calc(var(--sab, 0px) + 10px); border-top:1px solid var(--border); background:var(--bg-2); }
+.chg-note-t { display:flex; align-items:center; padding-left:10px; }
+.chg-note-t b { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:14px; font-weight:500; color:var(--muted); }
+.chg-note-f { display:flex; align-items:flex-end; gap:8px; padding:5px 5px 5px 18px; border-radius:26px; background:var(--panel); }
+.chg-note textarea { flex:1; min-width:0; max-height:140px; padding:10px 0; border:0; outline:0; resize:none; background:none; color:var(--text); font:16px/1.5 inherit; font-family:inherit; font-size:16px; line-height:1.5; }
+.chg-send { flex:none; display:inline-flex; align-items:center; justify-content:center; width:44px; height:44px; padding:0; border:0; border-radius:50%; background:var(--primary); color:var(--on-primary) !important; transition:transform .12s; }
+.chg-send:active { transform:scale(.94); }
+.chg-send:disabled { background:var(--panel-2); color:var(--faint) !important; }
+.chg-ready { display:flex; align-items:center; gap:12px; padding:10px 14px calc(var(--sab, 0px) + 10px) 20px; border-top:1px solid var(--border); background:var(--bg-2); }
+.chg-ready > span { flex:1; font-size:14.5px; color:var(--muted); }
+.chg-ready .chg-btn { white-space:nowrap; }
+.chg-toast { position:absolute; left:50%; bottom:calc(var(--sab, 0px) + 78px); z-index:6; width:max-content; max-width:calc(100% - 40px); box-sizing:border-box; padding:11px 18px; transform:translateX(-50%); border-radius:20px; background:var(--panel-2); font-size:14.5px; line-height:1.4; box-shadow:0 6px 24px var(--shadow-c); }
+
+@media (max-width:820px) { .chg-line { min-height:44px; margin-left:-10px; font-size:14.5px; } }
+@media (hover:hover) {
+  .chg-ic:not(:disabled):hover, .chg-name:hover, button.chg-gap:hover, .chg-menu button:not(:disabled):hover { background:var(--hover); }
+  .chg-name:hover { box-shadow:inset 0 0 0 100px var(--hover); background:none; }
+}
+/* Mellemstor skærm: et panel ind fra højre. Stor skærm: ved siden af samtalen. */
+@media (min-width:821px) { dialog.chg:not(.side) .chg-in { width:min(640px, 100%); } }
+dialog.chg.side { position:relative; inset:auto; flex:0 0 clamp(400px, 42%, 760px); width:auto; height:auto; min-height:0; border-left:1px solid var(--border); }
+dialog.chg.side .chg-in { position:absolute; inset:0; }
+.side .chg-top { padding:8px 10px; }
+.side .chg-title { justify-content:flex-start; }
+.side .chg-title b { font-size:15px; }
+.side :is(.chg-ic, .chg-send) { width:36px; height:36px; }
+.side .chg-modes { margin:0 14px 10px; }
+.side .chg-modes button { min-height:32px; font-size:13.5px; }
+.side .chg-name { min-height:48px; }
+.side .chg-file-t b { font-size:14px; }
+.side .chg-note textarea { padding:6px 0; font-size:15px; }
+.side .chg-gap { min-height:32px; }
+.side .chg-btn { min-height:36px; font-size:14px !important; }
+.side .chg-menu button { min-height:38px; font-size:14px; }

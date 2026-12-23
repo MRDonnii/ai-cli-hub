@@ -107,9 +107,6 @@
   white-space: pre;
   margin: 0;
 }
-.diff-add { color: var(--ok-text); }
-.diff-del { color: var(--err-text); }
-.diff-hunk { color: var(--text); }
 
 /* Dual-AI Compare */
 .compare-grid {

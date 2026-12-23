@@ -95,10 +95,12 @@ class Hub:
         await self.stop()
 
     async def activate(self, old: str) -> None:
-        handover.follow(old)
-        if old:
-            await handover.refresh()
-            self.spawn(handover.watch())
+        handover.follow(old or await asyncio.to_thread(handover.still_running))
+        if not await handover.first_answer() and old:
+            self.tell("failed", error="den gamle version svarede ikke på, hvilke svar den er i gang med")
+            return
+        await asyncio.to_thread(self.main.save_interrupted)
+        self.spawn(self.watch_old())
         handover.set_active(True)
         self.public = Server(_config(handover.Relay(self.main.app)))
         await self.public.open(socket.socket(fileno=os.dup(LISTEN)))
@@ -106,6 +108,10 @@ class Hub:
         if not self.started:
             self.started = True
             self.spawn(self.main.start_background(first=os.environ.get("AI_HUB_FIRST_START") == "1"))
+
+    async def watch_old(self) -> None:
+        await handover.watch()
+        await asyncio.to_thread(self.main.save_interrupted)  # hvis den gik ned midt i et svar
 
     async def retire(self) -> None:
         busy = await asyncio.to_thread(self.main.busy_with)

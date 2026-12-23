@@ -17,7 +17,7 @@ _KINDS = {
     "bash": "command", "run_command": "command", "command_execution": "command", "shell": "command", "terminal": "command", "powershell": "command",
     "read": "read", "read_file": "read", "view_file": "read", "file_read": "read", "notebookread": "read",
     "edit": "edit", "write": "edit", "multiedit": "edit", "notebookedit": "edit", "file_change": "edit", "edit_file": "edit", "write_file": "edit",
-    "write_to_file": "edit", "replace_file_content": "edit", "multi_replace_file_content": "edit", "apply_patch": "edit",
+    "write_to_file": "edit", "replace_file_content": "edit", "multi_replace_file_content": "edit", "sed_file": "edit", "notebook_edit": "edit", "apply_patch": "edit",
     "grep": "search", "glob": "search", "find": "search", "grep_search": "search", "toolsearch": "search", "codebase_search": "search", "list_dir": "search",
     "websearch": "web", "webfetch": "web", "web_search": "web", "search_web": "web", "read_url_content": "web",
     "agent": "agent", "task": "agent", "workflow": "agent", "invoke_subagent": "agent",
@@ -46,12 +46,16 @@ def _tool_name(name: str) -> str:
     return ": ".join(words[-2:]) if words else name
 
 
+def kind_of(name: str) -> str:
+    return _KINDS.get(name.lower()) or "tool"
+
+
 def step(name: str, given: Any = None) -> dict[str, Any]:
     """Ét arbejdstrin med en tekst, man kan læse."""
     d = dict(given) if isinstance(given, dict) else {}
     for key in list(d):  # Gemini skriver navnene med stort
         d.setdefault({"Path": "path", "Pattern": "pattern", "Description": "description", "SearchPath": "path"}.get(key, key), d[key])
-    kind = _KINDS.get(name.lower()) or "tool"
+    kind = kind_of(name)
     label, detail = "", ""
     path = d.get("file_path") or d.get("path") or d.get("notebook_path") or d.get("AbsolutePath") or d.get("TargetFile")
     if kind == "command":
@@ -99,6 +103,7 @@ class Flow:
     def __init__(self) -> None:
         self.parts: list[dict[str, Any]] = []
         self._where: dict[str, tuple[int, dict[str, Any]]] = {}
+        self._newest: dict[str, Any] = {}
 
     def text(self, chunk: str) -> None:
         if self.parts and self.parts[-1]["t"] == "text":
@@ -113,6 +118,7 @@ class Flow:
         if key and key in self._where:
             at, item = self._where[key]
             item.update(step(name, given))
+            self._newest = item
             return at
         if not self.parts or self.parts[-1]["t"] != "work":
             self.parts.append({"t": "work", "steps": []})
@@ -120,6 +126,7 @@ class Flow:
         item = {**step(name, given), "done": False, "at": now}
         steps = self.parts[at]["steps"]
         steps.append(item)
+        self._newest = item
         if len(steps) > MAX_STEPS:
             self.parts[at]["cut"] = self.parts[at].get("cut", 0) + len(steps) - MAX_STEPS
             del steps[:-MAX_STEPS]
@@ -131,6 +138,7 @@ class Flow:
         if key not in self._where:
             return None
         at, item = self._where[key]
+        self._newest = item
         self._finish(item)
         if text := result_text(out):
             item["out"] = text
@@ -143,9 +151,21 @@ class Flow:
         if key not in self._where:
             return None
         at, item = self._where[key]
+        self._newest = item
         item["sub"] = item.get("sub", 0) + 1
         item["now"] = step(name, given)["label"]
         return at
+
+    def news(self, at: int) -> dict[str, Any] | None:
+        """Kun det trin, der lige er ændret. Hele gruppen sendes, når den er ny. Den kan fylde over 100 KB.
+        Ingenting, når trinnet er så gammelt, at det ikke længere vises."""
+        part = self.parts[at]
+        nr = next((i for i, s in enumerate(part["steps"]) if s is self._newest), None)
+        if nr is None:
+            return None
+        if len(part["steps"]) == 1:
+            return {"type": "part", "at": at, "part": part}
+        return {"type": "step", "at": at, "nr": nr, "step": self._newest, "cut": part.get("cut", 0)}
 
     @staticmethod
     def _finish(item: dict[str, Any]) -> None:
@@ -186,6 +206,28 @@ class Flow:
         return out[::-1]
 
 
+def stopped(parts: list[dict[str, Any]], note: str) -> list[dict[str, Any]]:
+    """Et svar fra en kladde. Hvor længe det sidste trin nåede at vare, ved ingen."""
+    for part in parts:
+        for item in part.get("steps", ()):
+            item["done"] = True
+            item.pop("now", None)
+    flow = Flow()
+    flow.parts = parts
+    flow.text(f"\n\n{note}")
+    return flow.saved()
+
+
+def _more_changed(have: dict[str, Any] | None, step_id: str, new: list[dict[str, Any]]) -> dict[str, Any]:
+    """Lægger filer til dem, svaret i forvejen har ændret. src er de trin, ændringerne kan hentes fra igen."""
+    files = {f["p"]: f for f in (have or {}).get("files") or ()}
+    for f in new:
+        old = files.get(f["p"])
+        both = {n: None if old[n] is None or f[n] is None else old[n] + f[n] for n in ("a", "d")} if old else {}
+        files[f["p"]] = {**f, "k": old["k"] if old else f["k"], **both}
+    return {"src": [*((have or {}).get("src") or ()), step_id], "files": list(files.values())}
+
+
 def fold(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Lægger arbejdstrin fra en samtalefil ind i svaret, de hører til. Resultaterne finder deres trin igen."""
     out: list[dict[str, Any]] = []
@@ -197,6 +239,8 @@ def fold(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     hit["done"] = True
                     if m["ids"][hit["id"]]:
                         hit["bad"] = True
+                    elif file := (m.get("files") or {}).get(hit["id"]):
+                        prev["changed"] = _more_changed(prev.get("changed"), hit["id"], file)
                     break
             continue
         if m["role"] != "work":
@@ -225,6 +269,8 @@ def codex_call(p: dict[str, Any]) -> dict[str, Any] | None:
     if isinstance(given, dict) and (cmd := given.get("command") or given.get("cmd")):
         name, given = "shell", {"command": cmd[-1] if isinstance(cmd, list) and cmd else cmd}
     elif name == "exec" and isinstance(given, str):
+        if "tools.apply_patch(" in given and "exec_command(" not in given:
+            return None  # filerne kommer for sig med det, der blev ændret
         # Nogle udgaver skriver et lille program, der kører kommandoen: exec_command({cmd:"ls"})
         inner = re.search(r'cmd:\s*("(?:[^"\\]|\\.)*")', given)
         try:

@@ -4,14 +4,32 @@
 (() => {
   const $ = (id) => document.getElementById(id);
   const root = document.documentElement;
-  let look = 'ny';
-  try { look = localStorage.getItem('aihub_look') || 'ny'; } catch {}
+  const calm = matchMedia('(prefers-reduced-motion:reduce)');
+  const EASE = 'cubic-bezier(.32,.72,0,1)';
+  const KEY = /Mac|iP(hone|ad)/.test(navigator.platform) ? '⌘' : 'Ctrl';
+  const store = {
+    get: (k) => { try { return localStorage.getItem(k); } catch { return null; } },
+    set: (k, v) => { try { localStorage.setItem(k, v); } catch {} },
+  };
+  const look = store.get('aihub_look') || 'ny';
 
   const PATHS = {
     ny: '<path d="M12 5v14M5 12h14"/>',
     soeg: '<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>',
     side: '<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M9.5 4.5v15"/>',
     filter: '<path d="M4 7h16M7 12h10M10 17h4"/>',
+    chevron: '<path d="m9.5 7 5 5-5 5"/>',
+    folder: '<path d="m7 10 5 5 5-5"/>',
+    send: '<path d="M12 19V5.5M6 11.2l6-6 6 6"/>',
+    stop: '<rect x="7.5" y="7.5" width="9" height="9" rx="1.8" fill="currentColor"/>',
+    fortsaet: '<path d="M20 11.5a7.5 7.5 0 0 1-10.8 6.7L4.5 19.5l1.3-4.2A7.5 7.5 0 1 1 20 11.5z"/>',
+    plan: '<path d="M9.5 6.5h10M9.5 12h10M9.5 17.5h10M4.5 6.5h.1M4.5 12h.1M4.5 17.5h.1"/>',
+    kode: '<path d="m8.5 8-4 4 4 4M15.5 8l4 4-4 4"/>',
+    to: '<rect x="4" y="5" width="6.5" height="14" rx="1.8"/><rect x="13.5" y="5" width="6.5" height="14" rx="1.8"/>',
+    terminal: '<path d="m6 8 4 4-4 4M12.5 16.5h6"/>',
+    machines: '<rect x="4" y="4.5" width="16" height="6.5" rx="1.8"/><rect x="4" y="13" width="16" height="6.5" rx="1.8"/><path d="M7.5 7.8h.1M7.5 16.3h.1"/>',
+    genveje: '<rect x="3.5" y="6.5" width="17" height="11" rx="2.5"/><path d="M7 10h.1M10.3 10h.1M13.7 10h.1M17 10h.1M8.5 14h7"/>',
+    naal: '<path d="M9 4h6l-.8 5.500 2.800 3.500H7l2.800-3.500zM12 13v7"/>',
     mappe: '<path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/>',
     mere: '<circle cx="5.5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="18.5" cy="12" r="1"/>',
     mikrofon: '<rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v2.5"/>',
@@ -66,6 +84,21 @@
     return b;
   }
 
+  const under = (b) => { const r = b.getBoundingClientRect(); return { x: r.left, y: r.bottom + 6, above: r.top - 6 }; };
+  const setText = (n, text) => { if (n.textContent !== text) n.textContent = text; };
+  const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  // Klasserne på siden skrives tit igen uden at være ændret, så der ses kun efter, om Chat og Agent er skiftet
+  function onSurface(run) {
+    const now = () => root.classList.contains('chat-surface');
+    let was = now();
+    new MutationObserver(() => { if (now() !== was) { was = now(); run(); } }).observe(root, { attributes: true, attributeFilter: ['class'] });
+  }
+  function choose(select, value) {
+    if (select.value === value) return;
+    select.value = value;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
   // Menuer lukker ved klik udenfor og med Esc.
   const menus = [];
   function menu(trigger, panel) {
@@ -79,7 +112,8 @@
       panel.classList.toggle('hidden', !open);
       trigger.setAttribute('aria-expanded', String(open));
     });
-    panel.addEventListener('click', (e) => { if (e.target.closest('button') && !e.target.closest('[data-bliv]')) closeMenus(); });
+    // Vejen op gennem siden er fra før klikket. En knap kan være tegnet om undervejs.
+    panel.addEventListener('click', (e) => { if (e.target.closest('button') && !e.composedPath().some((n) => n.dataset?.bliv !== undefined)) closeMenus(); });
   }
   function closeMenus() {
     menus.forEach(({ trigger, panel }) => { panel.classList.add('hidden'); trigger.setAttribute('aria-expanded', 'false'); });
@@ -95,52 +129,48 @@
     const toChat = () => { if (!chatActive()) nav('chat').click(); };
     const toggleSide = () => $('open-menu-btn').click();
 
-    // --- Sidebjælke ---
+    const st = window.__chatState;
+    const input = $('chat-input');
+    const phone = matchMedia('(max-width:820px)');
+
+    // --- Venstre side ---
     const head = sidebar.querySelector('.sidebar-top');
-    head.replaceChildren(
-      el('span', 'sh-brand', 'AI CLI Hub'),
-      iconize($('cmdk-open-btn'), 'soeg', 'Søg i alt (Ctrl+K)'),
-      btn('sh-icon', 'Skjul sidebjælke (Ctrl+B)', 'side', toggleSide),
-    );
     const closeBtn = document.createElement('button');
     closeBtn.id = 'close-menu-btn'; // beholdt id, brugt af app.js
     closeBtn.hidden = true;
-    head.append(closeBtn);
+    head.replaceChildren(el('span', 'sh-brand', 'AI CLI Hub'), btn('sh-icon sh-side-btn', `Skjul eller vis siden (${KEY}+B)`, 'side', toggleSide), closeBtn);
 
-    const tabs = el('div', 'sh-tabs');
-    for (const [name, label] of [['chat', 'Chat'], ['terminal', 'Terminal'], ['machines', 'Maskiner']]) {
-      const b = nav(name);
-      b.replaceChildren(el('span', '', label));
-      tabs.append(b);
-    }
-
+    const row = (b, icon, label, ...rest) => {
+      b.className = 'sh-row';
+      b.removeAttribute('style');
+      b.removeAttribute('title');
+      b.replaceChildren(svg(icon), el('span', '', label), ...rest);
+      return b;
+    };
     const main = el('div', 'sh-main-nav');
-    const newBtn = $('chat-new-btn');
-    newBtn.className = 'sh-row';
-    newBtn.removeAttribute('style');
-    newBtn.replaceChildren(svg('ny'), el('span', '', 'Ny opgave'));
+    const newBtn = row($('chat-new-btn'), 'ny', 'Ny samtale');
+    newBtn.classList.add('sh-new');
     newBtn.addEventListener('click', () => { toChat(); sidebar.classList.remove('open'); });
-    main.append(newBtn, navItem('skills', 'Skills'), navItem('mcp', 'Værktøjer'), navItem('schedules', 'Planlagt'));
-
-    const listHead = el('div', 'sh-list-head', el('span', '', 'Projekter'));
-    const filterBtn = btn('sh-icon', 'Søg i samtaler', 'filter');
-    listHead.append(filterBtn, iconize($('chat-new-proj-btn'), 'ny', 'Nyt projekt'));
-    const filterBar = document.querySelector('.chat-filter-bar');
-    filterBar.classList.add('hidden');
-    const pills = $('chat-prov-pills'); // altid synlig: hvis samtaler listen viser
-    $('chat-search-input').placeholder = 'Søg i samtaler';
-    const sortBtn = $('chat-autosort-btn');
-    sortBtn.className = 'sh-text-btn';
-    sortBtn.textContent = 'Hent og sortér samtaler';
-    filterBar.append(sortBtn);
-    filterBtn.addEventListener('click', () => {
-      const hidden = filterBar.classList.toggle('hidden');
-      filterBtn.setAttribute('aria-expanded', String(!hidden));
-      if (!hidden) return $('chat-search-input').focus();
-      // Et skjult filter må ikke blive ved med at skjule samtaler.
-      $('chat-search-input').value = '';
-      $('chat-search-input').dispatchEvent(new Event('input', { bubbles: true }));
+    // Det, der ikke bruges hver dag, ligger under Mere. Er man inde på en af siderne, bliver den stående, selv om Mere er foldet sammen.
+    const folded = el('div', 'sh-more-box', navItem('skills', 'Skills'), navItem('mcp', 'Værktøjer'), navItem('schedules', 'Planlagt'),
+      navItem('terminal', 'Terminal'), navItem('machines', 'Maskiner'), navItem('usage', 'Forbrug'), navItem('history', 'Historik'));
+    const fold = btn('sh-row sh-more-btn', 'Mere', 'mere', () => setFold(!folded.classList.contains('open')));
+    fold.append(svg('chevron'));
+    function setFold(open) {
+      folded.classList.toggle('open', open);
+      fold.setAttribute('aria-expanded', String(open));
+      store.set('aihub_mere', open ? '1' : '');
+    }
+    setFold(store.get('aihub_mere') === '1');
+    main.append(newBtn, row($('cmdk-open-btn'), 'soeg', 'Søg', el('kbd', '', `${KEY} K`)), fold, folded);
+    // Når siden er en smal stribe, vises navnet ved siden af ikonet
+    sidebar.addEventListener('pointerover', (e) => {
+      const b = e.target.closest?.('.sh-main-nav button, .sh-account');
+      if (b) b.dataset.tip = b.querySelector('span:not(.sh-ic):not(.sh-avatar)')?.textContent || '';
     });
+
+    // Elementer, som de andre filer bruger, men som ikke længere vises
+    const old = el('div', 'hidden', nav('chat'), $('chat-prov-pills'), $('chat-search-input'), $('chat-autosort-btn'), $('chat-new-proj-btn'));
 
     const account = el('button', 'sh-account');
     account.type = 'button';
@@ -153,150 +183,557 @@
     const logout = $('logout-btn');
     logout.className = 'sh-row';
     accMenu.append(
-      navItem('dashboard', 'Oversigt'), navItem('usage', 'Forbrug'), navItem('history', 'Alle samtaler'), navItem('projects', 'Mapper'),
-      el('hr', ''), navItem('remote', 'Remote Control'), navItem('accounts', 'Konti og login'), navItem('updates', 'Opdateringer'), navItem('settings', 'Indstillinger'),
+      navItem('settings', 'Indstillinger'), navItem('accounts', 'Konti og login'), navItem('updates', 'Opdateringer'),
+      el('hr', ''), navItem('dashboard', 'Oversigt'), navItem('projects', 'Mapper'), navItem('remote', 'Remote Control'), btn('sh-row', 'Genveje', 'genveje', showKeys),
       el('hr', ''), logout,
     );
     const foot = sidebar.querySelector('.sidebar-footer');
     foot.replaceChildren(accMenu, account);
     menu(account, accMenu);
 
-    sidebar.querySelector('.nav').replaceChildren(tabs, main, listHead, pills, filterBar, $('chat-thread-list'));
+    const listEl = $('chat-thread-list');
+    sidebar.querySelector('.nav').replaceChildren(main, listEl, old);
     $('chat-sidebar').remove();
+    buildList({ sidebar, listEl, st, toChat });
+    buildResize(sidebar, phone);
 
     // --- Samtalens top ---
     const controls = document.querySelector('.chat-controls');
-    const title = el('div', 'sh-title', el('strong', ''), el('span', ''));
+    const crumb = btn('sh-crumb', '', null, () => window.__pages.moveMenu(under(crumb), st.activeChat));
+    crumb.title = 'Flyt til et andet projekt';
+    const name = btn('sh-name', '', null, rename);
+    name.title = 'Klik for at omdøbe';
+    const title = el('div', 'sh-title', crumb, name);
+    function rename() {
+      const c = st.activeChat;
+      if (!c) return;
+      const field = el('input', 'sh-rename');
+      field.value = c.title;
+      field.setAttribute('aria-label', 'Samtalens navn');
+      name.replaceWith(field);
+      field.focus();
+      field.select();
+      let done = false;
+      const end = async (save) => {
+        if (done) return;
+        done = true;
+        const next = field.value.trim();
+        field.replaceWith(name);
+        if (!save || !next || next === c.title) return;
+        name.firstChild.textContent = next;
+        try { await window.__pages.retitle(c.id, next); } catch { window.__pages.toast('Navnet kunne ikke gemmes'); }
+        paint();
+      };
+      field.addEventListener('blur', () => end(true));
+      field.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.isComposing) end(true);
+        if (e.key === 'Escape') { e.stopPropagation(); end(false); }
+      });
+    }
     const moreBtn = btn('sh-icon', 'Mere', 'mere');
     const moreMenu = el('div', '');
     const asRow = (id, label) => { const b = $(id); b.className = 'sh-row'; b.textContent = label; b.removeAttribute('title'); return b; };
-    moreMenu.append(asRow('chat-quota-btn', 'Forbrug lige nu'), asRow('chat-open-term-btn', 'Åbn mappen i terminal'), asRow('chat-export-btn', 'Gem samtalen som fil'));
+    const pinRow = btn('sh-row', 'Fastgør', null, () => window.__pages.pin(st.activeChatId, !live()?.pinned));
+    moreMenu.append(pinRow, btn('sh-row', 'Flyt til projekt', null, () => window.__pages.moveMenu(under(moreBtn), st.activeChat)), el('hr', ''),
+      asRow('chat-quota-btn', 'Forbrug lige nu'), asRow('chat-open-term-btn', 'Åbn mappen i terminal'), asRow('chat-export-btn', 'Gem samtalen som fil'));
     const selects = Object.fromEntries(['project-sel', 'provider', 'model', 'effort', 'mode', 'cwd'].map((k) => [k, $(`chat-${k}`)]));
     const surfaceSwitch = $('chat-surface');
     const teamBtn = asRow('chat-team-btn', 'Flere agenter på opgaven');
     const cmpBtn = asRow('chat-compare-btn', 'Sammenlign to agenter');
     const moreWrap = el('div', 'sh-pop', moreBtn, moreMenu);
-    controls.replaceChildren(btn('sh-icon sh-open-side', 'Vis sidebjælke', 'side', toggleSide), title, iconize($('chat-git-toggle'), 'panel', 'Filer og ændringer'), moreWrap);
+    controls.replaceChildren(btn('sh-icon sh-open-side', 'Vis siden', 'side', toggleSide), title, iconize($('chat-git-toggle'), 'panel', 'Filer og ændringer'), moreWrap);
     menu(moreBtn, moreMenu);
 
     // --- Skrivefelt ---
     const shell = document.querySelector('.composer-shell');
-    const row = shell.querySelector('.chat-input-row');
-    const input = $('chat-input');
-    const phone = matchMedia('(max-width:820px)');
+    const inputRow = shell.querySelector('.chat-input-row');
     input.placeholder = phone.matches ? 'Skriv din opgave' : 'Skriv din opgave, eller / for skills';
     window.__agentPlaceholder = input.placeholder;
     const plus = btn('sh-icon', 'Tilføj', 'ny');
     const plusMenu = el('div', '');
-    const slash = btn('sh-row', 'Brug en skill', null, () => {
-      input.value = `/${input.value}`;
+    const write = (text) => {
+      input.value = text;
       input.focus();
+      input.setSelectionRange(text.length, text.length);
       input.dispatchEvent(new Event('input', { bubbles: true }));
-    });
+    };
+    const slash = btn('sh-row', 'Brug en skill', null, () => write(`/${input.value}`));
     const shot = asRow('chat-pc-screen-btn', 'Skærmbillede fra din pc');
     shot.classList.add('hidden');
     plusMenu.append(asRow('chat-upload-btn', 'Vedhæft fil eller billede'), shot, slash, el('hr', ''), teamBtn, cmpBtn);
     const plusWrap = el('div', 'sh-pop', plus, plusMenu);
     menu(plus, plusMenu);
 
-    const labels = { 'project-sel': 'Projekt', provider: 'Agent', model: 'Model', effort: 'Grundighed', mode: 'Tilladelser', cwd: 'Mappe' };
-    Object.entries(selects).forEach(([k, s]) => { s.className = `sh-select sh-${k}`; s.setAttribute('aria-label', labels[k]); s.title = labels[k]; });
-    [...selects.mode.options].forEach((o) => { o.textContent = { auto: 'Arbejder selv', 'accept-edits': 'Må rette filer', plan: 'Kun plan', manual: 'Spørger først' }[o.value] || o.textContent; });
+    const labels = { provider: 'Agent', model: 'Model', effort: 'Grundighed', mode: 'Tilladelser', 'project-sel': 'Projekt', cwd: 'Mappe' };
+    Object.entries(selects).forEach(([k, s]) => { s.className = `sh-select sh-${k}`; s.setAttribute('aria-label', labels[k]); s.removeAttribute('title'); });
+    [...selects.mode.options].forEach((o) => { o.textContent = MODES[o.value]?.[0] || o.textContent; });
 
     $('chat-send-now-btn').textContent = 'Send nu';
     const space = el('span', 'sh-space');
     const chip = btn('sh-chip', 'Vælg', null);
-    chip.title = 'Vælg model, projekt og tilladelser';
+    chip.title = 'Agent, model og tilladelser';
+    chip.append(svg('folder'));
     const choices = el('div', 'sh-choices');
     const chipWrap = el('div', 'sh-pop sh-chip-wrap', chip, choices);
     menu(chip, choices);
-    const tools = el('div', 'sh-tools', plusWrap, chipWrap, space);
     const voice = iconize($('chat-voice-btn'), 'mikrofon', 'Tal i stedet for at skrive');
     window.__voiceIcon = voice.innerHTML;
-    tools.append(voice, $('chat-send-now-btn'), $('chat-send-btn'), $('chat-stop-btn'));
-    row.querySelectorAll('button').forEach((b) => b.remove());
+    $('chat-send-btn').replaceChildren(svg('send'));
+    $('chat-stop-btn').replaceChildren(svg('stop'));
+    $('chat-stop-btn').title = 'Stop (Esc)';
+    for (const [id, label] of [['chat-send-btn', 'Send'], ['chat-stop-btn', 'Stop']]) $(id).setAttribute('aria-label', label);
+    const tools = el('div', 'sh-tools', plusWrap, space, chipWrap, voice, $('chat-send-now-btn'), $('chat-send-btn'), $('chat-stop-btn'));
+    inputRow.querySelectorAll('button').forEach((b) => b.remove());
     shell.append(tools);
-    const place = el('div', 'sh-place', svg('mappe'));
-    shell.after(place);
-    buildComposer({ shell, input, phone, plusWrap, space, chip, choices, place, selects, surfaceSwitch, labels });
 
-    // Forslag på en tom samtale
-    const starters = el('div', 'sh-starters');
-    for (const [label, text] of [
-      ['Tjek systemet', 'Tjek status på dette system og fortæl, hvis noget kræver opmærksomhed.'],
-      ['Tjek servere og Docker', 'Se om alle maskiner og containere har det godt.'],
-      ['Planlæg noget nyt', '/plan Jeg vil bygge en ny funktion. Lad os lægge en plan først.'],
-      ['Find en fejl', '/debug Hjælp mig med at finde årsagen til en fejl.'],
-    ]) starters.append(btn('', label, null, () => { window.__useStarter(text); input.dispatchEvent(new Event('input', { bubbles: true })); }));
-    place.after(starters);
-
-    // --- Titel følger den åbne samtale ---
-    function syncTitle() {
-      const st = window.__chatState;
-      const chat = st?.activeChat;
-      const proj = st?.chatProjects.find((p) => p.id === chat?.project_id);
-      const live = st?.chats.find((c) => c.id === chat?.id);
-      title.firstChild.textContent = live?.title || chat?.title || 'Ny opgave';
-      title.lastChild.textContent = proj ? proj.name : 'Uden projekt';
-      title.style.setProperty('--proj-color', proj?.color || '#a19e94');
-    }
-    const watch = new MutationObserver(syncTitle);
-    watch.observe($('chat-thread-list'), { childList: true });
-    watch.observe($('chat-messages'), { childList: true });
-    syncTitle();
-
-    // Et klik på en samtale åbner chatten, uanset hvilken side man står på.
-    $('chat-thread-list').addEventListener('click', (e) => {
-      if (e.target.closest('.chat-thread-item, .proj-group-add') && !e.target.closest('.chat-thread-del')) {
-        toChat();
-        sidebar.classList.remove('open');
-      }
+    // Projekt og mappe som en stille linje under feltet
+    const inProject = btn('sh-where', '', null, () => {
+      const all = [...selects['project-sel'].options];
+      window.__pages.menu(under(inProject), all.slice(1).concat('-', all[0]).map((o) => (o === '-' ? o : {
+        label: o.textContent, on: o.selected, color: st.chatProjects.find((p) => p.id === o.value)?.color || 'var(--faint)', run: () => { choose(selects['project-sel'], o.value); paint(); },
+      })), 'Projekt');
     });
-    $('topbar-title').before(btn('sh-icon sh-open-side', 'Vis sidebjælke', 'side', toggleSide));
+    const inFolder = btn('sh-where', '', 'mappe', () => {
+      window.__pages.menu(under(inFolder), [...selects.cwd.options].map((o) => ({ label: folderName(o), on: o.selected, run: () => { choose(selects.cwd, o.value); paint(); } })), 'Mappe, der arbejdes i');
+    });
+    const allowed = btn('sh-where sh-allowed', '', null, () => chip.click());
+    const place = el('div', 'sh-place', inProject, inFolder, allowed);
+    shell.after(place);
+    buildComposer({ shell, input, phone, chip, choices, selects, surfaceSwitch, labels, st });
+
+    // Forsiden: hilsen, skrivefelt og få forslag
+    const starter = (icon, run, label = '') => btn('', label, icon, run);
+    const inChat = () => root.classList.contains('chat-surface');
+    const goOn = starter('fortsaet', () => window.__openChat(goOn.dataset.id));
+    const starters = el('div', 'sh-starters', goOn,
+      starter('plan', () => write(inChat() ? 'Hjælp mig med at lave en plan for ' : '/plan '), 'Lav en plan'),
+      starter('kode', () => write('/review Gennemgå de seneste ændringer i projektet'), 'Gennemgå kode'),
+      starter('to', () => cmpBtn.click(), 'Spørg to agenter'));
+    [2, 3].forEach((i) => starters.children[i].classList.add('sh-agent-only'));
+    place.after(starters);
+    const hello = el('div', 'chat-empty', el('div', 'sh-hello'));
+    hello.firstChild.innerHTML = `${document.querySelector('.login-star').outerHTML}<h2></h2>`;
+    hello.querySelector('svg').setAttribute('class', 'sh-star');
+    window.__home = (box) => { if (hello.parentNode !== box) box.replaceChildren(hello); paint(); };
+
+    // --- Alt, der følger den åbne samtale. Kaldes, hver gang listen eller samtalen tegnes ---
+    const live = () => st.chats.find((c) => c.id === st.activeChatId);
+    function paint() {
+      const c = live() || st.activeChat;
+      const proj = st.chatProjects.find((p) => p.id === c?.project_id);
+      setText(name.firstChild, c?.title && c.title !== 'Ny opgave' ? c.title : 'Ny samtale');
+      crumb.hidden = !proj;
+      crumb.style.setProperty('--proj-color', proj?.color || 'var(--faint)');
+      setText(crumb.firstChild, proj?.name || '');
+      setText(pinRow.firstChild, live()?.pinned ? 'Frigør' : 'Fastgør');
+
+      const p = selects['project-sel'], where = st.chatProjects.find((x) => x.id === p.value);
+      setText(inProject.firstChild, where?.name || 'Uden projekt');
+      inProject.style.setProperty('--proj-color', where?.color || 'var(--faint)');
+      setText(inFolder.lastChild, selects.cwd.selectedOptions[0] ? folderName(selects.cwd.selectedOptions[0]) : 'Mappe');
+      inFolder.title = selects.cwd.value;
+      const free = inChat() || selects.mode.value === 'auto';
+      setText(allowed.firstChild, inChat() ? 'Chat uden adgang til filer' : MODES[selects.mode.value]?.[0] || '');
+      allowed.hidden = free && !inChat();
+
+      setText(hello.querySelector('h2'), [greeting(), person($('current-user').textContent)].filter(Boolean).join(', '));
+      // Har man lige siddet ved en anden enhed, er det den samtale, man vil videre med.
+      const from = window.__husk?.elsewhere();
+      const last = from?.chat || st.chats.find((x) => x.message_count && x.id !== st.activeChatId);
+      goOn.hidden = !last;
+      goOn.dataset.id = last?.id || '';
+      setText(goOn.lastChild, `${from ? `Fortsæt fra ${from.kind}` : 'Fortsæt'}: ${last?.title || ''}`);
+      goOn.title = last?.title || '';
+    }
+    window.__paintShell = paint;
+    selects.mode.addEventListener('change', paint);
+    onSurface(paint);
+    new MutationObserver(paint).observe($('chat-messages'), { childList: true });
+    paint();
+    smooth({ st, phone });
+    keys({ st, input, phone });
+
+    $('topbar-title').before(btn('sh-icon sh-open-side', 'Vis siden', 'side', toggleSide));
     document.querySelector('.main').addEventListener('click', () => sidebar.classList.remove('open'), true);
+    listEl.dispatchEvent(new Event('tegn'));
   }
 
-  // Skrivefeltet. Er der plads, står alle valg på linjen. Er der ikke, ligger de bag én knap med modellens navn.
+  // --- Navne, som de står for brugeren ---
+  const MODES = {
+    auto: ['Arbejder selv', 'Går i gang uden at spørge'],
+    'accept-edits': ['Må rette filer', 'Spørger om resten'],
+    plan: ['Kun plan', 'Ændrer ingenting'],
+    manual: ['Spørger først', 'Du siger ja til hver ting'],
+  };
+  const EFFORTS = { low: 'Lav', medium: 'Medium', high: 'Høj', xhigh: 'Ekstra', max: 'Maks', ultra: 'Ultra', persistent: 'Vedholdende' };
+  const agentName = (p) => String(p.chat_name || p.name).replace(/^[^\p{L}]+/u, '').replace(/^Auto.*/, 'Auto').replace(/ \(Konto (\d)\)/, ' $1');
+  // "Smart (vælg bedste):" bliver til navn og forklaring, og "gpt-6-mini" til "GPT-6 Mini"
+  function modelName(text = '') {
+    const [, name, note = ''] = text.trim().match(/^(.*?)(?:\s*\((.*)\))?:?$/);
+    return [name.replace(/^Claude (?=.)/, '').replace(/^gpt-([\d.]+)-?(.*)$/i, (_, v, x) => `GPT-${v}${x ? ` ${x[0].toUpperCase()}${x.slice(1)}` : ''}`), note];
+  }
+  const folderName = (o) => o.textContent.replace(/^\[[^\]]*\]\s*/, '').replace(/^\/.*\//, '');
+  function greeting() {
+    const h = new Date().getHours();
+    return h < 5 ? 'God nat' : h < 9 ? 'God morgen' : h < 12 ? 'God formiddag' : h < 18 ? 'God eftermiddag' : h < 23 ? 'God aften' : 'God nat';
+  }
+  function person(user) {
+    const n = user.trim().split(/[\s.@_-]/)[0];
+    return /^\p{L}{2,14}$/u.test(n) && !/^(admin|administrator|test|root|user|bruger|hub|claude|guest|gæst)$/i.test(n) ? n[0].toUpperCase() + n.slice(1) : '';
+  }
+
+  // --- Listen med samtaler ---
+  function buildList({ sidebar, listEl, st, toChat }) {
+    let by = store.get('aihub_list_by') === 'projekt' ? 'projekt' : 'tid';
+    let limit = 40, dragging = false, waiting = null, shown = '';
+    const busy = (c) => Boolean(c.running || st.activeRuns[c.id] || st.streamingChats.has(c.id));
+    const fresh = (c) => st.unreadChatIds.has(c.id) && c.id !== st.activeChatId;
+    // En ny samtale, der ikke er skrevet i endnu, er bare forsiden
+    const blank = (c) => !c.message_count && !c.queued && !busy(c) && (c.title || 'Ny opgave') === 'Ny opgave' && !st.draftsByChat[c.id]?.trim() && !st.attachmentsByChat[c.id]?.length;
+    const ICON = Object.fromEntries(['mere', 'ny', 'filter', 'chevron'].map((k) => [k, svg(k).outerHTML]));
+    const iconBtn = (act, label, icon) => `<button type="button" class="sh-icon" data-do="${act}" aria-label="${label}" title="${label}">${ICON[icon]}</button>`;
+    function rowHtml(c) {
+      const title = c.title && c.title !== 'Ny opgave' ? c.title : 'Ny samtale';
+      const state = busy(c) ? ['run', 'arbejder'] : fresh(c) ? ['new', 'nyt svar'] : null;
+      const draft = c.id !== st.activeChatId && window.__husk?.draftOf(c);
+      return `<div class="chat-thread-item${c.id === st.activeChatId ? ' active' : ''}${state?.[0] === 'new' ? ' unread' : ''}" data-id="${esc(c.id)}" draggable="true">
+        <div role="button" tabindex="0" class="sh-link" data-do="open"${c.id === st.activeChatId ? ' aria-current="true"' : ''} title="${esc(title)}"><span class="chat-thread-title">${esc(title)}</span>${draft ? `<span class="thread-draft">Kladde: ${esc(draft)}</span>` : ''}${state ? `<i class="sh-dot sh-dot-${state[0]}"></i><span class="sh-hidden">, ${state[1]}</span>` : ''}</div>${iconBtn('more', 'Mere', 'mere')}</div>`;
+    }
+    const agent = () => $('chat-prov-pills').querySelector('.active:not([data-prov="all"])')?.textContent || '';
+    const headHtml = () => `<div class="sh-sec sh-sec-main"><span>${by === 'tid' ? 'Seneste' : 'Projekter'}${agent() ? ` · ${esc(agent())}` : ''}</span>${iconBtn('view', 'Vis efter tid eller projekt', 'filter')}</div>`;
+
+    function byTime(list) {
+      const day = new Date().setHours(0, 0, 0, 0) / 1000;
+      const age = (t) => (t >= day ? 'I dag' : t >= day - 86400 ? 'I går' : t >= day - 6 * 86400 ? 'Sidste 7 dage' : t >= day - 29 * 86400 ? 'Sidste 30 dage' : 'Ældre');
+      let last = list[0] && age(list[0].updated_at);
+      const html = list.slice(0, limit).map((c) => {
+        const now = age(c.updated_at), head = list.length > 12 && now !== last ? `<div class="sh-sec sh-sec-time">${now}</div>` : '';
+        last = now;
+        return head + rowHtml(c);
+      }).join('');
+      return html + (list.length > limit ? '<button type="button" class="proj-more-btn" data-do="all">Vis flere</button>' : '');
+    }
+    function byProject(list) {
+      const known = new Set(st.chatProjects.map((p) => p.id));
+      const groups = [...st.chatProjects, { id: '', name: 'Uden projekt' }];
+      return groups.map((g) => {
+        const items = list.filter((c) => (known.has(c.project_id) ? c.project_id : '') === g.id);
+        if (!items.length) return '';
+        const shut = st.collapsedProjects.has(g.id), all = st.expandedMoreProjects.has(g.id);
+        return `<div class="proj-group${shut ? ' collapsed' : ''}" data-proj="${esc(g.id)}" style="--proj-color:${esc(g.color || 'var(--faint)')}">
+          <div class="proj-group-head"${g.id ? ' draggable="true"' : ''}><div role="button" tabindex="0" class="sh-link" data-do="fold" aria-expanded="${!shut}"><span>${esc(g.name)}</span>${shut && items.some(fresh) ? '<i class="sh-dot sh-dot-new"></i>' : ''}</div>${g.id ? iconBtn('add', `Ny samtale i ${esc(g.name)}`, 'ny') : ''}</div>
+          ${shut ? '' : `<div class="proj-group-items">${(all ? items : items.slice(0, 5)).map(rowHtml).join('')}${items.length > 5 ? `<button type="button" class="proj-more-btn" data-do="${all ? 'fewer' : 'rest'}">${all ? 'Vis færre' : `Vis ${items.length - 5} mere`}</button>` : ''}</div>`}
+        </div>`;
+      }).join('');
+    }
+
+    function draw(list) {
+      window.__paintShell?.();
+      if (dragging) { waiting = list; return; } // trækkes der i en samtale, må den ikke forsvinde under musen
+      const here = list.filter((c) => !blank(c));
+      const pinned = here.filter((c) => c.pinned), rest = here.filter((c) => !c.pinned);
+      sidebar.classList.toggle('sh-news', here.some(fresh));
+      const html = (pinned.length ? `<div class="sh-sec">Fastgjort</div>${pinned.map(rowHtml).join('')}` : '')
+        + headHtml() + ((by === 'tid' ? byTime(rest) : byProject(rest)) || `<p class="sh-none">${here.length ? '' : 'Dine samtaler kommer til at stå her.'}</p>`);
+      // De andre sider lytter efter ændringer i listen, også når den ser ens ud
+      if (html === shown) { listEl.append(listEl.lastChild); return; }
+      const focus = listEl.contains(document.activeElement) && document.activeElement;
+      const at = focus && [focus.closest('[data-id], [data-proj]'), focus.dataset.do];
+      listEl.innerHTML = shown = html;
+      if (at?.[0]) {
+        const { id, proj } = at[0].dataset;
+        listEl.querySelector(`${id ? `[data-id="${CSS.escape(id)}"]` : `[data-proj="${CSS.escape(proj)}"]`} [data-do="${at[1]}"]`)?.focus({ preventScroll: true });
+      }
+    }
+    window.__threadList = (_, list) => draw(list);
+    const redraw = () => $('chat-search-input').dispatchEvent(new Event('input', { bubbles: true }));
+    listEl.addEventListener('tegn', redraw);
+    // "I går" og de andre overskrifter flytter sig ved midnat
+    setInterval(redraw, 60000);
+
+    function viewMenu(at) {
+      const show = (v) => () => { by = v; store.set('aihub_list_by', v); redraw(); };
+      const pills = [...$('chat-prov-pills').querySelectorAll('.prov-pill')];
+      window.__pages.menu(at, [
+        { label: 'Efter tid', on: by === 'tid', run: show('tid') },
+        { label: 'Efter projekt', on: by === 'projekt', run: show('projekt') },
+        ...(pills.length > 2 ? ['-', ...pills.map((b) => ({ label: b.dataset.prov === 'all' ? 'Alle agenter' : `Kun ${b.textContent}`, on: b.classList.contains('active'), run: () => { b.click(); redraw(); } }))] : []),
+        '-',
+        { icon: 'projekt', label: 'Nyt projekt', run: window.__pages.newProject },
+        { icon: 'hent', label: 'Hent og sortér samtaler', run: () => $('chat-autosort-btn').click() },
+      ], 'Vis samtaler');
+    }
+
+    const chatOf = (n) => st.chats.find((c) => c.id === n.closest('[data-id]')?.dataset.id);
+    listEl.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-do]'), row = e.target.closest('[data-id]');
+      const act = b?.dataset.do || (row && 'open'), pid = e.target.closest('[data-proj]')?.dataset.proj;
+      if (act === 'open') {
+        listEl.querySelectorAll('.chat-thread-item.active').forEach((n) => n.classList.remove('active'));
+        row.classList.add('active');
+        toChat();
+        sidebar.classList.remove('open');
+        window.__openChat(row.dataset.id).catch(() => { shown = ''; redraw(); window.__pages.toast('Samtalen kunne ikke åbnes. Prøv igen.'); });
+      } else if (act === 'more') window.__pages.chatMenu(under(b), chatOf(b));
+      else if (act === 'view') viewMenu(under(b));
+      else if (act === 'fold') window.__toggleProjGroup(pid);
+      else if (act === 'rest') window.__expandProjMore(pid);
+      else if (act === 'fewer') window.__collapseProjMore(pid);
+      else if (act === 'add') { toChat(); window.__newChatInProj(pid); } else if (act === 'all') { limit += 60; redraw(); }
+    });
+    // Navnene er ikke rigtige knapper, for dem kan Firefox ikke trække i
+    listEl.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('.sh-link')) { e.preventDefault(); e.target.click(); } });
+    listEl.addEventListener('contextmenu', (e) => {
+      const pid = e.target.closest('.proj-group-head')?.parentNode.dataset.proj;
+      if (chatOf(e.target)) { e.preventDefault(); window.__pages.chatMenu({ x: e.clientX, y: e.clientY }, chatOf(e.target)); } else if (pid) window.__projCtxMenu(e, pid);
+    });
+
+    // --- Træk og slip: en samtale over i et projekt, og projekter i en ny rækkefølge ---
+    // Mens en samtale trækkes, ligger alle projekter klar ved siden af listen, også de tomme og de, der ikke kan ses.
+    const targets = el('div', 'sh-targets hidden');
+    sidebar.append(targets);
+    function showTargets(c) {
+      const spot = (label, color, drop) => {
+        const n = el('div', 'sh-target', el('span', '', label));
+        n.style.setProperty('--proj-color', color);
+        n.addEventListener('dragover', (e) => { e.preventDefault(); n.classList.add('over'); });
+        n.addEventListener('dragleave', () => n.classList.remove('over'));
+        n.addEventListener('drop', drop);
+        return n;
+      };
+      targets.replaceChildren(el('div', 'sh-sec', 'Slip samtalen her'),
+        spot(c.pinned ? 'Frigør' : 'Fastgør', 'var(--accent)', (e) => { e.preventDefault(); window.__pages.pin(c.id, !c.pinned); }),
+        ...[...st.chatProjects, { id: '', name: 'Uden projekt', color: 'var(--faint)' }].filter((p) => p.id !== (c.project_id || '')).map((p) => spot(p.name, p.color, (e) => window.__dropOnProjHead(e, p.id, null))));
+      targets.classList.remove('hidden');
+    }
+    const headOf = (e) => e.target.closest?.('.proj-group-head');
+    listEl.addEventListener('dragstart', (e) => {
+      const head = headOf(e), c = chatOf(e.target);
+      dragging = true;
+      if (head) return window.__dragProj(e, head.parentNode.dataset.proj);
+      window.__dragChat(e, c.id);
+      setTimeout(() => { if (dragging) showTargets(c); }); // ændres siden med det samme, afbryder browseren trækket
+    });
+    listEl.addEventListener('dragover', (e) => { const n = headOf(e); if (n && dragging) window.__projDragOver(e, n.parentNode.dataset.proj, n); });
+    listEl.addEventListener('dragleave', (e) => { const n = headOf(e); if (n && !n.contains(e.relatedTarget)) n.classList.remove('drag-over', 'proj-drop-before'); });
+    listEl.addEventListener('drop', (e) => { const n = headOf(e); if (n && dragging) window.__dropOnProjHead(e, n.parentNode.dataset.proj, n); });
+    listEl.addEventListener('dragend', () => {
+      dragging = false;
+      targets.classList.add('hidden');
+      window.__dragProjEnd();
+      if (waiting) { waiting = null; redraw(); }
+    });
+  }
+
+  // Bredden på venstre side trækkes med musen eller piletasterne. Trækkes den helt ind, bliver den til striben.
+  function buildResize(sidebar, phone) {
+    const MIN = 232, MAX = 440, START = 288;
+    const edge = el('div', 'sh-edge');
+    edge.tabIndex = 0;
+    for (const [k, v] of Object.entries({ role: 'separator', 'aria-orientation': 'vertical', 'aria-label': 'Bredde på venstre side', 'aria-valuemin': MIN, 'aria-valuemax': MAX })) edge.setAttribute(k, v);
+    let width = START;
+    function set(w, save = true) {
+      width = Math.round(Math.max(MIN, Math.min(MAX, w)));
+      sidebar.style.setProperty('--side-w', `${width}px`);
+      edge.setAttribute('aria-valuenow', width);
+      if (save) store.set('aihub_side_w', width);
+    }
+    set(Number(store.get('aihub_side_w')) || START, false);
+    const shut = () => sidebar.classList.contains('collapsed');
+    edge.addEventListener('pointerdown', (e) => {
+      if (phone.matches || e.button) return;
+      e.preventDefault();
+      edge.setPointerCapture(e.pointerId);
+      root.classList.add('sh-sizing');
+      const from = sidebar.getBoundingClientRect().width - e.clientX;
+      const move = (m) => {
+        const w = from + m.clientX;
+        if ((w < MIN - 70) !== shut()) $('open-menu-btn').click();
+        if (!shut()) set(w);
+      };
+      const end = () => { root.classList.remove('sh-sizing'); edge.removeEventListener('pointermove', move); };
+      edge.addEventListener('pointermove', move);
+      edge.addEventListener('lostpointercapture', end, { once: true });
+    });
+    edge.addEventListener('dblclick', () => { if (!shut()) set(START); });
+    edge.addEventListener('keydown', (e) => {
+      const step = { ArrowLeft: -16, ArrowRight: 16 }[e.key];
+      if (step && !shut()) { e.preventDefault(); set(width + step); }
+    });
+    sidebar.append(edge);
+  }
+
+  // Bløde skift: hver samtale husker, hvor langt man var nået, og skrivefeltet glider mellem forsiden og samtalen.
+  function smooth({ st, phone }) {
+    const box = $('chat-messages'), wrap = document.querySelector('.chat-composer-wrap');
+    const spots = new Map(), open = window.__openChat;
+    window.__openChat = async (cid, auto) => {
+      const from = st.activeChatId;
+      if (from && from !== cid && !phone.matches) {
+        if (box.scrollHeight - box.scrollTop - box.clientHeight > 80) spots.set(from, { top: box.scrollTop, n: st.activeChat?.messages?.length });
+        else spots.delete(from);
+      }
+      await open(cid, auto);
+      if (phone.matches || from === cid || st.activeChatId !== cid) return;
+      const spot = spots.get(cid);
+      if (spot && spot.n === st.activeChat.messages.length && !st.activeRuns[cid]) box.scrollTop = spot.top;
+      if (from && !calm.matches) box.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200, easing: 'ease-out' });
+    };
+    let home = null, top = 0;
+    const note = () => { top = wrap.getBoundingClientRect().top; };
+    new MutationObserver(() => {
+      const now = Boolean(box.querySelector('.chat-empty'));
+      const far = top - wrap.getBoundingClientRect().top;
+      if (home !== null && now !== home && Math.abs(far) > 20 && !phone.matches && !calm.matches) {
+        wrap.animate([{ transform: `translateY(${far}px)` }, { transform: 'none' }], { duration: 320, easing: EASE });
+      }
+      home = now;
+      note();
+    }).observe(box, { childList: true });
+    const sizes = new ResizeObserver(note);
+    sizes.observe(box);
+    sizes.observe(wrap);
+  }
+
+  // --- Genveje ---
+  const COVER = '.modal:not(.hidden), .cmdk-modal:not(.hidden), dialog[open], .find:not(.hidden), .ctx-menu:not(.hidden), .sh-menu:not(.hidden), .slash-menu:not(.hidden), .quota-popover:not(.hidden), .pg-veil, .vw:not(.hidden)';
+  function keys({ st, input, phone }) {
+    const inField = (n) => Boolean(n?.closest?.('input, textarea, select, [contenteditable="true"], .xterm'));
+    // Lytter først af alle, så et Esc, der lukker en menu, ikke også stopper svaret
+    window.addEventListener('keydown', (e) => {
+      if (phone.matches || e.isComposing || $('app-shell').classList.contains('hidden')) return;
+      const covered = document.querySelector(COVER), chatting = $('view-chat').classList.contains('active');
+      const key = e.key.toLowerCase(), cmd = e.ctrlKey || e.metaKey;
+      if (cmd && e.shiftKey && key === 'o') { e.preventDefault(); if (!covered) $('chat-new-btn').click(); return; }
+      if (covered) { if (key === 'escape') $('slash-menu').classList.add('hidden'); return; }
+      if (chatting && cmd && key === 'enter' && e.target === input) { e.preventDefault(); $(st.activeRuns[st.activeChatId] ? 'chat-send-now-btn' : 'chat-send-btn').click(); return; }
+      if (key === 'escape' && chatting && !e.target.closest?.('.sh-rename, .git-drawer') && !$('chat-stop-btn').classList.contains('hidden')) { e.preventDefault(); $('chat-stop-btn').click(); return; }
+      if (cmd || e.altKey || inField(e.target)) return;
+      if (e.key === '?') { e.preventDefault(); showKeys(); return; }
+      // Man kan bare begynde at skrive
+      if (chatting && e.key.length === 1 && e.key !== ' ' && !e.target.closest?.('button, a, summary, [role="button"]')) input.focus();
+    }, true);
+  }
+  function showKeys() {
+    const d = el('dialog', 'sh-keys');
+    const list = el('dl', '');
+    for (const [label, ...combo] of [
+      ['Søg i alt', KEY, 'K'], ['Ny samtale', KEY, 'Skift', 'O'], ['Skjul eller vis siden', KEY, 'B'],
+      ['Send', 'Enter'], ['Ny linje', 'Skift', 'Enter'], ['Send med det samme, mens der svares', KEY, 'Enter'], ['Stop svaret', 'Esc'],
+      ['Indsæt et billede', KEY, 'V'], ['Brug en skill', '/'], ['Vis genveje', '?'],
+    ]) list.append(el('dt', '', label), el('dd', '', ...combo.map((k) => el('kbd', '', k))));
+    const close = btn('sh-icon', 'Luk', null, () => d.close());
+    close.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="m6.5 6.5 11 11M17.5 6.5l-11 11"/></svg>';
+    d.setAttribute('aria-label', 'Genveje');
+    d.tabIndex = -1;
+    d.autofocus = true; // ellers får krydset en ring om sig
+    d.append(el('header', '', el('h2', '', 'Genveje'), close), list);
+    d.addEventListener('click', (e) => { if (e.target === d) d.close(); });
+    d.addEventListener('close', () => d.remove());
+    document.body.append(d);
+    d.showModal();
+  }
+
+  // Skrivefeltet. Alle valg ligger bag én knap med modellens navn: et pænt kort på computeren, almindelige felter på telefonen.
   // På telefonen er feltet kun én linje, til man skriver, og det glider væk, mens man læser længere oppe.
-  function buildComposer({ shell, input, phone, plusWrap, space, chip, choices, place, selects, surfaceSwitch, labels }) {
+  function buildComposer({ shell, input, phone, chip, choices, selects, surfaceSwitch, labels, st }) {
     const chatMain = $('chat-main');
     const wrap = document.querySelector('.chat-composer-wrap');
     const box = $('chat-messages');
-    const rows = Object.fromEntries(Object.entries(labels).map(([k, label]) => [k, el('label', `sh-choice sh-choice-${k}`, el('span', '', label))]));
-    const done = btn('btn btn-primary sh-choices-done', 'Færdig');
-    choices.append(...['provider', 'model', 'effort', 'mode', 'project-sel', 'cwd'].map((k) => rows[k]), done);
-    surfaceSwitch.setAttribute('data-bliv', ''); // et skift mellem Chat og Agent lukker ikke valgene
+    const pick = el('div', 'sh-pick');
+    pick.setAttribute('data-bliv', ''); // valgene bliver stående, til man klikker udenfor
+    surfaceSwitch.setAttribute('data-bliv', '');
+    const rows = Object.entries(labels).map(([k, label]) => el('label', `sh-choice sh-choice-${k}`, el('span', '', label), selects[k]));
+    choices.append(surfaceSwitch, pick, ...rows, btn('btn btn-primary sh-choices-done', 'Færdig'));
 
-    let narrow = null;
-    function placeChoices() {
-      const next = phone.matches || shell.clientWidth < 720;
-      if (next === narrow) return;
-      narrow = next;
-      closeMenus();
-      chatMain.classList.toggle('sh-narrow', narrow);
-      if (narrow) {
-        choices.prepend(surfaceSwitch);
-        Object.entries(rows).forEach(([k, row]) => row.append(selects[k]));
-      } else {
-        plusWrap.after(surfaceSwitch, selects.mode);
-        space.after(selects.provider, selects.model, selects.effort);
-        place.append(selects['project-sel'], selects.cwd);
+    function group(cls, label, select, options) {
+      if (options.length < 2) return '';
+      const list = el('div', cls);
+      list.setAttribute('role', 'radiogroup');
+      list.setAttribute('aria-label', label);
+      for (const [value, name, note] of options) {
+        const b = btn('', name, null, () => { choose(select, value); paintPick(); });
+        if (note) b.title = note;
+        b.dataset.v = `${label}:${value}`;
+        b.setAttribute('role', 'radio');
+        b.setAttribute('aria-checked', String(select.value === value));
+        list.append(b);
       }
+      return el('section', '', el('h3', '', label), list);
     }
+    const values = (s) => [...s.options].map((o) => o.value);
+    // "Dine valg" (husk.js): de kombinationer, man bruger mest. Højreklik fastgør eller frigør.
+    function favourites() {
+      const all = window.__favorites?.list() || [];
+      if (!all.length) return '';
+      const list = el('div', 'sh-favs', ...all.map((f, i) => {
+        const b = btn('', [f.label, f.effortName].filter(Boolean).join(' · '), f.pinned ? 'naal' : null, () => { window.__favorites.use(i); paintPick(); });
+        b.title = `${f.agent}. Højreklik for at ${f.pinned ? 'frigøre' : 'fastgøre'}`;
+        b.dataset.v = `fav:${f.key}`;
+        b.setAttribute('aria-pressed', String(f.provider === selects.provider.value && f.model === selects.model.value && f.effort === selects.effort.value));
+        b.addEventListener('contextmenu', async (e) => { e.preventDefault(); e.stopPropagation(); await window.__favorites.pin(i, !f.pinned); paintPick(); });
+        return b;
+      }));
+      return el('section', '', el('h3', '', 'Dine valg'), list);
+    }
+    function paintPick() {
+      const chat = root.classList.contains('chat-surface'), at = document.activeElement?.dataset?.v, scroll = pick.querySelector('.sh-list')?.scrollTop;
+      const agents = st.catalog.providers.filter((p, _, all) => p.connected || p.id === selects.provider.value || !all.some((x) => x.connected));
+      pick.replaceChildren(
+        favourites(),
+        chat ? el('p', 'sh-hint', 'Almindelig samtale uden adgang til filer og servere') : '',
+        group('sh-seg', 'Agent', selects.provider, agents.map((p) => [p.id, agentName(p)])),
+        group('sh-list', 'Model', selects.model, [...selects.model.options].map((o) => [o.value, ...modelName(o.textContent)])),
+        selects.effort.disabled ? '' : group('sh-seg', 'Indsats', selects.effort, values(selects.effort).map((v) => [v, EFFORTS[v] || v])),
+        chat ? '' : group('sh-seg', 'Tilladelser', selects.mode, values(selects.mode).map((v) => [v, ...(MODES[v] || [v])])),
+      );
+      const models = pick.querySelector('.sh-list');
+      if (models) {
+        models.scrollTop = scroll || 0;
+        const more = () => models.classList.toggle('more', models.scrollHeight - models.clientHeight - models.scrollTop > 4);
+        models.addEventListener('scroll', more, { passive: true });
+        more();
+      }
+      if (at) pick.querySelector(`[data-v="${CSS.escape(at)}"]`)?.focus({ preventScroll: true });
+    }
+    // Kortet åbner den vej, der er plads
+    chip.addEventListener('click', () => {
+      if (phone.matches || choices.classList.contains('hidden')) return;
+      choices.style.cssText = '';
+      paintPick();
+      const field = shell.getBoundingClientRect(), button = chip.getBoundingClientRect();
+      const above = button.top - 20, below = innerHeight - field.bottom - 14;
+      const down = choices.scrollHeight > above && below > above;
+      choices.classList.toggle('sh-below', down);
+      const room = Math.max(180, down ? below : above), models = pick.querySelector('.sh-list');
+      choices.style.maxHeight = `${room}px`;
+      // Er der plads til overs, vises flere modeller på én gang
+      if (models) choices.style.setProperty('--models', `${Math.max(140, room - 2 - choices.scrollHeight + models.clientHeight)}px`);
+      paintPick();
+      pick.querySelector('.sh-list [aria-checked="true"]')?.scrollIntoView({ block: 'nearest' });
+    });
+    phone.addEventListener('change', () => { choices.style.cssText = ''; closeMenus(); });
 
-    const short = (s) => (s.selectedOptions[0]?.textContent || '').replace(/^Claude (?=.)/, '').trim();
     function syncChip() {
-      const parts = [short(selects.model) || short(selects.provider)];
-      if (root.classList.contains('chat-surface')) parts.push('Chat');
-      else if (!selects.effort.disabled) parts.push(short(selects.effort));
-      chip.firstChild.textContent = parts.filter(Boolean).join(' · ') || 'Vælg';
+      const model = selects.model.selectedOptions[0];
+      const parts = [model ? modelName(model.textContent)[0] : ''];
+      if (!selects.effort.disabled && selects.effort.value) parts.push(EFFORTS[selects.effort.value] || selects.effort.value);
+      setText(chip.firstChild, parts.filter(Boolean).join(' · ') || 'Vælg');
+      if (!phone.matches && !choices.classList.contains('hidden')) paintPick();
     }
     const chipWatch = new MutationObserver(syncChip);
     [selects.provider, selects.model, selects.effort].forEach((s) => {
       chipWatch.observe(s, { childList: true });
       s.addEventListener('change', syncChip);
     });
-    chipWatch.observe(root, { attributes: true, attributeFilter: ['class'] });
+    onSurface(syncChip);
+
+    // Ældre browsere kan ikke selv lade feltet vokse med teksten
+    if (!CSS.supports('field-sizing', 'content')) {
+      const grow = () => { if (phone.matches) { input.style.height = ''; return; } input.style.height = 'auto'; input.style.height = `${input.scrollHeight}px`; };
+      input.addEventListener('input', grow);
+      new MutationObserver(grow).observe(box, { childList: true });
+    }
 
     // Åbent felt: man skriver, der ligger noget i det, eller valgene er fremme.
     let held = false;
@@ -390,14 +827,12 @@
     new ResizeObserver(() => {
       cancelAnimationFrame(sizing);
       sizing = requestAnimationFrame(() => {
-        placeChoices();
         const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
         chatMain.style.setProperty('--composer-h', `${wrap.offsetHeight}px`);
         if (atEnd) box.scrollTop = box.scrollHeight;
         syncAway();
       });
     }).observe(wrap);
-    placeChoices();
     syncChip();
     syncOpen();
   }
@@ -411,7 +846,7 @@
       const b = el('button', `btn btn-sm ${look === id ? 'btn-primary' : 'btn-ghost'}`, label);
       b.type = 'button';
       b.setAttribute('aria-pressed', String(look === id));
-      b.addEventListener('click', () => { try { localStorage.setItem('aihub_look', id); } catch {} location.reload(); });
+      b.addEventListener('click', () => { store.set('aihub_look', id); location.reload(); });
       rowEl.append(b);
     }
     panel.append(rowEl);

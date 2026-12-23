@@ -1,273 +1,54 @@
-// Siden Maskiner: SSH-maskiner, testmaskiner, skærm og containere.
+// Siden Maskiner: dine egne maskiner, testmaskiner, skærm og containere.
 // Navne og tekst fra maskiner sættes altid som tekst og aldrig som HTML, så de ikke kan køre som kode.
 (() => {
-  const $ = (id) => document.getElementById(id);
-  const S = { machines: null, local: {}, vms: Object.create(null), vmErrors: Object.create(null), cont: null, containers: [], screen: null, fetched: 0 };
+  const ui = window.__ui;
+  const { $, api, el, row, group, note, toast, field, select, check, form, ask } = ui;
+  const S = { machines: null, local: {}, vms: Object.create(null), vmErrors: Object.create(null), sheets: new Set(), screen: null, fetched: 0 };
   const page = $('view-machines');
   const enc = encodeURIComponent;
   const vmUrl = (v) => `/api/machines/${enc(v.mid)}/vms/${enc(v.name)}`;
   const machine = (id) => (S.machines || []).find((m) => m.id === id);
-
-  async function api(path, body, method) {
-    let res;
-    try {
-      res = await fetch(path, {
-        credentials: 'same-origin', method: method || (body ? 'POST' : 'GET'),
-        headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined,
-      });
-    } catch { throw new Error('Ingen forbindelse til hubben.'); }
-    const data = await res.json().catch(() => ({}));
-    if (res.ok) return data;
-    if (res.status === 401) window.__showLogin?.();
-    const d = data.detail;
-    const text = typeof d === 'string' ? d : d?.message;
-    const err = new Error(text || (res.status === 401 ? 'Du er logget ud. Log ind igen.' : res.status === 422 ? 'Et af felterne er ikke udfyldt rigtigt.' : `Det gik ikke (fejl ${res.status}).`));
-    if (d && !Array.isArray(d) && typeof d === 'object') Object.assign(err, { code: d.code, command: d.command });
-    throw err;
-  }
+  const again = () => { S.fetched = 0; return loop(); };
 
   // --- Byggesten ---
+  const button = (label, run, { cls = '', name } = {}) => ui.button(label, run, { cls, name });
+  const fold = (title, ...kids) => el('details', 'u-fold', el('summary', '', title), el('div', 'u-fields', ...kids));
 
-  function el(tag, cls, ...kids) {
-    const n = document.createElement(tag);
-    if (cls) n.className = cls;
-    n.append(...kids.filter((k) => k !== null && k !== undefined));
-    return n;
-  }
-
-  // key gør, at fokus kan findes igen, når et kort bliver tegnet om.
-  function button(label, onClick, { cls = 'btn-ghost', key, name } = {}) {
-    const b = el('button', `btn btn-sm ${cls}`, label);
-    b.type = 'button';
-    if (key) b.dataset.key = key;
-    if (name) b.setAttribute('aria-label', `${label}: ${name}`);
-    b.addEventListener('click', async () => {
-      if (b.getAttribute('aria-disabled') === 'true') return;
-      b.setAttribute('aria-disabled', 'true'); // ikke disabled, for så mister knappen fokus
-      try { await onClick(b); } catch (e) { toast(e.message, true); } finally { b.removeAttribute('aria-disabled'); }
-    });
-    return b;
-  }
-
-  const focusKey = (key) => { if (key) [...page.querySelectorAll('[data-key]')].find((n) => n.dataset.key === key)?.focus(); };
-
-  let toastTimer;
-  function toast(text, bad) {
-    let t = $('mach-toast');
-    if (!t) { t = el('div', 'mach-toast'); t.id = 'mach-toast'; t.setAttribute('role', 'alert'); }
-    // Skal ligge i den øverste dialog, ellers er den skjult bag den.
-    ([...document.querySelectorAll('dialog[open]')].pop() || document.body).append(t);
-    t.textContent = text;
-    t.className = `mach-toast${bad ? ' mach-bad' : ''}`;
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => t.remove(), bad ? 9000 : 4000);
-  }
-
-  async function copy(text, field) {
+  async function copy(text, f) {
     try { await navigator.clipboard.writeText(text); } catch {
       // Uden https findes udklipsholderen ikke, så feltet markeres og kopieres på den gamle måde.
-      field.focus();
-      field.select();
+      f.focus();
+      f.select();
       if (!document.execCommand('copy')) return false;
     }
     return true;
   }
-
   function copyRow(label, value, multi) {
-    const f = el(multi ? 'textarea' : 'input', `input${multi ? ' mach-code' : ''}`);
-    f.readOnly = true;
-    f.value = value;
-    if (multi) f.rows = 4;
-    f.setAttribute('aria-label', label);
+    const f = field(label, multi ? { tag: 'textarea', rows: 4, value, readOnly: true } : { value, readOnly: true });
+    f.classList.add('mach-code');
     const b = button('Kopiér', async () => {
-      b.textContent = await copy(value, f) ? 'Kopieret' : 'Markeret';
-      b.focus();
-      setTimeout(() => { b.textContent = 'Kopiér'; }, 2000);
+      b.lastChild.textContent = await copy(value, f) ? 'Kopieret' : 'Markeret';
+      setTimeout(() => { b.lastChild.textContent = 'Kopiér'; }, 2000);
     }, { name: label });
-    return el('div', multi ? 'mach-copy mach-copy-multi' : 'mach-copy', f, b);
+    return el('div', 'mach-copy', f.box, b);
   }
 
-  function field(label, { tag = 'input', ...attrs } = {}, hint) {
-    const f = el(tag, 'input');
-    if (tag === 'input') f.type = 'text';
-    Object.assign(f, { autocomplete: 'off', spellcheck: false, ...attrs });
-    f.setAttribute('autocapitalize', 'none');
-    f.box = el('label', '', el('span', '', label), f, hint ? el('span', 'mach-hint', hint) : null);
-    return f;
-  }
-
-  function select(label, options, value) {
-    const s = el('select', 'input');
-    for (const [v, text] of options) s.add(new Option(text, v));
-    if (value !== undefined) s.value = value;
-    s.box = el('label', '', el('span', '', label), s);
-    return s;
-  }
-
-  function check(label, checked = false) {
-    const c = el('input');
-    c.type = 'checkbox';
-    c.checked = checked;
-    c.box = el('label', 'mach-check', c, el('span', '', label));
-    return c;
-  }
-
-  const fold = (title, ...kids) => el('details', 'mach-fold', el('summary', '', title), el('div', 'mach-fold-body', ...kids));
-  const note = (text, cls = '') => el('p', `mach-note ${cls}`, text);
-
-  // En dialog med overskrift, indhold, en linje til besked og knapper. submit kaster en fejl eller returnerer 'bliv'.
-  let dialogs = 0;
-  function dialog(title, { submit, submitText = 'OK', danger, wide, cancelText = 'Annullér' } = {}) {
-    const back = document.activeElement?.dataset?.key;
-    const d = el('dialog', 'modal mach-dlg');
-    const h = el('h2', '', title);
-    h.id = `mach-dlg-${++dialogs}`;
-    d.setAttribute('aria-labelledby', h.id);
-    const x = el('button', 'icon-btn', '✕');
-    x.type = 'button';
-    x.setAttribute('aria-label', 'Luk');
-    x.addEventListener('click', () => d.close());
-    const body = el('div', 'form-stack');
-    const msg = el('div', 'mach-msg');
-    msg.setAttribute('role', 'status');
-    const cancel = el('button', 'btn btn-ghost', submit ? cancelText : 'Luk');
-    cancel.type = 'button';
-    cancel.addEventListener('click', () => d.close());
-    const ok = el('button', `btn ${danger ? 'mach-danger' : 'btn-primary'}`, submitText);
-    ok.type = 'submit';
-    const foot = el('div', 'mach-foot', cancel, submit ? ok : null);
-    const form = el('form', 'modal-card', el('div', 'mach-dlg-head', h, x), body, msg, foot);
-    form.noValidate = true;
-    if (wide) form.classList.add('modal-wide');
-    d.append(form);
-    const ui = {
-      d, body, foot, ok, cancel, title: h,
-      say(text, kind) {
-        msg.className = `mach-msg${kind ? ` mach-${kind}` : ''}`;
-        msg.replaceChildren(...(text ? [kind === 'work' ? el('span', 'mach-spin') : '', el('span', '', text)] : []));
-        if (text) msg.scrollIntoView({ block: 'nearest' });
-      },
-      busy(on) { ok.disabled = on; form.setAttribute('aria-busy', String(on)); },
-      done(text) { body.replaceChildren(...(Array.isArray(text) ? text : [note(text)])); ui.say(''); ok.remove(); cancel.textContent = 'Færdig'; cancel.focus(); },
+  // Et ark, der tegnes om, når det, det viser, ændrer sig. make returnerer intet, når det er væk.
+  function liveSheet(title, key, make) {
+    const host = el('div', '');
+    const paint = () => {
+      const now = key();
+      if (!now) return me.close();
+      ui.draw(host, now, () => make(me));
     };
-    form.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      if (!submit || ok.disabled) return;
-      ui.busy(true);
-      ui.say('');
-      try { if (await submit(ui) !== 'bliv') d.close(); } catch (err) {
-        ui.say(err.message, 'bad');
-        if (!d.open) toast(err.message, true);
-      } finally { ui.busy(false); }
-    });
-    d.addEventListener('close', () => {
-      d.remove();
-      if (document.activeElement === document.body) focusKey(back);
-    });
-    document.body.append(d);
-    d.showModal();
-    return ui;
+    const me = ui.sheet({ title, body: host, onClose: () => S.sheets.delete(paint) });
+    S.sheets.add(paint);
+    paint();
+    return me;
   }
-
-  const ask = (title, text, submitText, submit, danger) => {
-    const ui = dialog(title, { submitText, submit, danger });
-    ui.body.append(note(text));
-    ui.cancel.focus();
-    return ui;
-  };
-
-  // Lille menu ved en knap. Den ligger yderst på siden, så et kort ikke skærer den over.
-  let closeMenu = () => {};
-  function openMenu(trigger, items) {
-    closeMenu();
-    const box = el('div', 'sh-menu mach-menu');
-    box.setAttribute('role', 'menu');
-    const key = trigger.dataset.key;
-    const r = trigger.getBoundingClientRect();
-    const close = (focus) => {
-      box.remove();
-      trigger.setAttribute('aria-expanded', 'false');
-      document.removeEventListener('pointerdown', outside, true);
-      window.removeEventListener('resize', shut);
-      page.removeEventListener('scroll', moved);
-      closeMenu = () => {};
-      if (focus) { if (trigger.isConnected) trigger.focus(); else focusKey(key); }
-    };
-    const shut = () => close(false);
-    const moved = () => { if (Math.abs(trigger.getBoundingClientRect().top - r.top) > 24) shut(); };
-    const outside = (e) => { if (!box.contains(e.target) && !trigger.contains(e.target)) close(false); };
-    for (const [label, onClick, opts = {}] of items) {
-      const b = el('button', `mach-menu-item${opts.danger ? ' mach-bad' : ''}`, label);
-      b.type = 'button';
-      b.setAttribute('role', 'menuitem');
-      b.disabled = !!opts.off;
-      b.addEventListener('click', async () => { close(true); try { await onClick(); } catch (e) { toast(e.message, true); } });
-      box.append(b);
-    }
-    box.addEventListener('keydown', (e) => {
-      const all = [...box.querySelectorAll('button:not(:disabled)')];
-      const i = all.indexOf(document.activeElement);
-      const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: all.length - 1 }[e.key];
-      if (to !== undefined) { e.preventDefault(); all[(to + all.length) % all.length].focus(); }
-      if (e.key === 'Escape') { e.stopPropagation(); close(true); }
-      if (e.key === 'Tab') close(true);
-    });
-    document.body.append(box);
-    const h = box.offsetHeight;
-    box.style.left = `${Math.max(8, Math.min(r.right, innerWidth - 8) - box.offsetWidth)}px`;
-    box.style.top = `${Math.max(8, r.bottom + 4 + h > innerHeight - 8 ? r.top - 4 - h : r.bottom + 4)}px`;
-    trigger.setAttribute('aria-expanded', 'true');
-    document.addEventListener('pointerdown', outside, true);
-    window.addEventListener('resize', shut);
-    page.addEventListener('scroll', moved);
-    closeMenu = shut;
-    box.querySelector('button:not(:disabled)')?.focus();
-  }
-
-  function moreButton(name, key, items) {
-    const b = el('button', 'btn btn-ghost btn-sm mach-more', '⋯');
-    b.type = 'button';
-    b.dataset.key = key;
-    b.setAttribute('aria-label', `Mere: ${name}`);
-    b.setAttribute('aria-haspopup', 'menu');
-    b.setAttribute('aria-expanded', 'false');
-    b.addEventListener('click', () => (b.getAttribute('aria-expanded') === 'true' ? closeMenu() : openMenu(b, items())));
-    return b;
-  }
-
-  // Tegner kun de kort om, der har ændret sig, så fokus og fremgang ikke hopper ved hver opdatering.
-  function sync(box, items, { id, sig, build, patch }) {
-    const old = new Map([...box.children].map((n) => [n._id, n]));
-    items.forEach((item, i) => {
-      const k = id(item);
-      const s = sig(item);
-      let n = old.get(k);
-      let key;
-      if (!n || n._sig !== s) {
-        if (n?.contains(document.activeElement)) key = document.activeElement.dataset.key || n._key;
-        const fresh = build(item);
-        fresh.tabIndex = -1;
-        fresh._id = k;
-        fresh._sig = s;
-        if (n) n.replaceWith(fresh);
-        n = fresh;
-      }
-      old.delete(k);
-      patch?.(n, item);
-      if (box.children[i] !== n) box.insertBefore(n, box.children[i] || null);
-      if (key) {
-        focusKey(key);
-        // Er knappen væk lige nu, venter fokus på kortet, til den er der igen.
-        if (!n.contains(document.activeElement)) { n._key = key; n.focus({ preventScroll: true }); }
-      }
-    });
-    old.forEach((n) => n.remove());
-  }
-
-  const status = (kind, text) => el('div', `mach-state mach-${kind}`, el('span', 'mach-dot'), el('span', 'mach-state-text', text));
 
   function progressBar(value) {
-    const bar = el('div', 'mach-bar', el('i'));
+    const bar = ui.bar(0, '');
     bar.setAttribute('role', 'progressbar');
     bar.setAttribute('aria-label', 'Fremgang');
     setBar(bar, value);
@@ -275,215 +56,245 @@
   }
   function setBar(bar, value) {
     const known = typeof value === 'number';
-    bar.classList.toggle('mach-bar-wait', !known);
+    bar.classList.toggle('wait', !known);
     bar.firstChild.style.width = known ? `${Math.max(0, Math.min(100, value))}%` : '';
-    if (known) { bar.setAttribute('aria-valuenow', Math.round(value)); } else bar.removeAttribute('aria-valuenow');
+    if (known) bar.setAttribute('aria-valuenow', Math.round(value)); else bar.removeAttribute('aria-valuenow');
   }
 
   // --- Maskiner ---
-
-  const OS = { linux: 'Linux', macos: 'Mac', windows: 'Windows', unraid: 'Unraid med nøgle' };
+  const OS = { linux: 'Linux', macos: 'Mac', windows: 'Windows', unraid: 'Unraid' };
 
   function uptime(hours) {
     if (typeof hours !== 'number') return 'Tændt';
     if (hours >= 48) return `Tændt i ${Math.round(hours / 24)} dage`;
     return hours < 1 ? 'Lige tændt' : `Tændt i ${Math.round(hours)} ${Math.round(hours) === 1 ? 'time' : 'timer'}`;
   }
+  const address = (m) => (m.kind === 'local' ? 'Serveren, hubben kører på' : m.kind === 'unraid' ? m.url.replace(/^https?:\/\//, '') : `${m.ssh}${m.port && m.port !== 22 ? `:${m.port}` : ''}`);
+  const machineRow = (m) => row({ dot: m.online ? 'ok' : 'off', title: m.name, sub: [OS[m.os], m.online ? uptime(m.uptime_hours) : 'Kan ikke nås'].filter(Boolean).join(' · '), run: () => openMachine(m.id), key: `m ${m.id}` });
 
-  function machineCard(m) {
-    const facts = [m.kind === 'local' ? 'Serveren, hubben kører på' : m.kind === 'unraid' ? m.url : `${m.ssh}${m.port && m.port !== 22 ? `:${m.port}` : ''}`, OS[m.os], m.online && m.mem ? `Hukommelse ${m.mem.replaceAll('.', ',')}` : null].filter(Boolean);
-    const actions = [];
-    if (!m.online && m.error_code === 'host_changed') actions.push(button('Godkend maskinen igen', () => trust(m), { key: `trust ${m.id}`, name: m.name }));
-    else if (!m.online && m.error_code === 'auth') actions.push(button('Giv adgang igen', () => addMachine(m), { key: `access ${m.id}`, name: m.name }));
-    else if (m.online && m.kind !== 'unraid') actions.push(button('Terminal', () => openTerminal(`/api/machines/${enc(m.id)}/terminal`, { container: null }), { key: `term ${m.id}`, name: m.name }));
-    if (m.containers && m.online) actions.push(button('Containere', () => showContainers(m.id), { key: `cont ${m.id}`, name: m.name }));
-    actions.push(moreButton(m.name, `more ${m.id}`, () => [['Omdøb', () => rename(m)], ...(m.kind === 'unraid' ? [['Skift nøgle', () => addMachine(m)]] : []), ['Fjern', () => remove(m), { danger: true }]]));
-    return el('div', 'card mach-card',
-      el('div', 'mach-card-head', el('div', 'card-title', m.name), m.online ? status('ok', uptime(m.uptime_hours)) : status('off', 'Kan ikke nås')),
-      el('div', 'mach-facts', facts.join(' · ')),
-      m.note ? el('div', 'mach-facts', m.note) : null,
-      !m.online && m.error ? el('div', 'mach-error', m.error) : null,
-      el('div', 'mach-actions', ...actions));
+  function openMachine(id) {
+    liveSheet(machine(id).name, () => machine(id), (me) => {
+      const m = machine(id);
+      const go = (run) => async () => { await run(); me.close(); };
+      return [
+        note(m.note || address(m), m.note ? '' : 'soft'),
+        !m.online && note(m.error || 'Maskinen kan ikke nås lige nu.', 'bad'),
+        group('', [
+          !m.online && m.error_code === 'host_changed' && row({ icon: 'check', title: 'Godkend maskinen igen', run: () => { me.close(); trust(m); } }),
+          !m.online && m.error_code === 'auth' && row({ icon: 'key', title: 'Giv adgang igen', run: () => { me.close(); addMachine(m); } }),
+          m.online && m.kind !== 'unraid' && row({ icon: 'terminal', title: 'Terminal', run: go(() => openTerminal(`/api/machines/${enc(id)}/terminal`, { container: null })) }),
+          m.online && row({ icon: 'chat', title: 'Bed en agent om noget', run: () => { me.close(); askAgent(m); } }),
+          m.online && m.containers && row({ icon: 'box', title: 'Containere', run: () => { me.close(); openContainers(id); } }),
+          row({ icon: 'refresh', title: 'Prøv forbindelsen', arrow: false, run: async () => { await again(); const now = machine(id); toast(now?.online ? `${now.name} svarer.` : `${m.name} svarer ikke.`, !now?.online); } }),
+        ].filter(Boolean)),
+        group('', [
+          row({ icon: 'edit', title: 'Navn og note', run: () => { me.close(); rename(m); } }),
+          m.kind === 'unraid' && row({ icon: 'key', title: 'Skift nøgle', run: () => { me.close(); addMachine(m); } }),
+          row({ icon: 'trash', title: 'Fjern', danger: true, run: () => { me.close(); remove(m); } }),
+        ].filter(Boolean), [m.note && address(m), m.online && m.mem && `Hukommelse ${m.mem.replaceAll('.', ',')}`].filter(Boolean).join(' · ')),
+      ];
+    });
   }
 
   async function openTerminal(url, body = {}) {
     const data = await api(url, body);
     await window.__openTerminalSession(data.session.id);
   }
+  function askAgent(m) {
+    const text = `På maskinen ${m.name}: `;
+    if (window.__mobile) return window.__mobile.newChat({ surface: 'agent', text });
+    document.querySelector('.nav-item[data-view="chat"]').click();
+    window.__closeChat?.();
+    setTimeout(() => {
+      const input = $('chat-input');
+      input.value = text;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.focus();
+    }, 120);
+  }
 
-  const trust = (m) => ask(`Godkend ${m.name} igen?`,
-    'Maskinen giver sig til kende på en ny måde. Det sker, når den er blevet installeret forfra. Har du ikke selv gjort det, kan det være en anden maskine, der svarer på adressen.',
-    'Godkend', async () => { await api(`/api/machines/${enc(m.id)}/trust`, {}); S.fetched = 0; loop(); });
+  const trust = (m) => ask({
+    title: `Godkend ${m.name} igen?`, yes: 'Godkend',
+    text: 'Maskinen giver sig til kende på en ny måde. Det sker, når den er blevet installeret forfra. Har du ikke selv gjort det, kan det være en anden maskine, der svarer på adressen.',
+    submit: async () => { await api(`/api/machines/${enc(m.id)}/trust`, {}); again(); },
+  });
 
   function rename(m) {
-    const name = field('Navn', { value: m.name, maxLength: 60 });
-    const text = field('Note', { value: m.note || '', maxLength: 200 }, 'Kan ses af dine agenter, f.eks. hvad maskinen bruges til.');
-    const ui = dialog('Omdøb maskine', { submitText: 'Gem', submit: async () => {
+    const name = field('Navn', { value: m.name, maxLength: 60, autocapitalize: 'sentences' });
+    const text = field('Note', { value: m.note || '', maxLength: 200, autocapitalize: 'sentences' }, 'Dine agenter kan læse den, f.eks. hvad maskinen bruges til.');
+    form({ title: 'Navn og note', fields: [name.box, text.box], submit: async () => {
       if (!name.value.trim()) { name.focus(); throw new Error('Skriv et navn.'); }
       await api(`/api/machines/${enc(m.id)}`, { name: name.value.trim(), note: text.value.trim() }, 'PATCH');
-      S.fetched = 0;
-      loop();
+      again();
     } });
-    ui.body.append(name.box, text.box);
-    name.select();
+    if (!ui.phone.matches) name.select();
   }
 
   function remove(m) {
     const revoke = check('Fjern også hubbens adgang på maskinen');
-    const ui = ask(`Fjern ${m.name}?`, 'Dine agenter kan ikke bruge den herfra længere. Der bliver ikke slettet noget på selve maskinen.', 'Fjern', async () => {
-      await api(`/api/machines/${enc(m.id)}?revoke=${revoke.checked}`, null, 'DELETE');
-      if (S.cont === m.id) hideContainers();
-      delete S.vms[m.id];
-      S.fetched = 0;
-      loop();
-    }, true);
-    if (m.kind === 'ssh') ui.body.append(revoke.box);
-    if (m.kind === 'unraid') ui.body.append(note('Nøglen slettes i hubben. Du kan også slette den i Unraid under API Keys.', 'muted'));
+    ask({
+      title: `Fjern ${m.name}?`, yes: 'Fjern', danger: true,
+      text: 'Dine agenter kan ikke bruge den herfra længere. Der bliver ikke slettet noget på selve maskinen.',
+      more: m.kind === 'ssh' ? [revoke.box] : m.kind === 'unraid' ? [note('Nøglen slettes i hubben. Du kan også slette den i Unraid under API Keys.', 'soft')] : [],
+      submit: async () => {
+        await api(`/api/machines/${enc(m.id)}?revoke=${revoke.checked}`, null, 'DELETE');
+        delete S.vms[m.id];
+        again();
+      },
+    });
   }
 
-  async function added(ui, m) {
-    S.fetched = 0;
-    loop();
-    if (!ui.d.open) return toast(`${m.name} er klar`);
-    ui.title.textContent = `${m.name} er klar`;
-    ui.done([
-      note('Alle dine agenter kan nu bruge den.'),
-      m.kind === 'unraid' ? note('Du kan se og styre dens containere her på siden.', 'muted') : null,
-      m.docker ? note('Den har Docker, så du kan også lave testmaskiner på den.', 'muted') : null,
-    ].filter(Boolean));
+  async function added(f, m) {
+    again();
+    if (!f.open) return toast(`${m.name} er klar`);
+    f.setTitle(`${m.name} er klar`);
+    f.done(note('Alle dine agenter kan nu bruge den.'),
+      m.kind === 'unraid' ? note('Tryk på den i listen for at se og styre dens containere.', 'soft') : '',
+      m.docker ? note('Den har Docker, så du kan også lave testmaskiner på den.', 'soft') : '');
   }
 
-  // old er en maskine, hubben har mistet adgangen til. Den bliver opdateret, ikke lagt ind to gange.
+  // Tre trin: slags, adresse, adgang. old er en maskine, hubben har mistet adgangen til. Den bliver opdateret, ikke lagt ind to gange.
   function addMachine(old) {
-    const kind = select('Forbind med', [['ssh', 'SSH: bruger og kode'], ['unraid', 'Unraid: adresse og nøgle']], old?.kind === 'unraid' ? 'unraid' : 'ssh');
-    const isUnraid = () => kind.value === 'unraid';
+    let kind = old?.kind === 'unraid' ? 'unraid' : 'ssh', step = old ? 3 : 1;
     const [, u, h] = old?.ssh?.match(/^(.*)@([^@]*)$/) || [];
-    const name = field('Navn', { value: old?.name || '', placeholder: 'F.eks. Kiosk', maxLength: 60 });
-    const host = field('IP eller adresse', { value: h || '', placeholder: 'F.eks. 192.168.1.50', inputMode: 'url' });
-    const user = field('Bruger', { value: u || '', placeholder: 'F.eks. root' });
-    const pass = field('Kode', { type: 'password', autocomplete: 'new-password' }, 'Bruges én gang til at give hubben sin egen adgang. Koden gemmes ikke.');
+    const name = field('Hvad skal den hedde?', { value: old?.name || '', placeholder: 'F.eks. Kiosk', maxLength: 60, autocapitalize: 'sentences' });
+    const host = field('Adressen på dit netværk', { value: h || '', placeholder: 'F.eks. 192.168.1.50', inputMode: 'url' });
+    const url = field('Adressen på din Unraid', { value: old?.url || '', placeholder: 'F.eks. 192.168.1.50 eller https://unraid.eksempel.dk', inputMode: 'url', readOnly: !!old?.url });
+    const user = field('Bruger på maskinen', { value: u || '', placeholder: 'F.eks. root' });
+    const pass = field('Adgangskode', { type: 'password', autocomplete: 'new-password' }, 'Bruges én gang til at give hubben sin egen adgang. Koden gemmes ikke.');
+    const key = field('API-nøgle', { type: 'password', autocomplete: 'new-password' }, 'Laves i Unraid under Settings, Management Access, API Keys. Den gemmes i hubben og vises ikke igen.');
     const port = field('Port', { value: String(old?.port || 22), inputMode: 'numeric' });
-    const text = field('Note', { value: old?.note || '', maxLength: 200 }, 'Kan ses af dine agenter, f.eks. hvad maskinen bruges til.');
-    const url = field('Adresse', { value: old?.url || '', placeholder: 'F.eks. 192.168.1.50 eller https://unraid.eksempel.dk', inputMode: 'url' });
-    const key = field('API-nøgle', { type: 'password', autocomplete: 'new-password' }, 'Laves i Unraid under Settings → Management Access → API Keys. Den gemmes i hubben og vises ikke igen.');
-    const extra = el('div', 'mach-extra');
+    const text = field('Note', { value: old?.note || '', maxLength: 200, autocapitalize: 'sentences' }, 'Dine agenter kan læse den, f.eks. hvad maskinen bruges til.');
+    const extra = el('div', '');
+    const folded = fold('Flere valg', port.box, text.box);
     let store = '';
     let trusted = ''; // den adresse, der er spurgt om, så et ja ikke kan gælde en anden maskine
-    const target = () => [user, host, port].map((f) => f.value.trim()).join(' ');
-
-    const submitUnraid = async (ui) => {
-      const missing = [[url, 'Skriv adressen på din Unraid.'], [key, 'Skriv API-nøglen.']].find(([f]) => !f.value.trim());
+    const target = () => [user, host, port].map((x) => x.value.trim()).join(' ');
+    const need = (...wanted) => {
+      const missing = wanted.find(([x]) => !x.value.trim());
       if (missing) { missing[0].focus(); throw new Error(missing[1]); }
-      ui.say('Prøver nøglen.', 'work');
-      const { machine: m } = await api('/api/machines', { kind: 'unraid', name: name.value.trim(), url: url.value.trim(), api_key: key.value.trim(), note: text.value.trim() });
-      await added(ui, m);
-      return 'bliv';
     };
 
-    const submit = async (ui) => {
-      if (isUnraid()) return submitUnraid(ui);
-      const missing = [[host, 'Skriv maskinens adresse.'], [user, 'Skriv brugeren på maskinen.']].find(([f]) => !f.value.trim());
-      if (missing) { missing[0].focus(); throw new Error(missing[1]); }
+    async function submitUnraid(f) {
+      need([url, 'Skriv adressen på din Unraid.'], [key, 'Skriv API-nøglen.']);
+      f.say('Prøver nøglen.', 'work');
+      const { machine: m } = await api('/api/machines', { kind: 'unraid', name: name.value.trim(), url: url.value.trim(), api_key: key.value.trim(), note: text.value.trim() });
+      await added(f, m);
+    }
+    async function submitSsh(f) {
+      need([host, 'Skriv maskinens adresse.'], [user, 'Skriv brugeren på maskinen.']);
       if (!/^\d{1,5}$/.test(port.value.trim()) || +port.value < 1 || +port.value > 65535) { folded.open = true; port.focus(); throw new Error('Porten skal være et tal mellem 1 og 65535.'); }
       extra.replaceChildren();
       const asked = target();
-      ui.say('Forbinder og sætter adgangen op. Det kan tage lidt tid.', 'work');
+      f.say('Forbinder og sætter adgangen op. Det kan tage lidt tid.', 'work');
       try {
         const { machine: m } = await api('/api/machines', {
           kind: 'ssh', name: name.value.trim(), host: host.value.trim(), user: user.value.trim(), port: +port.value,
           password: pass.value, store_password: store === asked, trust: trusted === asked, note: text.value.trim(),
         });
-        await added(ui, m);
+        await added(f, m);
       } catch (e) {
-        if (!ui.d.open || !e.code) throw e;
+        if (!f.open || !e.code) throw e;
         reset();
-        ui.say(e.message, 'bad');
+        f.say(e.message, 'bad');
         if (e.code === 'password_wrong') { pass.focus(); pass.select(); }
         if (e.code === 'key_needed') {
-          ui.say('');
+          f.say('');
           const command = e.command || (await api('/api/machines/key')).command;
           extra.replaceChildren(note(e.message), copyRow('Linjen til maskinen', command, true));
-          ui.ok.textContent = 'Prøv igen';
-          extra.scrollIntoView({ block: 'nearest' });
+          f.setSubmit('Prøv igen');
         }
         if (e.code === 'host_changed') {
           trusted = asked;
-          ui.ok.textContent = 'Godkend og tilføj';
+          f.setSubmit('Godkend og tilføj');
         }
         if (e.code === 'password_only') {
-          ui.say('');
-          extra.replaceChildren(note('Maskinen tager kun imod kode. Må hubben gemme koden, så dine agenter kan logge ind?'), note('Den gemmes på hubben og vises ikke for agenterne.', 'muted'));
+          f.say('');
+          extra.replaceChildren(note('Maskinen tager kun imod kode. Må hubben gemme koden, så dine agenter kan logge ind?'), note('Den gemmes på hubben og vises ikke for agenterne.', 'soft'));
           store = asked;
           once.classList.add('hidden');
-          ui.ok.textContent = 'Gem koden og tilføj';
-          extra.scrollIntoView({ block: 'nearest' });
+          f.setSubmit('Gem koden og tilføj');
         }
+        extra.scrollIntoView({ block: 'nearest' });
       }
-      return 'bliv';
-    };
-    const label = old ? 'Giv adgang' : 'Tilføj';
-    const ui = dialog(old ? `Giv adgang til ${old.name}` : 'Tilføj maskine', { submitText: label, submit });
+    }
+
+    const f = form({
+      title: old ? `Giv adgang til ${old.name}` : 'Tilføj maskine',
+      submit: async (me) => {
+        if (step === 2) {
+          need(kind === 'unraid' ? [url, 'Skriv adressen på din Unraid.'] : [host, 'Skriv maskinens adresse.']);
+          show(3);
+        } else await (kind === 'unraid' ? submitUnraid : submitSsh)(me);
+        return 'bliv';
+      },
+    });
     // Ændres felterne, skal der spørges igen, før en kode må gemmes eller en ny maskine godkendes.
-    const once = pass.box.querySelector('.mach-hint');
-    const reset = () => { once.classList.remove('hidden'); store = ''; trusted = ''; ui.ok.textContent = label; extra.replaceChildren(); };
-    const folded = fold('Flere valg', port.box, text.box);
-    const show = () => {
-      for (const f of [host, user, pass, port]) f.box.classList.toggle('hidden', isUnraid());
-      for (const f of [url, key]) f.box.classList.toggle('hidden', !isUnraid());
-    };
-    kind.addEventListener('change', () => { reset(); ui.say(''); show(); });
-    if (old) { kind.box.classList.add('hidden'); url.readOnly = !!old.url; }
-    ui.body.append(kind.box, name.box, host.box, user.box, pass.box, url.box, key.box, folded, extra);
-    show();
-    ui.body.addEventListener('input', () => { if (store || trusted) reset(); });
-    (old ? (isUnraid() ? key : pass) : name).focus();
+    const once = pass.box.querySelector('small');
+    const reset = () => { once.classList.remove('hidden'); store = ''; trusted = ''; f.setSubmit(old ? 'Giv adgang' : 'Tilføj'); extra.replaceChildren(); };
+    const back = ui.button('Tilbage', () => show(step - 1), { cls: 'full quiet' });
+    f.ok.after(back);
+    const pick = (k) => () => { kind = k; show(2); };
+    function show(n) {
+      step = n;
+      reset();
+      f.say('');
+      const local = S.local.available && !S.local.added;
+      f.body.replaceChildren(...[
+        !old && el('div', 'mach-steps', ...[1, 2, 3].map((i) => el('i', i <= n ? 'on' : '')), el('span', '', `Trin ${n} af 3`)),
+        ...(n === 1 ? [
+          group('Hvad vil du tilføje?', [
+            row({ icon: 'machines', title: 'En computer eller server', sub: 'Du skal bruge adresse, bruger og adgangskode', wrap: true, run: pick('ssh') }),
+            row({ icon: 'box', title: 'En Unraid-server', sub: 'Du skal bruge adresse og en nøgle', wrap: true, run: pick('unraid') }),
+            local && row({ icon: 'power', title: 'Serveren her', sub: 'Den, hubben kører på. Kræver ingen kode', wrap: true, run: () => { f.close(); useLocal(); } }),
+          ].filter(Boolean)),
+          !S.local.available && localHelp(),
+        ] : n === 2 ? [kind === 'unraid' ? url.box : host.box, name.box]
+          : kind === 'unraid' ? [old && url.box, key.box, fold('Flere valg', text.box)] : [old && host.box, user.box, pass.box, folded, extra]),
+      ].filter(Boolean));
+      f.ok.hidden = n === 1;
+      back.hidden = n === 1 || !!old;
+      if (n === 2) f.setSubmit('Næste');
+      if (n > 1) (n === 2 ? (kind === 'unraid' ? url : host) : kind === 'unraid' ? key : old ? pass : user).focus();
+    }
+    f.body.addEventListener('input', () => { if (store || trusted) reset(); });
+    show(step);
   }
 
-  const useLocal = () => ask('Brug denne server?', 'Dine agenter kan så styre Docker og køre kommandoer på den server, hubben kører på. Du kan også lave testmaskiner på den.', 'Brug den', async (ui) => {
-    ui.say('Sætter adgangen op.', 'work');
-    const { machine: m } = await api('/api/machines', { kind: 'local', name: '' });
-    await added(ui, m);
-    return 'bliv';
+  const useLocal = () => ask({
+    title: 'Brug denne server?', yes: 'Brug den', text: 'Dine agenter kan så styre Docker og køre kommandoer på den server, hubben kører på. Du kan også lave testmaskiner på den.',
+    submit: async (f) => {
+      f.say('Sætter adgangen op.', 'work');
+      const { machine: m } = await api('/api/machines', { kind: 'local', name: '' });
+      await added(f, m);
+      return 'bliv';
+    },
   });
 
   const localHelp = () => fold('Vil du bruge serveren, hubben kører på?',
-    note('Den er ikke givet med til hubben endnu.'),
-    note('Med Docker Compose: skriv denne linje i filen .env, og start hubben igen.'),
+    note('Den er ikke givet med til hubben endnu. Med Docker Compose: skriv denne linje i filen .env, og start hubben igen.', 'soft'),
     copyRow('Linjen til .env', 'AI_HUB_DOCKER_SOCK=/var/run/docker.sock'),
-    note('På Unraid: tilføj en sti på containeren, hvor begge felter er denne.'),
+    note('På Unraid: tilføj en sti på containeren, hvor begge felter er denne.', 'soft'),
     copyRow('Stien på Unraid', '/var/run/docker.sock'));
 
-  function choice(title, text, label, onClick) {
-    return el('div', 'card mach-choice', el('div', 'card-title', title), el('div', 'muted', text), button(label, onClick, { cls: 'btn-primary', key: `choice ${label}` }));
-  }
+  const intro = el('div', ''), own = el('div', ''), test = el('div', '');
+  const status = note('', 'bad');
+  status.setAttribute('role', 'status');
+  $('mach-box').append(status, intro, own, test);
+  own.append(ui.loading());
 
   function renderMachines() {
-    const empty = !S.machines.length;
-    $('mach-empty').classList.toggle('hidden', !empty);
-    $('mach-own-panel').classList.toggle('hidden', empty);
-    $('mach-vm-panel').classList.toggle('hidden', empty);
-    const box = $('mach-empty');
-    const sig = empty ? `tom ${!!S.local.available}` : '';
-    if (box.dataset.sig !== sig) {
-      box.dataset.sig = sig;
-      box.replaceChildren(...(empty ? [
-        el('h2', '', 'Giv dine agenter adgang til dine maskiner'),
-        note('Når en maskine er tilføjet, kan alle dine agenter arbejde på den. Har den Docker, kan du også lave testmaskiner med Windows og Linux.', 'muted'),
-        el('div', 'mach-grid',
-          choice('En maskine på dit netværk', 'For eksempel en kioskskærm, en server eller en pc. Du skal bruge adresse, bruger og kode. En Unraid-server kan også tilføjes med en nøgle.', 'Tilføj maskine', () => addMachine()),
-          S.local.available ? choice('Serveren her', 'Den server, hubben kører på. Kræver ingen kode.', 'Brug denne server', useLocal) : null),
-        S.local.available ? null : localHelp(),
-      ].filter(Boolean) : []));
-    }
-    $('mach-local').classList.toggle('hidden', !S.local.available || !!S.local.added || !hosts().length); // uden Docker står knappen under Testmaskiner
-    sync($('mach-list'), S.machines, { id: (m) => m.id, sig: JSON.stringify, build: machineCard });
+    const none = !S.machines.length;
+    ui.draw(intro, [none, S.local], () => none && ui.empty('machines', 'Tilføj en maskine, så kan alle dine agenter arbejde på den.', button('Tilføj maskine', () => addMachine(), { cls: 'lead' }),
+      S.local.available && button('Brug serveren her', useLocal)));
+    ui.draw(own, S.machines, () => !none && group('Dine maskiner', S.machines.map(machineRow)));
   }
 
   // --- Testmaskiner ---
-
   const BUSY = { create: 'Opretter', start: 'Starter', stop: 'Slukker', restart: 'Genstarter', save: 'Gemmer som ren', reset: 'Går tilbage til ren', delete: 'Sletter' };
   const hosts = () => S.machines.filter((m) => m.docker);
   const allVms = () => hosts().flatMap((m) => (S.vms[m.id] || []).map((v) => ({ ...v, mid: m.id })));
+  const vmId = (v) => `${v.mid}/${v.name}`;
 
   function vmState(v) {
     if (v.busy) return ['work', BUSY[v.busy] || (typeof v.busy === 'string' ? v.busy : 'Arbejder')];
@@ -492,72 +303,68 @@
     if (v.state === 'restarting') return ['work', 'Genstarter'];
     return v.error ? ['err', 'Gik i stå'] : ['off', v.step || 'Slukket'];
   }
+  // Hvor langt den er, når det vides
+  const vmProgress = (v) => (vmState(v)[0] === 'work' && !v.busy && typeof v.progress === 'number' ? v.progress : null);
+  const vmText = (v) => { const p = vmProgress(v); return p === null ? vmState(v)[1] : `${vmState(v)[1]}, ${Math.round(p)} %`; };
 
-  function vmCard(v) {
+  function vmRow(v) {
     const [kind] = vmState(v);
-    const title = v.title || v.name;
-    const o = (k) => ({ key: `${k} ${v.mid}/${v.name}`, name: title });
-    const on = v.state === 'running';
-    const actions = [];
-    if (v.state === 'creating' ? !v.error : on) actions.push(button('Skærm', () => openScreen(v), o('screen')));
-    if (v.state === 'creating' && v.error && !v.busy) actions.push(button('Prøv igen', () => act(v, 'start'), o('power')));
-    if (on && v.ready) actions.push(button('Terminal', () => openTerminal(`${vmUrl(v)}/terminal`), o('vterm')));
-    if (v.state !== 'creating' && !v.busy) actions.push(on ? button('Sluk', () => act(v, 'stop'), o('power')) : button('Start', () => act(v, 'start'), o('power')));
-    if (!v.busy) {
-      const made = v.state !== 'creating';
-      actions.push(moreButton(title, `vmore ${v.mid}/${v.name}`, () => [
-        ...(made ? [
-          ['Genstart', () => act(v, 'restart'), { off: !on }],
-          ['Gem som ren', () => ask(`Gem ${title} som ren?`, `Maskinen, som den er nu, bliver den tilstand, du kan gå tilbage til.${v.saved ? ' Den, du gemte sidst, bliver overskrevet.' : ''} Maskinen er slukket, mens der gemmes.`, 'Gem', () => act(v, 'save')), { off: on && !v.ready }],
-          ['Tilbage til ren', () => ask(`Gå tilbage til den rene ${title}?`, 'Alt, der er lavet på maskinen, siden den blev gemt som ren, forsvinder.', 'Gå tilbage', () => act(v, 'reset'), true), { off: !v.saved }],
-          ['Vis login', () => showLogin(v, title)],
-        ] : []),
-        ['Slet', () => ask(`Slet ${title}?`, 'Maskinen og hele dens disk bliver slettet. Det kan ikke fortrydes.', 'Slet', () => act(v, 'delete'), true), { danger: true }],
-      ]));
-    }
-    const facts = [v.system_name !== title && v.system_name, v.ram && `${v.ram} GB hukommelse`, v.disk && `${v.disk} GB disk`, hosts().length > 1 && machine(v.mid)?.name].filter(Boolean);
-    return el('div', 'card mach-card',
-      el('div', 'mach-card-head', el('div', 'card-title', title), status(kind, '')),
-      el('div', 'mach-facts', facts.join(' · ')),
-      kind === 'work' ? progressBar(null) : null,
-      v.error ? el('div', 'mach-error', v.error) : null,
-      el('div', 'mach-actions', ...actions));
+    const r = row({ dot: kind, title: v.title || v.name, sub: vmText(v), bar: kind === 'work' && progressBar(vmProgress(v)), run: () => openVm(vmId(v)), key: `v ${vmId(v)}` });
+    r.dataset.vm = vmId(v);
+    return r;
   }
 
-  function patchVm(card, v) {
-    const [kind, text] = vmState(v);
-    const known = kind === 'work' && !v.busy && typeof v.progress === 'number';
-    const t = card.querySelector('.mach-state-text');
-    const full = known ? `${text}, ${Math.round(v.progress)} %` : text;
-    if (t.textContent !== full) t.textContent = full;
-    const bar = card.querySelector('.mach-bar');
-    if (bar) setBar(bar, known ? v.progress : null);
+  function openVm(id) {
+    const find = () => allVms().find((v) => vmId(v) === id);
+    const still = (v) => v && [{ ...v, step: '', progress: 0 }, vmState(v)];
+    liveSheet(find().title || find().name, () => still(find()), (me) => {
+      const v = find(), title = v.title || v.name, on = v.state === 'running', made = v.state !== 'creating';
+      const facts = [v.system_name !== title && v.system_name, v.ram && `${v.ram} GB hukommelse`, v.disk && `${v.disk} GB disk`, hosts().length > 1 && machine(v.mid)?.name].filter(Boolean).join(' · ');
+      const sure = (o) => () => ask(o);
+      return [
+        note(`${vmText(v)}${v.error ? `. ${v.error}` : '.'}`, v.error ? 'bad' : ''),
+        group('', [
+          (made ? on : !v.error) && row({ icon: 'screen', title: 'Åbn skærm', run: () => { me.close(); openScreen(v); } }),
+          on && v.ready && row({ icon: 'terminal', title: 'Terminal', run: async () => { await openTerminal(`${vmUrl(v)}/terminal`); me.close(); } }),
+          !made && v.error && !v.busy && row({ icon: 'refresh', title: 'Prøv igen', arrow: false, run: () => act(v, 'start') }),
+          made && !v.busy && (on ? row({ icon: 'power', title: 'Sluk', arrow: false, run: () => act(v, 'stop') }) : row({ icon: 'play', title: 'Start', arrow: false, run: () => act(v, 'start') })),
+          made && !v.busy && on && row({ icon: 'refresh', title: 'Genstart', arrow: false, run: () => act(v, 'restart') }),
+          made && row({ icon: 'key', title: 'Vis login', run: () => showLogin(v, title) }),
+        ].filter(Boolean), facts),
+        made && !v.busy && group('Prøv ting af', [
+          !(on && !v.ready) && row({ icon: 'save', title: 'Gem som ren', arrow: false, run: sure({ title: `Gem ${title} som ren?`, yes: 'Gem', submit: () => act(v, 'save'), text: `Maskinen, som den er nu, bliver den tilstand, du kan gå tilbage til.${v.saved ? ' Den, du gemte sidst, bliver overskrevet.' : ''} Maskinen er slukket, mens der gemmes.` }) }),
+          v.saved && row({ icon: 'history', title: 'Gå tilbage til ren', arrow: false, run: sure({ title: `Gå tilbage til den rene ${title}?`, yes: 'Gå tilbage', danger: true, submit: () => act(v, 'reset'), text: 'Alt, der er lavet på maskinen, siden den blev gemt som ren, forsvinder.' }) }),
+        ].filter(Boolean), v.saved ? '' : 'Gem den, som den er nu. Så kan du altid komme tilbage hertil.'),
+        !v.busy && group('', [row({ icon: 'trash', title: 'Slet', danger: true, run: async () => { if (await ask({ title: `Slet ${title}?`, yes: 'Slet', danger: true, submit: () => act(v, 'delete'), text: 'Maskinen og hele dens disk bliver slettet. Det kan ikke fortrydes.' })) me.close(); } })]),
+      ];
+    });
   }
 
   function renderVms() {
-    if (!S.machines.length) return;
-    const vms = allVms();
-    const able = hosts();
-    const reachable = able.some((m) => m.online);
-    $('mach-vm-new').classList.toggle('hidden', !reachable);
-    sync($('mach-vms'), vms, {
-      id: (v) => `${v.mid}/${v.name}`,
-      sig: (v) => JSON.stringify([{ ...v, step: '', progress: 0 }, vmState(v)[0], hosts().length, machine(v.mid)?.name]),
-      build: vmCard, patch: patchVm,
-    });
-    const hint = $('mach-vm-hint');
+    if (!S.machines.length) { ui.draw(test, 'ingen', () => []); return; }
+    const vms = allVms(), able = hosts(), reachable = able.some((m) => m.online);
     const errors = able.filter((m) => m.online && S.vmErrors[m.id]).map((m) => `${m.name}: ${S.vmErrors[m.id]}`);
     const waiting = able.some((m) => m.online && !S.vms[m.id] && !S.vmErrors[m.id]);
-    const sig = JSON.stringify([!able.length, reachable, !vms.length, errors, waiting, S.local]);
-    if (hint.dataset.sig === sig) return;
-    hint.dataset.sig = sig;
-    hint.replaceChildren(...errors.map((e) => el('div', 'mach-error', e)));
-    if (!able.length) {
-      hint.append(note('Her kan du lave maskiner med Windows og Linux til at prøve ting af på. Det kræver en server med Docker.', 'muted'));
-      if (!S.local.added) hint.append(S.local.available ? button('Brug denne server', useLocal, { key: 'hint local' }) : localHelp());
-    } else if (!reachable) hint.append(note('Serveren til testmaskinerne kan ikke nås lige nu.', 'muted'));
-    else if (waiting) hint.append(note('Henter testmaskiner …', 'muted'));
-    else if (!vms.length && !errors.length) hint.append(note('Ingen endnu. Lav en maskine med Windows eller Linux, hvor du og dine agenter kan prøve ting af.', 'muted'));
+    ui.draw(test, [vms.map((v) => [{ ...v, step: '', progress: 0 }, vmState(v)[0]]), able.length, reachable, errors, waiting, S.local], () => {
+      const about = 'Her kan du og dine agenter prøve ting af i Windows og Linux uden at røre dine rigtige maskiner.';
+      if (!able.length) {
+        return [group('Testmaskiner', [S.local.available && !S.local.added ? row({ icon: 'plus', title: 'Brug serveren her', arrow: false, run: useLocal, key: 'local' }) : row({ title: 'Kræver en server med Docker', quiet: true })], about), !S.local.available && localHelp()];
+      }
+      return [group('Testmaskiner', [
+        ...vms.map(vmRow),
+        reachable && !waiting && row({ icon: 'plus', title: 'Ny testmaskine', arrow: false, run: newVm, key: 'new vm' }),
+        waiting && row({ title: 'Henter testmaskiner …', quiet: true }),
+        !reachable && row({ title: 'Serveren kan ikke nås lige nu', quiet: true }),
+      ].filter(Boolean), about), ...errors.map((e) => note(e, 'bad'))];
+    });
+    // Kun teksten og bjælken skifter undervejs, så rækken ikke forsvinder under fingeren
+    for (const v of vms) {
+      const r = [...test.querySelectorAll('[data-vm]')].find((n) => n.dataset.vm === vmId(v));
+      const t = r.querySelector('.u-s'), bar = r.querySelector('.u-bar');
+      if (t.textContent !== vmText(v)) t.textContent = vmText(v);
+      if (bar) setBar(bar, vmProgress(v));
+    }
+    S.sheets.forEach((paint) => paint());
   }
 
   async function act(v, action) {
@@ -569,8 +376,7 @@
 
   async function showLogin(v, title) {
     const login = await api(`${vmUrl(v)}/login`);
-    const ui = dialog(`Login til ${title}`);
-    ui.body.append(el('div', 'mach-label', 'Bruger'), copyRow('Bruger', login.user), el('div', 'mach-label', 'Kode'), copyRow('Kode', login.password));
+    ui.sheet({ title: `Login til ${title}`, body: el('div', '', copyRow('Bruger', login.user), copyRow('Adgangskode', login.password)) });
   }
 
   function newVm() {
@@ -579,23 +385,23 @@
     let run = 0;
     let edited = false;
     const where = select('Server', able.map((m) => [m.id, m.name]));
-    const state = el('div', 'mach-extra');
-    const free = el('div');
+    const state = el('div', '');
+    const free = note('', 'soft');
     const systems = el('div', 'mach-systems');
     systems.setAttribute('role', 'radiogroup');
     systems.setAttribute('aria-label', 'System');
     const lang = select('Sprog', []);
-    const name = field('Navn', { maxLength: 50 });
+    const name = field('Navn', { maxLength: 50, autocapitalize: 'sentences' });
     const number = (label) => field(label, { type: 'number', inputMode: 'numeric', min: 1 });
     const ram = number('Hukommelse (GB)');
     const disk = number('Disk (GB)');
     const cpu = number('Kerner');
     const place = select('Placering', []);
-    const desktop = check('Med skrivebord. Det tager længere tid at sætte op.');
+    const desktop = check('Med skrivebord (tager længere tid)');
     const iso = field('Egen Windows-fil (ISO)', { placeholder: '/mnt/isos/windows.iso' }, 'Stien til filen på serveren. Lad feltet stå tomt for at hente Windows fra Microsoft.');
     const chosen = () => info?.systems.find((s) => s.id === systems.querySelector('input:checked')?.value);
 
-    const ui = dialog('Ny testmaskine', { submitText: 'Opret', submit: async () => {
+    const me = form({ title: 'Ny testmaskine', submitText: 'Opret', submit: async () => {
       const s = chosen();
       if (!s) throw new Error('Vælg et system.');
       for (const [f, label] of [[ram, 'hukommelse'], [disk, 'disk'], [cpu, 'kerner']]) {
@@ -623,24 +429,25 @@
       const mine = ++run;
       info = null;
       rest.classList.add('hidden');
-      ui.ok.disabled = true;
-      ui.say('');
-      state.replaceChildren(el('div', 'mach-msg mach-work', el('span', 'mach-spin'), 'Ser, hvad serveren kan …'));
+      me.ok.hidden = true;
+      state.replaceChildren();
+      me.say('Ser, hvad serveren kan …', 'work');
       let got;
       try { got = await api(`/api/machines/${enc(where.value)}/host`); } catch (e) {
-        if (mine === run) state.replaceChildren(el('div', 'mach-error', e.message));
+        if (mine === run) me.say(e.message, 'bad');
         return;
       }
       if (mine !== run) return;
+      me.say('');
       if (!got.kvm) {
-        state.replaceChildren(el('div', 'mach-error', 'Serveren kan ikke køre testmaskiner endnu.'),
+        state.replaceChildren(note('Serveren kan ikke køre testmaskiner endnu.', 'bad'),
           note('Genstart den, gå ind i BIOS, og slå virtualisering til. Det hedder Intel VT-x eller AMD SVM. Er serveren selv en virtuel maskine, skal det slås til dér, hvor den kører.'));
         return;
       }
-      if (!got.disks.length) { state.replaceChildren(el('div', 'mach-error', 'Der er ikke fundet et drev med plads til testmaskiner på serveren.')); return; }
+      if (!got.disks.length) { state.replaceChildren(note('Der er ikke fundet et drev med plads til testmaskiner på serveren.', 'bad')); return; }
       info = got;
       systems.replaceChildren(...got.systems.map((s, i) => {
-        const r = el('input');
+        const r = el('input', '');
         Object.assign(r, { type: 'radio', name: 'mach-system', value: s.id, checked: i === 0 });
         r.addEventListener('change', pick);
         return el('label', 'mach-system', r, el('span', '', s.name));
@@ -648,16 +455,15 @@
       lang.replaceChildren(...got.languages.map((l) => new Option(l.name, l.id)));
       place.replaceChildren(...got.disks.map((x) => new Option(`${x.path} (${x.free_gb} GB ledig)`, x.suggest)));
       state.replaceChildren();
-      free.replaceChildren(note(`Ledigt på serveren: ${Math.floor(got.ram_free)} GB hukommelse, ${got.disks[0].free_gb} GB disk og ${got.cpu} kerner.`, 'muted'));
+      free.textContent = `Ledigt på serveren: ${Math.floor(got.ram_free)} GB hukommelse, ${got.disks[0].free_gb} GB disk og ${got.cpu} kerner.`;
       rest.classList.remove('hidden');
-      ui.ok.disabled = false;
+      me.ok.hidden = false;
       pick();
-      systems.querySelector('input:checked')?.focus();
     };
     const folded = fold('Flere valg', el('div', 'mach-three', ram.box, disk.box, cpu.box), place.box, desktop.box, iso.box);
-    const rest = el('div', 'form-stack', systems, el('div', 'mach-two', name.box, lang.box), free, folded, note('Windows tager længst, fordi hele systemet først skal hentes. Du kan følge med på kortet.', 'muted'));
-    if (able.length > 1) ui.body.append(where.box);
-    ui.body.append(rest, state);
+    const rest = el('div', 'u-fields', systems, el('div', 'mach-two', name.box, lang.box), free, folded, note('Windows tager længst, fordi hele systemet først skal hentes. Du kan følge med i listen.', 'soft'));
+    if (able.length > 1) me.body.append(where.box);
+    me.body.append(rest, state);
     where.addEventListener('change', load);
     name.addEventListener('input', () => { edited = !!name.value.trim(); });
     load();
@@ -666,15 +472,14 @@
   // --- Skærm ---
 
   function openScreen(v) {
-    const back = document.activeElement?.dataset?.key;
     const title = v.title || v.name;
     const d = el('dialog', 'mach-screen');
     d.setAttribute('aria-label', `Skærm: ${title}`);
     const stage = el('div', 'mach-stage');
-    const text = el('div', 'mach-wait-text');
+    const text = el('p', 'mach-wait-text');
     text.setAttribute('role', 'status');
     const bar = progressBar(null);
-    const start = button('Start', () => act({ ...v }, 'start'), { cls: 'btn-primary' });
+    const start = button('Start', () => act({ ...v }, 'start'), { cls: 'lead' });
     const wait = el('div', 'mach-wait', text, bar, start);
     let rfb = null;
     let connected = false;
@@ -711,7 +516,7 @@
         rfb.addEventListener('connect', () => {
           connected = true;
           update();
-          if (![...document.querySelectorAll('dialog[open]')].pop().matches('.mach-dlg') && document.activeElement !== keys) rfb.focus();
+          if (![...document.querySelectorAll('dialog[open]')].pop().matches('.u-dlg') && document.activeElement !== keys) rfb.focus();
         });
         rfb.addEventListener('disconnect', () => {
           rfb = null;
@@ -749,20 +554,18 @@
 
     function typeText() {
       const area = field('Tekst', { tag: 'textarea', rows: 4 }, 'Skrives dér, hvor markøren står på maskinen.');
-      const ui = dialog('Skriv tekst på maskinen', { submitText: 'Skriv', submit: async (u) => {
+      form({ title: 'Skriv tekst på maskinen', submitText: 'Skriv', fields: [area.box], onClose: () => rfb?.focus(), submit: async (u) => {
         if (!area.value) { area.focus(); throw new Error('Skriv noget tekst først.'); }
         u.say('Skriver …', 'work');
         await api(`${vmUrl(v)}/type`, { text: area.value });
       } });
-      ui.body.append(area.box);
-      ui.d.addEventListener('close', () => rfb?.focus());
       area.focus();
     }
 
     const tools = [
       button('Ctrl+Alt+Del', () => { rfb?.sendCtrlAltDel(); rfb?.focus(); }),
       button('Skriv tekst', typeText),
-      button('Tastatur', () => keys.focus(), { cls: 'btn-ghost mach-touch' }),
+      button('Tastatur', () => keys.focus(), { cls: 'mach-touch' }),
     ];
     const full = button('Fuld skærm', async () => {
       if (document.fullscreenElement) return document.exitFullscreen();
@@ -771,9 +574,9 @@
       rfb?.focus();
     });
     if (!document.fullscreenEnabled) full.classList.add('hidden');
-    const fullText = () => { full.textContent = document.fullscreenElement ? 'Forlad fuld skærm' : 'Fuld skærm'; };
+    const fullText = () => { full.lastChild.textContent = document.fullscreenElement ? 'Forlad fuld skærm' : 'Fuld skærm'; };
     const box = el('div', 'mach-screen-box',
-      el('div', 'mach-screen-bar', el('h2', '', title), el('div', 'mach-screen-tools', ...tools, full), button('Luk', () => d.close(), { name: 'skærmen' })),
+      el('div', 'mach-screen-bar', el('h2', '', title), el('div', 'mach-screen-tools', ...tools, full), ui.round('Luk skærmen', 'close', () => d.close())),
       el('div', 'mach-stage-wrap', stage, wait), keys);
     d.append(box);
 
@@ -791,7 +594,6 @@
       window.visualViewport?.removeEventListener('resize', fit);
       document.removeEventListener('fullscreenchange', fullText);
       d.remove();
-      focusKey(back);
     });
     document.body.append(d);
     d.showModal();
@@ -801,61 +603,34 @@
   }
 
   // --- Containere ---
-
-  function hideContainers() {
-    S.cont = null;
-    $('mach-cont-panel').classList.add('hidden');
-  }
-
-  async function loadContainers() {
-    const id = S.cont;
-    const data = await api(`/api/machines/${enc(id)}/containers`);
-    if (S.cont !== id) return;
-    S.containers = data.containers || [];
-    const on = S.containers.filter((c) => c.state === 'running').length;
-    $('mach-cont-msg').textContent = `${on} kører, ${S.containers.length - on} er stoppet`;
-    renderContainers();
-  }
-
-  async function showContainers(id) {
-    if (S.cont !== id) { S.containers = []; $('mach-containers').replaceChildren(); $('mach-search').value = ''; }
-    S.cont = id;
-    $('mach-cont-title').textContent = `Containere på ${machine(id)?.name || id}`;
-    $('mach-cont-msg').textContent = 'Henter …';
-    $('mach-cont-panel').classList.remove('hidden');
-    $('mach-cont-title').focus();
-    $('mach-cont-panel').scrollIntoView({ block: 'start' });
-    try { await loadContainers(); } catch (e) { $('mach-cont-msg').textContent = e.message; }
-  }
-
-  function containerRow(c) {
-    const base = `/api/machines/${enc(S.cont)}/containers/${enc(c.name)}`;
-    const o = (k) => ({ key: `${k} ${c.name}`, name: c.name });
-    const run = async (action) => {
-      await api(`${base}/action`, { action });
-      await loadContainers();
+  function openContainers(id) {
+    let all = null, find = '';
+    const list = el('div', ''), msg = note('Henter …', 'soft');
+    const load = async () => {
+      all = (await api(`/api/machines/${enc(id)}/containers`)).containers || [];
+      const on = all.filter((c) => c.state === 'running').length;
+      msg.textContent = `${on} kører, ${all.length - on} er stoppet.`;
+      paint();
     };
-    const sure = (action, verb, text) => button(verb, () => ask(`${verb} ${c.name}?`, text, verb, async (ui) => { ui.say('Øjeblik …', 'work'); await run(action); }), o(action));
-    const actions = [button('Log', async () => {
-      const data = await api(`${base}/logs?tail=300`);
-      const pre = el('pre', 'log-pre', data.logs || 'Loggen er tom.');
-      pre.tabIndex = 0;
-      dialog(`Log fra ${c.name}`, { wide: true }).body.append(pre);
-      pre.scrollTop = pre.scrollHeight;
-    }, o('log'))];
-    if (c.state === 'running' && machine(S.cont)?.kind !== 'unraid') actions.push(button('Terminal', () => openTerminal(`/api/machines/${enc(S.cont)}/terminal`, { container: c.name }), o('cterm')));
-    if (!c.self) {
-      actions.push(...(c.state === 'running'
-        ? [sure('restart', 'Genstart', 'Den er væk et øjeblik, mens den starter igen.'), sure('stop', 'Stop', 'Den kører ikke, før du starter den igen.')]
-        : [button('Start', () => run('start'), o('start'))]));
-    }
-    return el('div', 'list-row mach-row', el('div', 'mach-row-text', el('div', 'card-title', c.name), el('div', 'mach-facts', `${c.status} · ${c.image}`)), el('div', 'mach-actions', ...actions));
+    const paint = () => all && ui.draw(list, [find, all], () => {
+      const shown = all.filter((c) => !find || `${c.name} ${c.image}`.toLowerCase().includes(find));
+      return shown.length ? ui.list(...shown.map((c) => row({ dot: c.state === 'running' ? 'ok' : 'off', title: c.name, sub: c.status, run: () => openContainer(id, c, load) }))) : ui.empty('box', find ? 'Ingen containere passer på det, du har skrevet.' : 'Der er ingen containere på maskinen.');
+    });
+    ui.sheet({ title: `Containere på ${machine(id).name}`, body: el('div', '', ui.search('Søg i containere', (q) => { find = q; paint(); }), msg, list) });
+    load().catch((e) => { msg.textContent = e.message; });
   }
 
-  function renderContainers() {
-    const q = $('mach-search').value.trim().toLowerCase();
-    sync($('mach-containers'), S.containers.filter((c) => !q || `${c.name} ${c.image}`.toLowerCase().includes(q)),
-      { id: (c) => c.name, sig: (c) => JSON.stringify([S.cont, c]), build: containerRow });
+  function openContainer(id, c, reload) {
+    const base = `/api/machines/${enc(id)}/containers/${enc(c.name)}`, on = c.state === 'running';
+    const run = async (action) => { await api(`${base}/action`, { action }); me.close(); await reload(); };
+    const sure = (action, yes, text) => () => ask({ title: `${yes} ${c.name}?`, text, yes, submit: async (f) => { f.say('Øjeblik …', 'work'); await run(action); } });
+    const me = ui.sheet({ title: c.name, body: el('div', '', note(`${c.status} · ${c.image}`, 'soft'), group('', [
+      row({ icon: 'log', title: 'Se, hvad den har skrevet', run: async () => ui.showLog(c.name, (await api(`${base}/logs?tail=300`)).logs) }),
+      on && machine(id)?.kind !== 'unraid' && row({ icon: 'terminal', title: 'Terminal', run: async () => { await openTerminal(`/api/machines/${enc(id)}/terminal`, { container: c.name }); me.close(); } }),
+      !c.self && on && row({ icon: 'refresh', title: 'Genstart', arrow: false, run: sure('restart', 'Genstart', 'Den er væk et øjeblik, mens den starter igen.') }),
+      !c.self && on && row({ icon: 'stop', title: 'Stop', arrow: false, run: sure('stop', 'Stop', 'Den kører ikke, før du starter den igen.') }),
+      !c.self && !on && row({ icon: 'play', title: 'Start', arrow: false, run: () => run('start') }),
+    ].filter(Boolean))) });
   }
 
   // --- Opdatering, kun mens siden kan ses ---
@@ -876,7 +651,8 @@
         S.machines = data.machines || [];
         S.local = data.local || {};
       }
-      $('mach-status').classList.add('hidden');
+      status.textContent = '';
+      ui.setValue('machines', String(S.machines.length || 'Ingen'));
       renderMachines();
       renderVms();
       await Promise.all(hosts().filter((m) => m.online).map(async (m) => {
@@ -889,8 +665,8 @@
         if (mine === run) renderVms();
       }));
     } catch (e) {
-      $('mach-status').textContent = e.message;
-      $('mach-status').classList.remove('hidden');
+      status.textContent = e.message;
+      if (!S.machines) own.replaceChildren();
     }
     if (mine !== run) return;
     S.screen?.update();
@@ -899,18 +675,7 @@
     timer = setTimeout(loop, pending ? 4000 : 15000);
   }
 
-  $('mach-vm-new').dataset.key = 'new vm';
-  $('mach-add').dataset.key = 'add';
-  $('mach-local').dataset.key = 'local';
-  $('mach-vm-new').addEventListener('click', newVm);
-  $('mach-add').addEventListener('click', () => addMachine());
-  $('mach-local').addEventListener('click', useLocal);
-  $('mach-cont-close').addEventListener('click', () => { const id = S.cont; hideContainers(); focusKey(`cont ${id}`); });
-  $('mach-search').addEventListener('input', renderContainers);
   document.addEventListener('visibilitychange', loop);
-  let shown = false;
-  new MutationObserver(() => {
-    const now = page.classList.contains('active');
-    if (now !== shown) { shown = now; if (now) loop(); else { closeMenu(); clearTimeout(timer); } }
-  }).observe(page, { attributes: true, attributeFilter: ['class'] });
+  ui.head('machines', () => ({ actions: [ui.round('Tilføj maskine', 'plus', () => addMachine())] }));
+  ui.onView('machines', loop);
 })();

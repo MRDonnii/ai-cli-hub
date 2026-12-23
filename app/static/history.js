@@ -1,168 +1,72 @@
+// Alle samtaler: også dem, der er ført i terminalen eller i Claude-appen. Tryk på en for at fortsætte den her.
 (() => {
-  const $ = (id) => document.getElementById(id);
+  const ui = window.__ui;
+  const { $, api, el, row, group } = ui;
+  const SOURCES = [['all', 'Alle'], ['claude-primary', 'Claude'], ['claude-secondary', 'Claude (konto 2)'], ['codex', 'ChatGPT'], ['codex-2', 'ChatGPT (konto 2)'], ['agy', 'Gemini']];
+  let source = 'all', find = '', counts = {}, items = [], asked = 0;
 
-  const histState = {
-    source: 'all',
-    q: '',
-    counts: {},
-    items: [],
-  };
+  const chips = el('div', 'u-chips'), listBox = el('div', '');
+  chips.setAttribute('role', 'group');
+  chips.setAttribute('aria-label', 'Vis samtaler fra');
+  const more = ui.button('Læg de 20 nyeste ind i hubben', async () => {
+    const r = await api('/api/history/import-recent', { source, limit: 20 });
+    ui.toast(`${r.imported} ${r.imported === 1 ? 'samtale er' : 'samtaler er'} lagt ind.${r.skipped ? ` ${r.skipped} var her i forvejen.` : ''}`);
+    const { chats = [] } = await api('/api/chats');
+    if ($('nav-chat-count')) $('nav-chat-count').textContent = chats.length;
+  }, { cls: 'full' });
+  $('history-box').append(ui.search('Søg i alle samtaler', (q) => { find = q; load().catch(failed); }), chips, listBox, more);
+  listBox.append(ui.loading());
 
-  async function api(path, opts = {}) {
-    const res = await fetch(path, {
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
-      ...opts,
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
-    return data;
+  async function resume(uid) {
+    const { chat } = await api('/api/history/import', { uid });
+    if (window.__mobile) return window.__mobile.openChat(chat.id);
+    document.querySelector('.nav-item[data-view="chat"]').click();
+    setTimeout(() => window.__openChat(chat.id), 80);
   }
 
-  function esc(str) {
-    return String(str ?? '').replace(/[&<>"']/g, (c) => ({
-      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-    }[c]));
+  function dayName(it) {
+    if (!it.updated_at) return 'Uden dato';
+    const gap = -ui.dayGap(new Date(it.updated_at * 1000));
+    return gap <= 0 ? 'I dag' : gap === 1 ? 'I går' : gap < 7 ? 'Seneste uge' : gap < 31 ? 'Seneste måned' : 'Tidligere';
   }
-
-  function fmtDate(ts) {
+  // Dagen står over rækkerne, så her er klokkeslættet nok i dag og i går
+  function whenShort(ts) {
     if (!ts) return '';
-    try {
-      return new Date(ts * 1000).toLocaleString('da-DK', {
-        day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'
-      });
-    } catch { return ''; }
+    const d = new Date(ts * 1000), gap = -ui.dayGap(d);
+    return gap < 2 ? ui.clock(d) : gap < 7 ? d.toLocaleDateString('da-DK', { weekday: 'long' }) : d.toLocaleDateString('da-DK', { day: 'numeric', month: 'short' });
   }
-
-  const SOURCES = [
-    ['all', 'Alle'],
-    ['agy', 'Antigravity'],
-    ['claude-primary', 'Claude (Primary)'],
-    ['claude-secondary', 'Claude (Secondary)'],
-    ['codex', 'Codex (Primary)'],
-    ['codex-2', 'Codex (Secondary)'],
-  ];
-
-  function renderFilters() {
-    const el = $('hist-filters');
-    if (!el) return;
-    el.innerHTML = SOURCES.map(([id, label]) => `
-      <button type="button" class="skill-chip ${histState.source === id ? 'active' : ''}" onclick="window.__histSource('${id}')">
-        ${esc(label)} <span>(${histState.counts[id] || 0})</span>
-      </button>
-    `).join('');
-  }
-
-  function renderList() {
-    const el = $('hist-list');
-    if (!el) return;
-    if (!histState.items.length) {
-      el.innerHTML = '<div class="muted">Ingen samtaler fundet for dette filter.</div>';
-      return;
-    }
-    el.innerHTML = histState.items.map((it) => `
-      <div class="list-row">
-        <div style="min-width:0;flex:1;">
-          <div class="card-title">
-            <span style="color:${esc(it.color)}">●</span> ${esc(it.title)}
-          </div>
-          <div class="muted" style="margin-top:2px;">
-            <span class="badge badge-muted">${esc(it.provider_label)}</span>
-            · ${esc(fmtDate(it.updated_at))} · ${esc(it.cwd)}
-          </div>
-        </div>
-        <button class="btn btn-primary btn-sm" onclick="window.__resumeHistory('${esc(it.uid)}', this)">
-          💬 Åbn &amp; fortsæt
-        </button>
-      </div>
-    `).join('');
-  }
-
-  async function loadHistory(refresh = false) {
-    const params = new URLSearchParams({
-      source: histState.source,
-      q: histState.q,
-      limit: '100',
-      refresh: refresh ? 'true' : 'false',
+  function paint() {
+    ui.draw(chips, [source, counts], () => SOURCES.filter(([id]) => id === 'all' || id === source || counts[id]).map(([id, name]) => {
+      const b = el('button', '', name);
+      b.type = 'button';
+      b.setAttribute('aria-pressed', String(id === source));
+      b.title = `${counts[id] || 0} samtaler`;
+      b.addEventListener('click', () => { source = id; paint(); load().catch(failed); });
+      return b;
+    }));
+    more.hidden = !items.length || Boolean(find);
+    ui.draw(listBox, [find, items], () => {
+      if (!items.length) return ui.empty('history', find ? 'Ingen samtaler passer på det, du har skrevet.' : 'Her kommer dine samtaler, også dem fra terminalen.');
+      const days = new Map();
+      items.forEach((it) => days.set(dayName(it), [...(days.get(dayName(it)) || []), it]));
+      return [...days].map(([name, list]) => group(name, list.map((it) => row({
+        color: it.color, title: it.title, sub: [ui.shortAgent(it.provider_label), ui.folderName(it.cwd)].filter(Boolean).join(' · '),
+        value: whenShort(it.updated_at), arrow: false, run: () => resume(it.uid),
+      }))));
     });
-    const data = await api(`/api/history?${params.toString()}`);
-    histState.counts = data.counts || {};
-    histState.items = data.items || [];
-    const navPill = $('nav-hist-count');
-    if (navPill) navPill.textContent = histState.counts.all || 0;
-    renderFilters();
-    renderList();
   }
 
-  window.__histSource = (src) => {
-    histState.source = src;
-    loadHistory(false);
-  };
-
-  window.__resumeHistory = async (uid, btn) => {
-    if (btn) { btn.disabled = true; btn.textContent = 'Indlæser...'; }
-    try {
-      const res = await api('/api/history/import', {
-        method: 'POST',
-        body: JSON.stringify({ uid }),
-      });
-      const navChat = document.querySelector('.nav-item[data-view="chat"]');
-      if (navChat) navChat.click();
-      setTimeout(() => {
-        if (window.__openChat) window.__openChat(res.chat.id);
-      }, 80);
-    } catch (err) {
-      alert(`Kunne ikke åbne samtale: ${err.message}`);
-    } finally {
-      if (btn) { btn.disabled = false; btn.textContent = '💬 Åbn & fortsæt'; }
-    }
-  };
-
-  let searchTimer = null;
-  $('hist-search')?.addEventListener('input', (e) => {
-    histState.q = e.target.value || '';
-    clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => loadHistory(false), 200);
-  });
-
-  $('hist-refresh-btn')?.addEventListener('click', () => loadHistory(true));
-
-  $('hist-bulk-btn')?.addEventListener('click', async () => {
-    const btn = $('hist-bulk-btn');
-    btn.disabled = true;
-    btn.textContent = 'Importerer...';
-    try {
-      const res = await api('/api/history/import-recent', {
-        method: 'POST',
-        body: JSON.stringify({ source: histState.source, limit: 20 }),
-      });
-      $('hist-msg').textContent = `Importerede ${res.imported} samtaler til Chat-Agent (${res.skipped} fandtes allerede).`;
-      // Opdatér chat-tæller
-      const navChat = document.querySelector('.nav-item[data-view="chat"]');
-      if (navChat) {
-        const cdata = await api('/api/chats');
-        const pill = $('nav-chat-count');
-        if (pill) pill.textContent = (cdata.chats || []).length;
-      }
-    } catch (err) {
-      $('hist-msg').textContent = `Fejl: ${err.message}`;
-    } finally {
-      btn.disabled = false;
-      btn.textContent = 'Importér seneste 20 til Chat-Agent';
-    }
-  });
-
-  document.querySelectorAll('.nav-item').forEach((b) => {
-    b.addEventListener('click', () => {
-      if (b.dataset.view === 'history') loadHistory(false);
-    });
-  });
-
-  const obs = new MutationObserver(() => {
-    if (!$('app-shell')?.classList.contains('hidden')) {
-      loadHistory(false).catch(() => {});
-      obs.disconnect();
-    }
-  });
-  if ($('app-shell')) obs.observe($('app-shell'), { attributes: true, attributeFilter: ['class'] });
+  async function load(refresh = false) {
+    const mine = ++asked;
+    const d = await api(`/api/history?${new URLSearchParams({ source, q: find, limit: '100', refresh: String(refresh) })}`);
+    if (mine !== asked) return; // der er søgt på noget andet imens
+    counts = d.counts || {};
+    items = d.items || [];
+    if ($('nav-hist-count')) $('nav-hist-count').textContent = counts.all || 0;
+    paint();
+  }
+  const failed = (e) => { ui.draw(listBox, `fejl${e.message}`, () => ui.note(e.message, 'bad')); };
+  ui.head('history', () => ({ actions: [ui.round('Hent igen', 'refresh', () => load(true))] }));
+  ui.onView('history', () => load().catch(failed));
+  window.addEventListener('aihub-login', () => load().catch(() => {}));
 })();

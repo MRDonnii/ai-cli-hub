@@ -1,16 +1,6 @@
 (() => {
-  const $ = (id) => document.getElementById(id);
-
-  async function api(path, opts = {}) {
-    const res = await fetch(path, {
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
-      ...opts,
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
-    return data;
-  }
+  const ui = window.__ui;
+  const { $, api } = ui;
 
   function esc(str) {
     return String(str ?? '').replace(/[&<>"']/g, (c) => ({
@@ -36,13 +26,13 @@
     } catch {}
   }
 
-  window.__notifyTaskDone = () => playDoneChime();
+  window.__notifyTaskDone = () => { if (ui.chime()) playDoneChime(); }; // slås fra under Stemme
 
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') $('preview-modal')?.classList.add('hidden');
   });
 
-  // ==================== 3. FIL-BROWSER & KODEFREMVISER I HØJRE SKUFFE ====================
+  // ==================== 2. FIL-BROWSER & KODEFREMVISER I HØJRE SKUFFE ====================
   let curSubpath = '';
   let curViewingFile = null;
 
@@ -51,18 +41,18 @@
     curSubpath = subpath;
     const box = $('fb-entries');
     if (!box) return;
-    box.innerHTML = '<div class="muted">Indlæser filer...</div>';
+    box.innerHTML = '<div class="muted">Henter filer …</div>';
     try {
       const res = await api(`/api/files/list?cwd=${encodeURIComponent(cwd)}&subpath=${encodeURIComponent(subpath)}`);
       let html = '';
       if (res.subpath) {
-        html += `<div class="git-file-row" data-rel="${esc(res.parent)}" onclick="window.__fbOpenDir(this.dataset.rel)"><span>⬆️</span><span>.. (${esc(res.subpath)})</span></div>`;
+        html += `<div class="git-file-row" data-rel="${esc(res.parent)}" onclick="window.__fbOpenDir(this.dataset.rel)">${ui.icon('back').outerHTML}<span>${esc(res.subpath)}</span></div>`;
       }
       html += (res.entries || []).map((e) => e.is_dir
-        ? `<div class="git-file-row" data-rel="${esc(e.rel)}" onclick="window.__fbOpenDir(this.dataset.rel)"><span>📁</span><span>${esc(e.name)}</span></div>`
-        : `<div class="git-file-row" data-rel="${esc(e.rel)}" onclick="window.__fbOpenFile(this.dataset.rel)"><span>📄</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(e.name)}</span></div>`
+        ? `<div class="git-file-row" data-rel="${esc(e.rel)}" onclick="window.__fbOpenDir(this.dataset.rel)">${ui.icon('folder').outerHTML}<span>${esc(e.name)}</span></div>`
+        : `<div class="git-file-row" data-rel="${esc(e.rel)}" onclick="window.__fbOpenFile(this.dataset.rel)">${ui.icon('file').outerHTML}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(e.name)}</span></div>`
       ).join('');
-      box.innerHTML = html || '<div class="muted">Tom mappe</div>';
+      box.innerHTML = html || '<div class="muted">Mappen er tom.</div>';
     } catch (err) {
       box.innerHTML = `<div class="error-box">${esc(err.message)}</div>`;
     }
@@ -78,7 +68,7 @@
       $('fb-viewer-pre').textContent = res.content;
       $('fb-viewer-wrap').classList.remove('hidden');
     } catch (err) {
-      alert(err.message);
+      ui.toast(err.message, true);
     }
   };
 
@@ -101,7 +91,7 @@
     });
   });
 
-  // ==================== 4. LIVE HTML/SVG PREVIEW (ARTIFACTS) ====================
+  // ==================== 3. LIVE HTML/SVG PREVIEW (ARTIFACTS) ====================
   window.__previewCode = (btn) => {
     const code = btn.closest('.code-wrap').querySelector('code')?.textContent || '';
     const frame = $('preview-frame');
@@ -110,14 +100,14 @@
   };
   $('preview-close-btn')?.addEventListener('click', () => $('preview-modal')?.classList.add('hidden'));
 
-  // ==================== 5. EKSPORTÉR SAMTALE (MARKDOWN) ====================
+  // ==================== 4. EKSPORTÉR SAMTALE (MARKDOWN) ====================
   $('chat-export-btn')?.addEventListener('click', () => {
     const cid = window.__getActiveChatId ? window.__getActiveChatId() : null;
-    if (!cid) { alert('Vælg en samtale først.'); return; }
+    if (!cid) { ui.toast('Vælg en samtale først.'); return; }
     window.open(`/api/chats/${cid}/export`, '_blank');
   });
 
-  // ==================== 6. LOCAL PC CONTROL COMPANION STATUS & SKÆRMBILLEDE ====================
+  // ==================== 5. LOCAL PC CONTROL COMPANION STATUS & SKÆRMBILLEDE ====================
   async function pollCompanions() {
     try {
       const data = await api('/api/companions');
@@ -128,7 +118,7 @@
         const c = list[0];
         if (badge) {
           badge.classList.remove('hidden');
-          badge.textContent = `🖥️ ${c.name} ${c.control_enabled ? '· Kontrol TIL' : '· Kun visning'}`;
+          badge.textContent = `${c.name} · ${c.control_enabled ? 'må styres' : 'kan kun ses'}`;
         }
         ssBtn?.classList.remove('hidden');
       } else {
@@ -142,30 +132,24 @@
     const btn = $('chat-pc-screen-btn');
     let cid = window.__getActiveChatId ? window.__getActiveChatId() : null;
     if (!cid) {
-      const created = await api('/api/chats', { method: 'POST', body: JSON.stringify({ provider: $('chat-provider')?.value || 'claude-primary' }) });
+      const created = await api('/api/chats', { provider: $('chat-provider')?.value || 'claude-primary' });
       cid = created.chat.id;
       if (window.__openChat) await window.__openChat(cid);
     }
     btn.disabled = true;
     try {
-      const res = await api('/api/companions/auto/screenshot', {
-        method: 'POST',
-        body: JSON.stringify({ chat_id: cid }),
-      });
+      const res = await api('/api/companions/auto/screenshot', { chat_id: cid });
       if (window.__pushChatAttachment) window.__pushChatAttachment(res.attachment);
     } catch (err) {
-      alert(`Skærmbillede fejlede: ${err.message}`);
+      ui.toast(`Der kunne ikke tages et billede. ${err.message}`, true);
     } finally {
       btn.disabled = false;
     }
   });
 
-  const obs = new MutationObserver(() => {
-    if (!$('app-shell')?.classList.contains('hidden')) {
-      pollCompanions();
-      setInterval(() => { if (!document.hidden) pollCompanions(); }, 10000);
-      obs.disconnect();
-    }
+  let timer;
+  window.addEventListener('aihub-login', () => {
+    pollCompanions();
+    timer ||= setInterval(() => { if (!document.hidden) pollCompanions(); }, 10000);
   });
-  if ($('app-shell')) obs.observe($('app-shell'), { attributes: true, attributeFilter: ['class'] });
 })();
