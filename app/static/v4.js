@@ -23,6 +23,7 @@
       gain.connect(ctx.destination);
       osc.start();
       osc.stop(ctx.currentTime + 0.26);
+      osc.onended = () => ctx.close().catch(() => {}); // ellers bliver der én mere åben for hvert svar
     } catch {}
   }
 

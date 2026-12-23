@@ -300,8 +300,8 @@
   .shell .chat-messages { overscroll-behavior:contain; }
   .shell.kbd .chat-composer-wrap { padding-bottom:8px; }
 }
-/* Smal telefon midt i et svar: modellens navn er vigtigere end mikrofonen */
-@media (max-width:420px) { .shell .composer-shell:has(#chat-stop-btn:not(.hidden)):has(#chat-input:not(:placeholder-shown)) #chat-voice-btn { display:none; } }
+/* Smal telefon, når man skriver videre midt i et svar: mikrofonen skal være der, så modellens navn må vente */
+@media (max-width:430px) { .shell .composer-shell:has(#chat-stop-btn:not(.hidden)):has(#chat-input:not(:placeholder-shown)) .sh-chip-wrap { display:none; } }
 @media (prefers-reduced-motion:reduce) { .shell * { transition:none !important; animation:none !important; } }
 
 /* Rester af det gamle blå udseende */
