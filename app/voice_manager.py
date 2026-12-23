@@ -124,7 +124,7 @@ def prewarm_whisper_model() -> None:
         pass
 
 
-def transcribe_audio_bytes(data: bytes, filename: str = "voice.webm", language: str = "da", before: str = "") -> dict[str, Any]:
+def transcribe_audio_bytes(data: bytes, filename: str = "voice.webm", language: str = "da", before: str = "", words: list[str] | None = None) -> dict[str, Any]:
     """before: det, der blev sagt lige inden, så sætningen fortsætter i stedet for at begynde forfra."""
     if not data:
         raise ValueError("Tom lydfil")
@@ -134,7 +134,10 @@ def transcribe_audio_bytes(data: bytes, filename: str = "voice.webm", language: 
     lang = (language or "da").strip().lower() or None
     if lang == "auto":
         lang = None
-    prompt = " ".join(filter(None, (WHISPER_INITIAL_PROMPT if lang == "da" else "", before.strip()))) or None
+    known = WHISPER_INITIAL_PROMPT if lang == "da" else ""
+    if own := ", ".join(words or [])[:300]:  # der er kun plads til lidt
+        known = f"{known} {own}.".strip()
+    prompt = " ".join(filter(None, (known, before.strip()))) or None
 
     tmp_path: str | None = None
     try:

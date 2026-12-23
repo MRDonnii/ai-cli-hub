@@ -75,6 +75,11 @@
     const keep = [];
     const hold = (html) => `\x01${keep.push(html) - 1}\x01`;
     let out = txt.replace(/`([^`]+)`/g, (_, c) => hold(`<code>${c}</code>`));
+    // ![navn](side) er et fund: hubben finder billedet på siden.
+    out = out.replace(/!\[([^\]]*)\]\((https?:\/\/(?:[^\s()\x01]|\([^\s()\x01]*\))+)\)/g, (_, t, u) => {
+      const real = u.replace(/&amp;/g, '&').replace(/&#39;/g, "'"), site = u.replace(/^https?:\/\/(?:www\.)?/, '').replace(/[/?#].*$/, '');
+      return hold(`<a class="goods" href="${u}" target="_blank" rel="noopener"><span class="goods-pic"><img src="/api/picture?url=${encodeURIComponent(real)}" alt="" loading="lazy"></span><span class="goods-t">${t.replace(/\x01\d+\x01/g, '') || site}</span><span class="goods-s">${site}</span></a>`);
+    });
     out = out.replace(/\[([^\]]+)\]\((https?:\/\/(?:[^\s()\x01]|\([^\s()\x01]*\))+)\)/g, (_, t, u) => hold(`<a href="${u}" target="_blank" rel="noopener">${t}</a>`));
     out = out.replace(/https?:\/\/[^\s<\x01]+/g, (m) => {
       const url = m.replace(/(?:&(?:quot|gt|lt|#39);|[.,;:!?)\]*])+$/, '');
@@ -154,7 +159,11 @@
       }
       const p = [];
       do { p.push(renderInline(lines[i])); i += 1; } while (i < lines.length && !special(i));
-      out.push(`<p>${p.join('<br>')}</p>`);
+      // Fund på linjer for sig selv står side om side.
+      if (p.every((x) => /^\s*(?:<a class="goods"(?:(?!<\/a>).)*<\/a>\s*)+$/.test(x))) {
+        const last = out[out.length - 1];
+        if (last?.startsWith('<div class="goods-row">')) out[out.length - 1] = `${last.slice(0, -6)}${p.join('')}</div>`; else out.push(`<div class="goods-row">${p.join('')}</div>`);
+      } else out.push(`<p>${p.join('<br>')}</p>`);
     }
     return out.join('');
   }
@@ -173,6 +182,10 @@
   }
   renderMarkdown.forget = () => written.clear();
   window.__markdown = renderMarkdown;
+  // Har siden intet billede, er kortet bare et link.
+  document.addEventListener('error', (e) => { if (e.target.matches?.('.goods img')) e.target.closest('.goods').classList.add('bare'); }, true);
+  // Et bredt billede fylder kortet ud. En vare på hvid bund vises hel.
+  document.addEventListener('load', (e) => { if (e.target.matches?.('.goods img')) e.target.classList.toggle('wide', e.target.naturalWidth > e.target.naturalHeight * 1.5); }, true);
 
   function markdownHtml(text) {
     // De tre tegn bruges internt til at holde pladsen for kode og links, så de må aldrig komme udefra.

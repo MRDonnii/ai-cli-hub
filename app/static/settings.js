@@ -495,6 +495,46 @@
     el('div', 'u-card u-hero', el('h2', '', 'Tal i stedet for at skrive'), note('Tryk på mikrofonen i skrivefeltet, og sig det, du vil. Hubben skriver det ned på dansk, mens du taler.', 'soft'), heard, el('div', 'u-btns', tryBtn)),
     group('Lyd', [row({ icon: 'bell', title: 'Lille lyd, når et svar er klar', on: chime, onToggle: (on) => { chime = on; try { localStorage.setItem('aihub_chime', on ? '1' : '0'); } catch {} if (on) window.__notifyTaskDone?.(); } })], 'Lyden kommer kun, mens hubben er åben.'),
   );
+  // Hvem der skriver det sagte ned
+  const listenBox = el('div', ''), WHO = { hub: 'Hubben selv', gemini: 'Google', openai: 'OpenAI' };
+  const KEYS = { gemini: 'https://aistudio.google.com/apikey', openai: 'https://platform.openai.com/api-keys' };
+  let listen = null, wants = '';
+  voiceBox.append(listenBox);
+  const setListen = async (body, path = '/api/listen', method = 'PUT') => { listen = await api(path, body, method); paintListen(); };
+  function paintListen() {
+    const at = wants || listen.engine, pick = el('div', 'push-choice');
+    pick.setAttribute('role', 'group');
+    pick.setAttribute('aria-label', 'Hvem skriver det ned');
+    for (const [id, name] of Object.entries(WHO)) {
+      const b = el('button', '', name);
+      b.type = 'button';
+      b.setAttribute('aria-pressed', String(id === at));
+      b.onclick = () => { const has = id === 'hub' || listen.set.includes(id); wants = has ? '' : id; if (has) setListen({ engine: id }).catch((e) => ui.toast(e.message, true)); else paintListen(); };
+      pick.append(b);
+    }
+    const parts = [el('h2', '', 'Hvem skriver det ned?'), pick];
+    if (wants) {
+      const form = el('form', 'vc-gem-row'), key = el('input', 'input'), link = el('a', '', wants === 'gemini' ? 'Hent en gratis nøgle hos Google' : 'Hent en nøgle hos OpenAI');
+      Object.assign(link, { href: KEYS[wants], target: '_blank', rel: 'noopener' });
+      Object.assign(key, { type: 'password', placeholder: 'Sæt nøglen ind', autocomplete: 'off', spellcheck: false });
+      key.setAttribute('aria-label', `Nøgle fra ${WHO[wants]}`);
+      const save = ui.button('Gem', async () => { if (!key.value.trim()) { key.focus(); return; } const engine = wants; await setListen({ engine, key: key.value.trim() }); wants = ''; paintListen(); ui.toast(`${WHO[engine]} skriver nu det ned, du siger`); }, { cls: 'lead' });
+      form.addEventListener('submit', (e) => { e.preventDefault(); save.click(); });
+      save.type = 'button';
+      form.append(key, save);
+      const text = note('', 'soft');
+      text.append(link, wants === 'gemini' ? '. Det, du siger, sendes til Google. Med en gratis nøgle må de bruge det til at forbedre deres tjenester.' : '. Det, du siger, sendes til OpenAI og koster ca. 3 øre i minuttet. Det er ikke med i dit ChatGPT-abonnement.');
+      parts.push(text, form);
+    } else if (at === 'hub') parts.push(note('Lyden bliver i huset, og det går hurtigst. Google og OpenAI kan være bedre til svære ord og navne, men kræver en nøgle.', 'soft'));
+    else parts.push(note(`Du ser stadig teksten, mens du taler. ${WHO[at]} skriver den pænt, når du holder en pause. Svarer de ikke, tager hubben over.`, 'soft'), el('div', 'u-btns', ui.button('Fjern nøglen', () => setListen(undefined, `/api/listen/${at}`, 'DELETE'), {})));
+    const own = el('textarea', 'input vc-words'), label = el('label', 'vc-words-t', 'Navne og ord, den skal kende');
+    own.id = 'vc-words'; label.htmlFor = own.id;
+    Object.assign(own, { value: listen.words, rows: 2, placeholder: 'Skriv dem med komma imellem', maxLength: 4000 });
+    own.addEventListener('change', () => setListen({ words: own.value }).then(() => ui.toast('Ordene er gemt')).catch((e) => ui.toast(e.message, true)));
+    parts.push(label, own);
+    listenBox.replaceChildren(el('div', 'u-card vc-listen', ...parts));
+  }
+  ui.onView('voice', () => { api('/api/listen').then((s) => { listen = s; paintListen(); }).catch(() => {}); });
   async function tryVoice(b) {
     if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) throw new Error(window.isSecureContext ? 'Denne browser kan ikke optage lyd.' : 'Mikrofonen virker kun, når siden åbnes med en adresse, der begynder med https.');
     const label = b.lastChild;
@@ -512,7 +552,7 @@
       label.textContent = 'Skriver det ned …';
       const type = rec.mimeType || 'audio/webm', data = new FormData();
       data.append('file', new Blob(chunks, { type }), `prove.${type.includes('mp4') ? 'mp4' : 'webm'}`);
-      const res = await fetch('/api/voice/transcribe', { method: 'POST', credentials: 'same-origin', body: data });
+      const res = await fetch('/api/voice/transcribe?final=true', { method: 'POST', credentials: 'same-origin', body: data });
       const text = res.ok ? String((await res.json()).text || '').trim() : '';
       if (!res.ok) throw new Error('Det kunne ikke skrives ned. Prøv igen om lidt.');
       heard.textContent = text ? `»${text}«` : 'Der blev ikke hørt noget. Prøv at tale lidt tættere på.';

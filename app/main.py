@@ -65,7 +65,7 @@ from app.chat_manager import (
     update_chat_settings,
     upsert_chat_project,
 )
-from app import account_names, app_projects, branch, changes, claude_live, downloads, gallery, handover, machines_api, media, ollama_manager, prefs, push, putaway, raad, search, since, speech, tailscale_manager, vms, waiting, welcome
+from app import account_names, app_projects, branch, changes, claude_live, downloads, gallery, handover, listen, machines_api, media, ollama_manager, pictures, prefs, push, putaway, raad, search, since, speech, tailscale_manager, vms, waiting, welcome
 from app.companion_manager import (
     capture_companion_screenshot,
     close_logged_out,
@@ -474,6 +474,8 @@ app.include_router(tailscale_manager.router)
 app.include_router(ollama_manager.router)
 app.include_router(push.router)
 app.include_router(speech.router)
+app.include_router(listen.router)
+app.include_router(pictures.router)
 app.include_router(search.router)
 app.include_router(prefs.router)
 app.include_router(welcome.router)
@@ -893,6 +895,7 @@ async def api_voice_transcribe(
     file: UploadFile = File(...),
     language: str = "da",
     talk: bool = False,
+    final: bool = False,
     before: str = Form(""),
     _user: str = Depends(get_current_user),
 ):
@@ -901,8 +904,12 @@ async def api_voice_transcribe(
         raise HTTPException(status_code=400, detail="Ingen lyd modtaget")
     if len(data) > 25 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="Lydoptagelse er større end 25 MB")
+    name = file.filename or "voice.webm"
+    better = listen.ready()  # det færdige stykke kan skrives bedre end det, der vises undervejs
+    if final and (text := await listen.write(data, name)):
+        return {"text": speech.heard(text), "better": True}
     try:
-        result = await asyncio.to_thread(transcribe_audio_bytes, data, file.filename or "voice.webm", language, before[-300:])
+        result = {**await asyncio.to_thread(transcribe_audio_bytes, data, name, language, before[-300:], listen.words()), "better": better}
         return {**result, "text": speech.heard(result["text"])} if talk else result
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Transskription fejlede: {exc}")

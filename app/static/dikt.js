@@ -6,7 +6,8 @@
   const STEP = 0.055; // sekunder pr. streg i bølgen
   const SIGN = {
     no: '<path d="M6 6l12 12M18 6L6 18"/>',
-    yes: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+    yes: '<rect x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor" stroke="none"/>',
+    again: '<path d="M19 12a7 7 0 1 1-2.200-5.100M19 4v4h-4"/>',
     up: '<path d="M12 19V5.5M6 11.500l6-6 6 6"/>',
   };
   const make = (tag, cls, text) => { const e = document.createElement(tag); e.className = cls; if (text) e.textContent = text; return e; };
@@ -19,12 +20,12 @@
     b.onclick = run;
     return b;
   };
-  const wave = make('canvas', 'dk-wave'), clock = make('span', 'dk-time', '0:00'), word = make('span', 'dk-word');
+  const wave = make('canvas', 'dk-wave'), word = make('span', 'dk-word');
   word.setAttribute('role', 'status');
   const bar = make('div', 'dk-bar');
   const yes = knob('', 'Færdig', SIGN.yes, () => finish());
   const up = knob('dk-send', 'Send', SIGN.up, () => finish(true));
-  bar.append(knob('', 'Fortryd', SIGN.no, () => cancel()), wave, word, clock, yes, up);
+  bar.append(knob('', 'Fortryd', SIGN.no, () => cancel()), wave, word, yes, up);
   shell.append(bar);
 
   let now = null;
@@ -92,6 +93,7 @@
     word.textContent = { klar: 'Gør klar', slut: 'Skriver det sidste', fejl: 'Ingen forbindelse' }[state] || '';
     yes.title = state === 'fejl' ? 'Prøv igen' : 'Færdig';
     yes.setAttribute('aria-label', yes.title);
+    yes.firstChild.innerHTML = state === 'fejl' ? SIGN.again : SIGN.yes;
     if (!shell.classList.contains('dikt')) {
       me.hint = input.placeholder;
       shell.classList.add('dikt');
@@ -189,14 +191,14 @@
       put(me, all(me));
     }).catch(() => { if (me.seg === seg) me.fresh = true; }).finally(() => { if (me.asking === seg) me.asking = null; });
   }
-  // Stykket er færdigt. Er alt i det allerede skrevet, skal det ikke skrives igen.
+  // Stykket er færdigt. Er alt i det allerede skrevet, skal det kun skrives igen, når Google eller OpenAI kan gøre det bedre.
   function cut(me) {
-    const { seg } = me, done = me.known === seg && !me.fresh && !me.asking, at = me.sure.push(me.maybe) - 1;
+    const { seg } = me, done = !window.__lyd.better && me.known === seg && !me.fresh && !me.asking, at = me.sure.push(me.maybe) - 1;
     Object.assign(me, { seg: [], secs: 0, voiced: 0, silent: 0, fresh: false, asking: null, maybe: '' });
     if (!done) turn(me, at, window.__lyd.wav(seg, me.ctx.sampleRate));
   }
   function turn(me, at, sound) {
-    me.jobs.push(window.__lyd.write(sound, before(me, at)).then((text) => {
+    me.jobs.push(window.__lyd.write(sound, before(me, at), true).then((text) => {
       if (me.gone) return;
       me.sure[at] = text;
       put(me, all(me));
@@ -210,7 +212,7 @@
     const w = wave.clientWidth, h = wave.clientHeight, k = devicePixelRatio || 1;
     if (!w) return;
     if (wave.width !== Math.round(w * k) || wave.height !== Math.round(h * k)) { wave.width = Math.round(w * k); wave.height = Math.round(h * k); }
-    const g = wave.getContext('2d'), gap = 5, wide = 2.500, n = Math.ceil(w / gap) + 1;
+    const g = wave.getContext('2d'), gap = 6, wide = 3, n = Math.ceil(w / gap) + 1;
     g.setTransform(k, 0, 0, k, 0, 0);
     g.clearRect(0, 0, w, h);
     g.fillStyle = getComputedStyle(wave).color;
@@ -224,8 +226,6 @@
       if (g.roundRect) g.roundRect(x, (h - t) / 2, wide, t, wide / 2); else g.rect(x, (h - t) / 2, wide, t);
       g.fill();
     }
-    const s = Math.floor(me.total), text = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-    if (clock.textContent !== text) clock.textContent = text;
   }
 
   mic.addEventListener('click', start);

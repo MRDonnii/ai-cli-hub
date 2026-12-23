@@ -165,7 +165,7 @@
     from.connect(cut).connect(node).connect(ctx.destination); // selv er den tavs, men uden en udgang står den stille i nogle browsere
     return { node, from };
   }
-  window.__lyd = { tap: async (...a) => (await hear(...a)).node, wav: (...a) => wav(...a), write: (...a) => write(...a) };
+  window.__lyd = { tap: async (...a) => (await hear(...a)).node, wav: (...a) => wav(...a), write: (...a) => write(...a), better: false };
 
   async function openEar() {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
@@ -318,13 +318,15 @@
     }
     return new Blob([out], { type: 'audio/wav' });
   }
-  async function write(sound, before = '') {
+  async function write(sound, before = '', final = false) {
     for (let tries = 0; ; tries += 1) {
       const form = new FormData();
       form.append('file', sound, 'tale.wav');
       if (before) form.append('before', before);
       try {
-        return String((await (await call('/api/voice/transcribe?language=da&talk=true', { method: 'POST', body: form, signal: AbortSignal.timeout(60000) })).json()).text || '').trim();
+        const got = await (await call(`/api/voice/transcribe?language=da&talk=true${final ? '&final=true' : ''}`, { method: 'POST', body: form, signal: AbortSignal.timeout(60000) })).json();
+        window.__lyd.better = Boolean(got.better);
+        return String(got.text || '').trim();
       } catch (err) {
         if (tries > 1 || !(err instanceof TypeError || /HTTP 50[234]/.test(err.message))) throw err;
         await pause(700 * (tries + 1));

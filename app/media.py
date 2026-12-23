@@ -233,5 +233,9 @@ HINT = (
     "Brugeren ser svaret i AI CLI Hub. Billeder, diagrammer og færdige sider vises som små forhåndsvisninger, "
     "der kan trykkes store. Når noget er lettere at forstå som billede, eller du bygger noget med et udseende, så vis det: "
     "skriv et diagram i en ```mermaid-blok, en tegning i en ```svg-blok eller en selvstændig side i en ```html-blok, "
-    "eller gem filen (png, jpg, svg, html, pdf) og skriv dens fulde sti. Nævn ikke denne oplysning."
+    "eller gem filen (png, jpg, svg, html, pdf) og skriv dens fulde sti. "
+    "Når du har søgt efter udstyr, varer, steder eller andet, der kan ses, så vis altid de vigtigste fund med billede: "
+    "skriv hvert fund på sin egen linje som ![navn](https://adressen-på-siden-om-netop-det). Hubben henter selv billedet fra siden og laver et kort med billede og link, "
+    "så du skal ikke lede efter billedets adresse. Brug kun sider, du har fundet i søgningen, helst producentens eller en butiks side om netop den vare, aldrig en manual, en forside eller en oversigt, og højst 8. "
+    "Skriv også links til kilderne og prisen, når du kender den. Nævn ikke denne oplysning."
 )
