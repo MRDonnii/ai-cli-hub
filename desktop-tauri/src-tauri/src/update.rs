@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 use tauri::plugin::TauriPlugin;
-use tauri::{AppHandle, Manager, Url, Wry};
+use tauri::{AppHandle, Manager, Url, WebviewWindow, Wry};
 use tauri_plugin_updater::{Error, Update, UpdaterExt};
 
 pub const HOST: &str = "aihub-app.invalid";
@@ -83,7 +83,7 @@ pub fn plugin() -> TauriPlugin<Wry, tauri_plugin_updater::Config> {
 
 /// Tells the page which app it is shown in, and lets it ask for a check. Nothing else.
 pub fn page_script(app: &AppHandle) -> String {
-    let info = json!({ "version": app.package_info().version.to_string(), "platform": PLATFORM });
+    let info = json!({ "version": app.package_info().version.to_string(), "platform": PLATFORM, "links": true });
     format!(
         "Object.defineProperty(window, '__AIHUB_APP', {{ value: Object.freeze({{ ...{info}, check() {{ location.href = 'https://{HOST}/check'; }} }}) }});"
     )
@@ -116,6 +116,7 @@ pub fn allow_navigation(app: &AppHandle, url: &Url) -> bool {
         "/check" => check(&app, true),
         "/restart" => install_now(&app),
         "/later" => show(&app, None),
+        "/file-show" | "/file-ok" => crate::links::answer(&app, action == "/file-show"),
         "/download" => download(&app),
         _ => {}
     });
@@ -173,11 +174,21 @@ fn show(app: &AppHandle, view: Option<Value>) {
 
 fn draw(app: &AppHandle, view: &Option<Value>) {
     if let Some(win) = app.get_webview_window("main") {
-        let _ = win.eval(format!("({BOX_JS})({}, 'https://{HOST}/')", json!(view)));
+        draw_in(&win, view);
     }
 }
 
-fn message(title: &str, text: &str, buttons: &[(&str, &str)]) -> Option<Value> {
+pub fn draw_in(win: &WebviewWindow, view: &Option<Value>) {
+    let _ = win.eval(format!("({BOX_JS})({}, 'https://{HOST}/')", json!(view)));
+}
+
+/// Back to what the box showed before a message about a file. Often that is nothing.
+pub fn redraw(app: &AppHandle) {
+    let view = state(app).view.clone();
+    draw(app, &view);
+}
+
+pub fn message(title: &str, text: &str, buttons: &[(&str, &str)]) -> Option<Value> {
     Some(json!({ "title": title, "text": text, "buttons": buttons }))
 }
 

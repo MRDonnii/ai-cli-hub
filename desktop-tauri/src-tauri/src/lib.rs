@@ -1,3 +1,4 @@
+mod links;
 mod panel;
 mod quick;
 mod update;
@@ -82,6 +83,7 @@ pub fn run() {
         .plugin(update::plugin())
         .manage(update::Updates::default())
         .manage(quick::Quick::default())
+        .manage(links::Links::default())
         .manage(panel::Panel::default())
         .invoke_handler(tauri::generate_handler![get_server_url, set_server_url])
         .setup(|app| {
@@ -90,7 +92,7 @@ pub fn run() {
             // Vinduet laves her og ikke fra tauri.conf.json, så appen kan høre svarene fra opdateringsboksen.
             let conf = app.config().app.windows[0].clone();
             let nav_app = handle.clone();
-            let main = WebviewWindowBuilder::from_config(handle, &conf)?
+            let main = links::attach(WebviewWindowBuilder::from_config(handle, &conf)?, handle, "main")
                 .initialization_script(update::page_script(handle))
                 .on_navigation(move |url| update::allow_navigation(&nav_app, url))
                 .on_page_load(|win, load| {
