@@ -49,8 +49,14 @@ jobs:
           sed -i '' "s/\"version\": \"[^\"]*\"/\"version\": \"$BASE_VER\"/" src-tauri/tauri.conf.json
           sed -i '' "s/^version = \"[^\"]*\"/version = \"$BASE_VER\"/" src-tauri/Cargo.toml
           npx --yes @tauri-apps/cli@2 icon app-icon.png
-          npx --yes @tauri-apps/cli@2 build --target aarch64-apple-darwin --bundles dmg
-          npx --yes @tauri-apps/cli@2 build --target x86_64-apple-darwin --bundles dmg
+          # hdiutil on the build machine is sometimes busy, so try again
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            for try in 1 2 3; do
+              npx --yes @tauri-apps/cli@2 build --target "$target" --bundles dmg && break
+              [ "$try" = 3 ] && exit 1
+              sleep 15
+            done
+          done
           mkdir -p dist-upload
           for f in src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg; do
             cp "$f" "dist-upload/AI.CLI.Hub-${VER}-arm64-mac.dmg"
