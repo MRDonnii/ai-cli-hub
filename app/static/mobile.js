@@ -929,18 +929,19 @@
             const on = o.value === $('chat-provider').value;
             b.setAttribute('aria-pressed', String(on));
             if (on) b.append(svg('check'));
-            b.addEventListener('click', () => { setSelect('chat-provider', o.value); again(); });
+            b.addEventListener('click', () => { allModels = false; setSelect('chat-provider', o.value); again(); });
             return b;
           }));
           const left = content.querySelector('.mb-agents')?.scrollLeft;
           const options = [...$('chat-model').options];
-          const models = allModels || options.length < 6 ? options : options.filter((o, i) => i < 3 || o.selected);
+          const short = window.__shortModels($('chat-provider').value, options.map((o) => o.value), $('chat-model').value);
+          const models = allModels ? options : options.filter((o) => short.includes(o.value));
           content.replaceChildren(...[
             window.__husk?.picks(again),
             kinds,
             el('div', 'mb-group', el('h3', '', 'Hvem svarer'), agents),
             group('Model', ...models.map((o) => row({ text: o.textContent.replace(/^Claude (?=.)/, '').trim(), check: o.value === $('chat-model').value, run: () => { setSelect('chat-model', o.value); again(); } })),
-              models.length < options.length && row({ text: 'Flere modeller', quiet: true, run: () => { allModels = true; again(); } })),
+              short.length < options.length && row({ text: allModels ? 'Vis færre modeller' : 'Vis flere modeller', quiet: true, run: () => { allModels = !allModels; again(); } })),
             effortSlider(),
             ...ultracodeRow(again),
             group('', !chat && pickRow('shield', 'Tilladelser', 'chat-mode', again), pickRow('projects', 'Projekt', 'chat-project-sel', again), !chat && pickRow('folder', 'Mappe', 'chat-cwd', again)),

@@ -1011,6 +1011,19 @@
     renderMessages();
   });
   window.__repaint = () => { syncComposerControls(); renderMessages(); };
+  // Menuerne viser kun det nyeste af hver slags (Opus, Sonnet … / Astra, Sol … / Neon, Carbon …), standardvalget og det valgte.
+  // Listerne kommer med det nyeste først. Resten ligger bag "Vis flere modeller".
+  window.__shortModels = (pid, ids, chosen) => {
+    const info = providerInfo(pid) || {}, kinds = new Set(), short = new Set([info.default_model, chosen]);
+    for (const id of ids) {
+      const kind = String(id).toLowerCase().replace(/:.*$/, '').replace(/[^a-z]+/g, ' ').trim();
+      if (kinds.size >= 4 || kinds.has(kind)) continue;
+      kinds.add(kind);
+      short.add(id);
+    }
+    const few = ids.filter((id) => short.has(id));
+    return ids.length - few.length > 1 ? few : ids;
+  };
   window.__modelName = (pid, id) => {
     const m = modelsFor(providerInfo(pid) || {}).find((x) => x.id === id || x.id?.replace(/\[.*\]$/, '') === id || x.id === id.replace(/-(low|medium|high)$/, ''));
     return (m?.label || id).replace(/^Claude (?=.)/, '').replace(/^claude-([a-z]+)-(\d+)-(\d+).*$/, (_, n, a, b) => `${n[0].toUpperCase()}${n.slice(1)} ${a}.${b}`);

@@ -721,6 +721,31 @@
       row.append(...many.childNodes, el('p', 'sh-hint', 'Flere agenter bruger mere af kvoten.'));
       return row;
     }
+    // Kun de nyeste modeller, til man beder om resten
+    let allFor = null, opensDown = false;
+    function modelGroup() {
+      const all = [...selects.model.options].map((o) => [o.value, ...modelName(o.textContent)]), agent = selects.provider.value;
+      const short = window.__shortModels(agent, all.map((m) => m[0]), selects.model.value), open = allFor === agent;
+      const box = group('sh-list', 'Model', selects.model, open ? all : all.filter((m) => short.includes(m[0])));
+      if (!box || short.length === all.length) return box;
+      const more = btn('sh-more', open ? 'Vis færre modeller' : 'Vis flere modeller', null, () => { allFor = open ? null : agent; paintPick(); });
+      more.dataset.v = 'more';
+      more.setAttribute('aria-expanded', String(open));
+      box.append(more);
+      return box;
+    }
+    // Kortet holder sig under toplinjen og inden for vinduet. Er listen for lang til pladsen, ruller den.
+    function space() {
+      const field = shell.getBoundingClientRect(), button = chip.getBoundingClientRect();
+      return { above: button.top - Math.max(44, box.getBoundingClientRect().top) - 16, below: innerHeight - field.bottom - 14 };
+    }
+    function fit() {
+      const models = pick.querySelector('.sh-list'), at = choices.scrollTop, { above, below } = space(), room = Math.max(180, opensDown ? below : above);
+      choices.style.removeProperty('--models');
+      choices.style.maxHeight = `${room}px`;
+      if (models) choices.style.setProperty('--models', `${Math.max(104, room - 2 - choices.scrollHeight + models.clientHeight)}px`);
+      choices.scrollTop = at;
+    }
     function paintPick() {
       const chat = root.classList.contains('chat-surface'), at = document.activeElement?.dataset?.v, scroll = pick.querySelector('.sh-list')?.scrollTop;
       const agents = st.catalog.providers.filter((p, _, all) => p.connected || p.id === selects.provider.value || !all.some((x) => x.connected));
@@ -728,11 +753,12 @@
         favourites(),
         chat ? el('p', 'sh-hint', 'Almindelig samtale uden adgang til filer og servere') : '',
         group('sh-seg', 'Agent', selects.provider, agents.map((p) => [p.id, agentName(p)])),
-        group('sh-list', 'Model', selects.model, [...selects.model.options].map((o) => [o.value, ...modelName(o.textContent)])),
+        modelGroup(),
         selects.effort.disabled ? '' : group('sh-seg', 'Indsats', selects.effort, values(selects.effort).map((v) => [v, EFFORTS[v] || v])),
         selects.ultracode.disabled ? '' : ultracodeRow(),
         chat ? '' : group('sh-seg', 'Tilladelser', selects.mode, values(selects.mode).map((v) => [v, ...(MODES[v] || [v])])),
       );
+      if (!phone.matches && !choices.classList.contains('hidden')) fit();
       const models = pick.querySelector('.sh-list');
       if (models) {
         models.scrollTop = scroll || 0;
@@ -746,16 +772,13 @@
     chip.addEventListener('click', () => {
       if (phone.matches || choices.classList.contains('hidden')) return;
       choices.style.cssText = '';
+      allFor = null;
+      opensDown = false;
       paintPick();
-      const field = shell.getBoundingClientRect(), button = chip.getBoundingClientRect();
-      const above = button.top - 20, below = innerHeight - field.bottom - 14;
-      const down = choices.scrollHeight > above && below > above;
-      choices.classList.toggle('sh-below', down);
-      const room = Math.max(180, down ? below : above), models = pick.querySelector('.sh-list');
-      choices.style.maxHeight = `${room}px`;
-      // Er der plads til overs, vises flere modeller på én gang
-      if (models) choices.style.setProperty('--models', `${Math.max(140, room - 2 - choices.scrollHeight + models.clientHeight)}px`);
-      paintPick();
+      const { above, below } = space();
+      opensDown = choices.scrollHeight > above && below > above;
+      choices.classList.toggle('sh-below', opensDown);
+      if (opensDown) paintPick();
       pick.querySelector('.sh-list [aria-checked="true"]')?.scrollIntoView({ block: 'nearest' });
     });
     phone.addEventListener('change', () => { choices.style.cssText = ''; closeMenus(); });

@@ -16,7 +16,7 @@ from typing import Any
 
 from app import handover, slots
 
-APP_VERSION = "4.23.1"
+APP_VERSION = "4.23.2"
 
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
 STATUS_FILE = DATA_DIR / "self_update.json"
@@ -106,7 +106,9 @@ def _current_job() -> dict[str, Any]:
     """Status på opdateringen. En genstart er først færdig, når det er en ny proces, der svarer."""
     job = _read_status()
     # Et "færdigt" fra før denne udgave startede, om en anden udgave, er gammelt nyt (fx når hubben siden er udrullet uden om knappen).
-    if job.get("status") == "done" and job.get("new_version") not in (None, APP_VERSION) and float(job.get("updated_at") or 0) < _STARTED_AT:
+    # Ældre udgaver gemte kun nummeret i teksten.
+    told = job.get("new_version") == APP_VERSION or f"v{APP_VERSION}" in str(job.get("phase"))
+    if job.get("status") == "done" and not told and float(job.get("updated_at") or 0) < _STARTED_AT:
         return {"status": "idle", "phase": "", "log": "", "updated_at": 0}
     if job.get("status") != "restarting":
         return job
