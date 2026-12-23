@@ -14,6 +14,7 @@ import os
 import re
 import secrets
 import shlex
+import signal
 import struct
 import subprocess
 import sys
@@ -22,10 +23,11 @@ import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 
+from app import handover
 from app import machines_manager as mm
 
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
@@ -38,6 +40,11 @@ WIN_IMAGE = "dockurr/windows"
 LINUX_IMAGE = "qemux/qemu"
 USBIP_IMAGE = "aihub-usbip"
 QMP_SOCK = "/run/aihub-qmp.sock"
+IDLE_MINUTES = 30  # så længe må en testmaskine stå ubrugt, før den slukker selv. Kan ændres for hver enkelt.
+FORGOTTEN = 4 * 3600  # en skærm eller terminal, der ikke er rørt så længe, tæller som glemt
+WAKE = 300
+RECENT = 600  # så længe efter en kommando regnes den, der gav den, stadig for at være i gang
+_MARK = "aihub-brug"  # står på forbindelser, der selv holder maskinen tændt. Dem fra før, maskinerne selv slukkede, har det ikke.
 
 SYSTEMS: dict[str, dict[str, Any]] = {
     "win11": {"name": "Windows 11", "family": "windows", "version": "11", "ram": 8, "disk": 80, "cpu": 4},
@@ -145,7 +152,7 @@ def _guest_ready(mid: str, vm: dict[str, Any]) -> bool:
     except (RuntimeError, ValueError, OSError):
         return False
     if ok:
-        _remember(mid, vm["name"], installed=True)
+        _remember(mid, vm["name"], installed=True, ready=vm.get("started_at", ""))
     return ok
 
 
@@ -166,16 +173,16 @@ def _guest_ready_soon(mid: str, vm: dict[str, Any], wait: float) -> bool:
 
 
 def list_vms(mid: str, probe: bool = True, wait: float = 3) -> list[dict[str, Any]]:
-    out = _run(mid, f"docker ps -aq --filter label={LABEL} | xargs -r docker inspect --format '{{{{json .Name}}}}|{{{{json .State}}}}|{{{{json .Config.Labels}}}}'").decode()
+    out = _run(mid, f"docker ps -aq --filter label={LABEL} | xargs -r docker inspect --format '{{{{json .Name}}}}|{{{{.HostConfig.RestartPolicy.Name}}}}|{{{{json .State}}}}|{{{{json .Config.Labels}}}}'").decode()
     vms: list[dict[str, Any]] = []
     for line in out.splitlines():
-        name, rest = line.split("|", 1)
+        name, restart, rest = line.split("|", 2)
         decoder = json.JSONDecoder()
         state, end = decoder.raw_decode(rest)
         meta = json.loads(json.loads(rest[end + 1:]).get(LABEL) or "{}")
         # 130, 137 og 143: den blev slukket udefra. Det er kun en fejl, hvis serveren løb tør for hukommelse.
         stopped = state.get("ExitCode") in (130, 137, 143) and not state.get("OOMKilled")
-        vms.append({**meta, "name": json.loads(name).lstrip("/"), "host": mid, "state": state["Status"], "ready": False,
+        vms.append({**meta, "name": json.loads(name).lstrip("/"), "host": mid, "state": state["Status"], "ready": False, "restart": restart,
                     "error": state.get("Error", ""), "exit_code": 0 if stopped else state.get("ExitCode", 0), "started_at": state.get("StartedAt", "")})
     if probe:
         up = [v for v in vms if v["state"] == "running"]
@@ -270,12 +277,13 @@ def overview(mid: str) -> list[dict[str, Any]]:
                     vm["state"] = "creating"
                 else:
                     busy = job["action"]
-        out.append({**{k: vm.get(k) for k in _PUBLIC}, "ready": vm["ready"] and not busy, "step": step, "progress": progress, "error": error, "saved": saved, "busy": busy})
+        out.append({**{k: vm.get(k) for k in _PUBLIC}, "ready": vm["ready"] and not busy, "step": step, "progress": progress, "error": error, "saved": saved, "busy": busy,
+                    "idle": _idle(note), "auto_off": vm["state"] == "exited" and note.get("auto_off") == vm["started_at"]})
     for name, job in jobs.items():
         if job["action"] in ("create", "delete"):  # containeren findes ikke endnu, eller den er lige fjernet
             busy = "" if job["done"] or job["action"] == "create" else "delete"
             out.append({**{k: job["vm"].get(k) for k in _PUBLIC}, "name": name, "state": "creating", "ready": False, "step": "" if job["done"] else job["step"],
-                        "progress": None, "error": job["error"], "saved": False, "busy": busy})
+                        "progress": None, "error": job["error"], "saved": False, "busy": busy, "idle": _idle(known.get(name, {})), "auto_off": False})
     return sorted(out, key=lambda v: str(v["title"] or v["name"]).lower())
 
 
@@ -305,6 +313,7 @@ def _remember(mid: str, name: str, **facts: Any) -> None:
 
 def _forget(mid: str, name: str) -> None:
     _probes.pop((mid, name), None)
+    _use_file(mid, name).unlink(missing_ok=True)
     with mm.edit_json(STATE_FILE, {}) as data:
         data.get(mid, {}).pop(name, None)
 
@@ -332,10 +341,10 @@ def check_idle(mid: str) -> None:
 _DOING = {"create": "Gør klar", "start": "Starter", "stop": "Slukker", "restart": "Genstarter", "save": "Gemmer som ren", "reset": "Går tilbage til ren", "delete": "Sletter"}
 
 
-def _start_job(mid: str, vm: dict[str, Any], action: str, wait_for_host: bool = False) -> None:
+def _start_job(mid: str, vm: dict[str, Any], action: str, wait_for_host: bool = False) -> threading.Thread:
     """Kører en handling i baggrunden. Den står i filen, til den er færdig, så en genstart af hubben ikke taber den."""
     key = (mid, vm["name"])
-    vm = {k: v for k, v in vm.items() if k not in ("state", "ready", "error", "exit_code", "started_at", "host")}
+    vm = {k: v for k, v in vm.items() if k not in ("state", "ready", "error", "exit_code", "started_at", "host", "restart")}
     with _jobs_lock:
         if key in _jobs and not _jobs[key]["done"]:
             raise ValueError(f"Vent lidt, den er ved at blive klar ({_DOING[_jobs[key]['action']].lower()})")
@@ -367,7 +376,9 @@ def _start_job(mid: str, vm: dict[str, Any], action: str, wait_for_host: bool = 
         with _jobs_lock:
             _jobs.pop(key, None)
 
-    threading.Thread(target=work, daemon=True, name=f"vm-{action}").start()
+    thread = threading.Thread(target=work, daemon=True, name=f"vm-{action}")
+    thread.start()
+    return thread
 
 
 def resume_jobs() -> None:
@@ -395,20 +406,22 @@ def start_action(mid: str, name: str, action: str) -> None:
     job = _jobs.get((mid, _name(name)))
     vm = next((v for v in list_vms(mid, probe=False) if v["name"] == name), None)
     if vm and job and job["action"] == "create" and job["error"] and action == "start":
-        return _start_job(mid, job["vm"], "create")
+        _start_job(mid, job["vm"], "create")
+        return
     if not vm:
         if not job or not job["done"]:
             raise ValueError("Testmaskinen findes ikke" if not job else "Vent, til den er oprettet")
         if action not in ("start", "delete"):
             raise ValueError("Testmaskinen blev ikke oprettet. Prøv igen, eller slet den.")
-        return _start_job(mid, job["vm"], "create" if action == "start" else "delete")
+        _start_job(mid, job["vm"], "create" if action == "start" else "delete")
+        return
     if action in ("save", "reset"):
         note = _state(mid).get(name, {})
         if not note.get("installed") and not (vm["state"] == "running" and _guest_ready(mid, vm)):
             raise ValueError("Vent, til maskinen er installeret færdig")
         if action == "reset" and note.get("saved") is False:
             raise ValueError("Gem først en ren tilstand")
-    _start_job(mid, vm, action)
+    _start_job(mid, {**vm, "on": vm["state"] == "running"}, action)
 
 
 def _vm(mid: str, name: str) -> dict[str, Any]:
@@ -416,6 +429,256 @@ def _vm(mid: str, name: str) -> dict[str, Any]:
         if vm["name"] == _name(name):
             return vm
     raise ValueError("Testmaskinen findes ikke")
+
+
+# --- Tænder, når den skal bruges, og slukker selv igen ---
+
+def _use_file(mid: str, name: str) -> Path:
+    folder = DATA_DIR / "vm-use"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder / f"{mid}.{_name(name)}"
+
+
+class Use:
+    """Så længe den er åben, slukker testmaskinen ikke selv.
+
+    Det er en lås på en fil, for agenternes kommandoer kører uden for hubben. Går en af dem ned, slipper låsen af sig selv.
+    Filens tid er sidst, maskinen blev brugt, så den huskes også, når hubben genstarter.
+    """
+
+    def __init__(self, mid: str, name: str, forgotten: bool = False):
+        """`forgotten`: den åbnes igen, men ingen har rørt den længe, så den tæller først med, når den bliver rørt."""
+        self._file = open(_use_file(mid, name), "a")
+        self._held = not forgotten
+        if self._held:
+            fcntl.flock(self._file, fcntl.LOCK_SH)  # er den ved at slukke, ventes der, til den er slukket
+            self._sign()
+
+    def _sign(self) -> None:
+        """Skriver, hvem der brugte den og hvornår. Det sætter også filens tid."""
+        os.write(self._file.fileno(), f"{int(time.time())} {_caller()}\n".encode())
+
+    def touch(self) -> None:
+        if not self._held:
+            try:
+                fcntl.flock(self._file, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return
+            self._held = True
+        os.utime(self._file.fileno())
+
+    def rest(self) -> None:
+        """Den er åben, men ingen har rørt den længe."""
+        if self._held:
+            fcntl.flock(self._file, fcntl.LOCK_UN)
+            self._held = False
+
+    def __enter__(self) -> "Use":
+        return self
+
+    def __exit__(self, *_exc: Any) -> None:
+        if self._held:
+            self._sign()
+        self._file.close()
+
+
+def _caller() -> str:
+    """Samtalen, kommandoen kommer fra. "-", når det ikke vides, f.eks. når det er brugeren selv."""
+    return os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID") or "-"
+
+
+def _used_by_others(mid: str, name: str) -> bool:
+    """Om en anden har brugt den for nylig. En, der ikke vides hvem er, regnes for en anden."""
+    me, now = _caller(), time.time()
+    for line in _use_file(mid, name).read_text().splitlines():
+        when, _, who = line.partition(" ")
+        if now - int(when) < RECENT and (who != me or me == "-"):
+            return True
+    return False
+
+
+def _old_connection(name: str) -> bool:
+    """Om en terminal, en kommando eller en skærm fra før, maskinerne selv slukkede, stadig er i gang. De har ingen lås, så de findes på deres proces."""
+    for proc in Path("/proc").glob("[0-9]*"):
+        try:
+            line = (proc / "cmdline").read_bytes().decode("utf-8", "replace")
+            if _MARK in line or not (f"HostKeyAlias={name}\0" in line or (f"docker exec -i {name} " in line and "127.0.0.1 5900" in line)):
+                continue
+            if not os.readlink(proc / "fd/0").startswith("/dev/pts/"):
+                return True
+            tty = os.stat(proc / "fd/0")
+            if time.time() - max(tty.st_atime, tty.st_mtime) < FORGOTTEN:
+                return True
+        except PermissionError:  # serverens egen docker kører som root
+            return True
+        except OSError:  # den er lige blevet færdig
+            continue
+    return False
+
+
+def stop_if_free(mid: str, name: str, force: bool = False) -> str:
+    """Agentens `stop`. Slukker kun, hvis ingen andre er i gang med den. Ellers fås grunden."""
+    idle = _idle(_state(mid).get(name, {}))
+    later = f"så den er stadig tændt. {f'Den slukker selv, når den ikke har været brugt i {idle} minutter.' if idle else 'Den er sat til aldrig at slukke selv.'}"
+    with open(_use_file(mid, name), "a") as used:
+        try:
+            fcntl.flock(used, fcntl.LOCK_EX | fcntl.LOCK_NB)  # holdes, til den er slukket, så ingen begynder midt i det
+        except BlockingIOError:
+            return f"Den bliver brugt af en anden lige nu, {later}"
+        if _vm(mid, name)["state"] == "exited":
+            return ""
+        if _old_connection(name):
+            return f"Den bliver brugt af en anden lige nu, {later}"
+        if not force and _used_by_others(mid, name):
+            return f"En anden har brugt den inden for de sidste {RECENT // 60} minutter, {later} Vil brugeren have den slukket nu, så skriv: testmaskine stop {name} --force"
+        vm_action(mid, name, "stop")
+        used.truncate(0)
+    return ""
+
+
+@contextmanager
+def changing(mid: str, name: str, action: str):
+    """Alt andet end sluk og slet tæller som brug, så den ikke slukker selv midt i det eller lige bagefter."""
+    with nullcontext() if action in ("stop", "delete") else Use(mid, name), alone(mid, name):
+        yield
+
+
+def _why_off(mid: str, vm: dict[str, Any]) -> str:
+    """Hvorfor en maskine, der lige er tændt, er slukket igen."""
+    if vm["error"]:
+        return vm["error"]
+    if not vm["exit_code"]:
+        return "Testmaskinen blev slukket, mens den startede"
+    return _problem(_look_inside(mid, [vm["name"]]).get(vm["name"], {}).get("log", "")) or "Testmaskinen gik i stå, da den blev tændt"
+
+
+def wake(mid: str, name: str, guest: bool = True) -> None:
+    """Tænder maskinen, hvis den er slukket, og venter, til den er klar. `guest`: der skal køres noget inde i den."""
+    limit = time.monotonic() + WAKE
+    vm, started = _vm(mid, name), False
+    while vm["state"] != "running":
+        try:
+            with alone(mid, name):
+                print("Tænder testmaskinen …", file=sys.stderr, flush=True)
+                _run(mid, f"docker start {name}", timeout=150)
+                started = True
+        except ValueError:  # en anden er i gang med den
+            if time.monotonic() > limit:
+                raise
+            time.sleep(3)
+        vm = _vm(mid, name)
+        if started and vm["state"] != "running":
+            raise RuntimeError(_why_off(mid, vm))
+    if not (started or guest) or _state(mid).get(name, {}).get("ready") == vm["started_at"]:
+        return
+    while not _guest_ready(mid, vm):
+        time.sleep(3)
+        vm = _vm(mid, name)
+        if vm["state"] != "running":
+            raise RuntimeError(_why_off(mid, vm))
+        if not _state(mid).get(name, {}).get("installed"):
+            return  # den er ved at blive installeret, og det tager for længe at vente på
+        if time.monotonic() > limit:
+            if guest:
+                raise RuntimeError("Testmaskinen er tændt, men svarer ikke endnu. Prøv igen om lidt.")
+            return
+
+
+def _idle(note: dict[str, Any]) -> int:
+    return note.get("idle", IDLE_MINUTES)
+
+
+def set_idle(mid: str, name: str, minutes: int) -> None:
+    """Hvor længe den må stå ubrugt. 0: den slukker aldrig selv."""
+    if minutes and not 5 <= minutes <= 1440:
+        raise ValueError("Vælg mellem 5 minutter og et døgn")
+    _vm(mid, name)
+    _use_file(mid, name).touch()  # tiden tæller fra nu
+    _remember(mid, name, idle=minutes)
+
+
+def _usb_in_use(mid: str, name: str) -> bool:
+    """Trækkes en enhed ud af serveren, bliver den stående i maskinen og venter. Den tæller kun, mens den sidder i."""
+    ports = usb_attached(mid, name)
+    return bool(ports) and any(d["port"] in ports for d in usb_devices(mid))
+
+
+# Hvornår hubben første gang så hver maskine tændt. Kun i hukommelsen: har hubben været lukket, får alle fuld tid igen.
+_seen: dict[tuple[str, str], tuple[str, float]] = {}
+_clock = 0.0
+
+
+def turn_off_unused() -> None:
+    """Hvert minut: sluk de testmaskiner, ingen har brugt længe."""
+    global _clock
+    clock = time.time() - time.monotonic()
+    if abs(clock - _clock) > 60:  # uret er stillet, eller serveren har sovet, så filernes tider passer ikke
+        _seen.clear()
+    _clock = clock
+    for machine in mm._load():
+        if not machine.get("docker"):
+            continue
+        try:
+            running = [vm for vm in list_vms(machine["id"], probe=False) if vm["state"] == "running" or vm["restart"] not in ("", "no")]
+        except (KeyError, ValueError, RuntimeError, OSError, subprocess.SubprocessError):
+            continue  # serveren kan ikke nås lige nu
+        for vm in running:
+            try:
+                if vm["restart"] not in ("", "no"):  # den må ikke starte sammen med serveren
+                    _run(machine["id"], f"docker update --restart no {_name(vm['name'])}")
+                if vm["state"] == "running":
+                    _turn_off_if_unused(machine["id"], vm)
+            except Exception as exc:  # en fejl på én må ikke holde de andre tændt
+                print(f"[AI-CLI-Hub] {vm['name']} kunne ikke slukkes: {exc}", flush=True)
+
+
+def _turn_off_if_unused(mid: str, vm: dict[str, Any]) -> None:
+    name, note = _name(vm["name"]), _state(mid).get(vm["name"], {})
+    with open(_use_file(mid, name), "a") as used:
+        def still_used() -> None:
+            os.utime(used.fileno())
+
+        started, since = _seen.get((mid, name), ("", 0.0))
+        if started != vm["started_at"]:  # lige tændt. Hubbens eget ur bruges, for serverens kan gå forkert.
+            _seen[(mid, name)] = (vm["started_at"], time.monotonic())
+            return still_used()
+        if not _idle(note):
+            return
+        try:
+            fcntl.flock(used, fcntl.LOCK_EX | fcntl.LOCK_NB)  # holdes, til den er slukket, så ingen begynder midt i det
+        except BlockingIOError:
+            return still_used()
+        with _jobs_lock:
+            job = _jobs.get((mid, name))
+            if job and not job["done"]:
+                return still_used()
+        try:
+            with alone(mid, name):
+                pass
+        except ValueError:  # en agent gemmer den f.eks. som ren
+            return still_used()
+        if not note.get("installed") and (_guest_ready(mid, vm) or time.monotonic() - since < FORGOTTEN):
+            return still_used()  # den er ved at blive installeret. Tiden tæller først, når den er færdig.
+        quiet = time.time() - os.fstat(used.fileno()).st_mtime
+        if quiet < _idle(note) * 60:
+            return
+        if _old_connection(name):
+            return still_used()
+        try:
+            if _usb_in_use(mid, name):
+                return still_used()
+        except (RuntimeError, ValueError, LookupError):
+            if quiet < _idle(note) * 60 + 1800:  # prøv igen lidt endnu, men den må ikke stå tændt for altid
+                return
+        if not handover.is_active() or handover.resting():
+            return
+        live = _vm(mid, name)  # listen kan være minutter gammel, hvis en anden maskine lige er slukket
+        if (live["state"], live["started_at"]) != (vm["state"], vm["started_at"]):
+            return still_used()
+        _start_job(mid, vm, "stop").join()
+        used.truncate(0)
+        if not _state(mid).get(name, {}).get("job"):
+            _remember(mid, name, auto_off=vm["started_at"])
 
 
 # --- Opret ---
@@ -592,7 +855,7 @@ def vm_action(mid: str, name: str, action: str) -> None:
 
 
 def _action(mid: str, vm: dict[str, Any], action: str) -> None:
-    with alone(mid, _name(vm["name"])):
+    with changing(mid, _name(vm["name"]), action):
         _do(mid, vm, action)
 
 
@@ -601,6 +864,8 @@ def _do(mid: str, vm: dict[str, Any], action: str) -> None:
     if action in ("start", "stop", "restart"):
         _run(mid, f"docker {action} {name}", timeout=150)
         return
+    # Den, der var slukket, skal også være det bagefter.
+    start = f"docker start {name}" if vm.get("on", vm.get("state") == "running") else "true"
     image = WIN_IMAGE if vm["family"] == "windows" else LINUX_IMAGE
     helper = f"{_helper(name)} -v {shlex.quote(vm['storage'] + ':/s')} --entrypoint bash {image} -c "
     if action == "save":
@@ -613,7 +878,7 @@ def _do(mid: str, vm: dict[str, Any], action: str) -> None:
             _run(mid, helper + shlex.quote(script), timeout=1800)
             _remember(mid, name, saved=True)
         finally:
-            _run(mid, f"docker start {name}")
+            _run(mid, start)
     elif action == "reset":
         _run(mid, helper + shlex.quote("test -d /s/.ren || { echo 'Gem først en ren tilstand' >&2; exit 1; }"))
         _run(mid, f"docker stop {name}", timeout=150)
@@ -623,7 +888,7 @@ def _do(mid: str, vm: dict[str, Any], action: str) -> None:
                                            "cp --reflink=auto --sparse=always -a /s/.ren/. /s/.tilbage/; sync; touch /s/.tilbage/.hel"), timeout=1800)
             _run(mid, helper + shlex.quote("set -e; cd /s/.tilbage; rm .hel; shopt -s nullglob dotglob; for f in *; do mv -f \"$f\" /s/; done; cd /s; rmdir .tilbage"))
         finally:
-            _run(mid, f"docker rm -f {name}-hjaelp >/dev/null 2>&1; docker start {name}")  # en kopi, der stadig kører, må ikke skrive videre
+            _run(mid, f"docker rm -f {name}-hjaelp >/dev/null 2>&1; {start}")  # en kopi, der stadig kører, må ikke skrive videre
     elif action == "delete":
         parent, leaf = vm["storage"].rsplit("/", 1)
         if leaf != name.removeprefix(PREFIX):
@@ -639,10 +904,25 @@ def _do(mid: str, vm: dict[str, Any], action: str) -> None:
 
 
 def terminal_command(mid: str, name: str) -> tuple[str, str]:
-    vm = _vm(mid, name)
-    if vm["state"] != "running":
-        raise ValueError("Start maskinen først")
-    return vm["title"], shlex.join([*mm.SSH_ENV, "ssh", "-t", *_guest_opts(mid, name), f"{vm['user']}@{name}"])
+    return _vm(mid, name)["title"], shlex.join(["testmaskine", "terminal", name])
+
+
+def terminal(mid: str, name: str) -> int:
+    """En terminal i maskinen. Den tæller som brugt, til der ikke er sket noget i den længe."""
+    with Use(mid, name) as use:
+        wake(mid, name)
+        signal.signal(signal.SIGINT, lambda *_: None)  # Ctrl+C hører til maskinen
+        proc = subprocess.Popen([*mm.SSH_ENV, "ssh", "-t", *_guest_opts(mid, name), f"{_vm(mid, name)['user']}@{name}"])
+        begun = time.time()
+        while True:
+            try:
+                return proc.wait(20)
+            except subprocess.TimeoutExpired:
+                tty = os.fstat(0)
+                if time.time() - max(begun, tty.st_atime, tty.st_mtime) < FORGOTTEN:
+                    use.touch()
+                else:
+                    use.rest()
 
 
 def login(mid: str, name: str) -> dict[str, str]:
@@ -652,7 +932,7 @@ def login(mid: str, name: str) -> dict[str, str]:
 
 def relay_command(mid: str, name: str, port: int, guest: bool = False) -> list[str]:
     """Kommando, hvis ind- og uddata er en forbindelse til containeren (skærmen) eller til selve maskinen."""
-    inner = f"exec nc -q 1 127.0.0.1 {int(port)}"
+    inner = f"exec nc -q 1 127.0.0.1 {int(port)} # {_MARK}"
     if guest:
         # Maskinens egen adresse står i DHCP-serverens opsætning inde i containeren.
         inner = ("ip=$(cat /var/lib/misc/dnsmasq.leases 2>/dev/null | awk '{print $3; exit}'); "
@@ -662,7 +942,7 @@ def relay_command(mid: str, name: str, port: int, guest: bool = False) -> list[s
 
 
 def _guest_opts(mid: str, name: str) -> list[str]:
-    return ["-i", str(KEY_FILE), "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "LogLevel=ERROR",
+    return ["-o", f"IgnoreUnknown={_MARK}", "-i", str(KEY_FILE), "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "LogLevel=ERROR",
             "-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={KNOWN_HOSTS}", "-o", f"HostKeyAlias={name}",
             "-o", "ProxyCommand=" + shlex.join(relay_command(mid, name, 22, guest=True)).replace("%", "%%")]
 
@@ -911,7 +1191,14 @@ def sync_agent_skill() -> None:
 - `testmaskine open <navn> "<program>"` starter et program synligt på skrivebordet.
 - `testmaskine screenshot <navn> <fil.png>` tager et skærmbillede. Se på det, før du klikker.
 - `testmaskine click <navn> <x> <y> [left|right] [double]`, `testmaskine type <navn> "<tekst>"` og `testmaskine key <navn> <tast>` (f.eks. `ret`, `alt-f4`).
-- `testmaskine start|stop|save|reset <navn>`. `save` gemmer den nuværende tilstand som ren, `reset` går tilbage til den.
+- `testmaskine stop <navn>` slukker den, når du er færdig. Har en anden lige brugt den, bliver den tændt og slukker selv senere. Så skal du ikke gøre mere. Brug kun `--force`, hvis brugeren beder om at få den slukket nu.
+- `testmaskine start|save|reset <navn>`. `save` gemmer den nuværende tilstand som ren, `reset` går tilbage til den.
+
+Testmaskinerne skal kun være tændt, mens de bliver brugt:
+- Du behøver ikke at starte den først. Er den slukket, tænder den af sig selv, når du bruger en af kommandoerne. Det kan tage et par minutter.
+- Sluk den altid med `testmaskine stop <navn>`, når du er færdig, også hvis noget gik galt. Lad den kun være tændt, hvis den allerede var tændt, da du begyndte, eller brugeren selv vil se på den.
+- Den slukker selv, når den ikke har været brugt et stykke tid. Det, du sætter i gang i baggrunden på den, tæller ikke med. Kør lange ting direkte: `testmaskine exec <navn> "<kommando>" <sekunder>` venter så længe, du skriver (ellers 600).
+- Det samme gælder andre testmiljøer, du selv starter, f.eks. containere og servere: start dem først, når de skal bruges, og luk dem, når du er færdig.
 
 Regler:
 - Spørg brugeren, før du bruger `save` eller `reset`: `save` overskriver den gemte tilstand, og `reset` sletter alt nyt på maskinen.
@@ -951,6 +1238,23 @@ def main(argv: list[str]) -> int:
         return 0
     mid, name = _find(rest[0])
     args = rest[1:]
+    if cmd == "terminal":
+        return terminal(mid, name)
+    if cmd in ("exec", "put", "get", "open", "screenshot", "click", "type", "key"):
+        with Use(mid, name):
+            wake(mid, name, guest=cmd not in ("screenshot", "click", "key"))
+            return _do_command(cmd, mid, name, args)
+    if cmd == "stop":
+        if why := stop_if_free(mid, name, "--force" in args):
+            print(why)
+    elif cmd in ("start", "save", "reset"):
+        vm_action(mid, name, cmd)
+    else:
+        raise ValueError(f"Ukendt kommando: {cmd}")
+    return 0
+
+
+def _do_command(cmd: str, mid: str, name: str, args: list[str]) -> int:
     if cmd == "exec":
         res = guest_exec(mid, name, args[0], timeout=int(args[1]) if len(args) > 1 else 600)
         print(res["output"], end="")
@@ -967,10 +1271,6 @@ def main(argv: list[str]) -> int:
         type_text(mid, name, args[0])
     elif cmd == "key":
         press(mid, name, args[0])
-    elif cmd in ("start", "stop", "save", "reset"):
-        vm_action(mid, name, cmd)
-    else:
-        raise ValueError(f"Ukendt kommando: {cmd}")
     return 0
 
 

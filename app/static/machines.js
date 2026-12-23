@@ -315,6 +315,24 @@
     return r;
   }
 
+  const IDLE = [[15, '15 minutter'], [30, '30 minutter'], [60, '1 time'], [120, '2 timer'], [240, '4 timer'], [480, '8 timer']];
+  const idleText = (n) => IDLE.find(([m]) => m === n)?.[1] || `${n} minutter`;
+
+  function setIdle(v) {
+    const when = select('Efter hvor lang tid uden brug?', [...IDLE, [0, 'Aldrig']]);
+    if (![...when.options].some((o) => +o.value === v.idle)) when.add(new Option(idleText(v.idle), v.idle));
+    when.value = String(v.idle);
+    form({
+      title: 'Hvornår skal den slukke?',
+      fields: [when.box, note('Den slukker ikke, mens du ser på skærmen, en agent arbejder på den, eller den bruger en USB-enhed. Har ingen rørt skærmen eller terminalen i 4 timer, tæller den ikke med længere.', 'soft')],
+      submit: async () => {
+        await api(vmUrl(v), { idle: +when.value }, 'PATCH');
+        const live = (S.vms[v.mid] || []).find((x) => x.name === v.name);
+        if (live) { live.idle = +when.value; renderVms(); }
+      },
+    });
+  }
+
   function openVm(id) {
     const find = () => allVms().find((v) => vmId(v) === id);
     const still = (v) => v && [{ ...v, step: '', progress: 0 }, vmState(v)];
@@ -323,17 +341,19 @@
       const facts = [v.system_name !== title && v.system_name, v.ram && `${v.ram} GB hukommelse`, v.disk && `${v.disk} GB disk`, hosts().length > 1 && machine(v.mid)?.name].filter(Boolean).join(' · ');
       const sure = (o) => () => ask(o);
       return [
-        note(`${vmText(v)}${v.error ? `. ${v.error}` : '.'}`, v.error ? 'bad' : ''),
+        note(`${vmText(v)}${v.error ? `. ${v.error}` : '.'}${!on && v.auto_off && !v.error ? ' Den slukkede selv, fordi den ikke blev brugt.' : ''}`, v.error ? 'bad' : ''),
         group('', [
-          (made ? on : !v.error) && row({ icon: 'screen', title: 'Åbn skærm', run: () => { me.close(); openScreen(v); } }),
-          on && v.ready && row({ icon: 'terminal', title: 'Terminal', run: async () => { await openTerminal(`${vmUrl(v)}/terminal`); me.close(); } }),
+          (made ? on || !v.busy : !v.error) && row({ icon: 'screen', title: 'Åbn skærm', run: () => { me.close(); openScreen(v); } }),
+          made && !v.busy && (on ? v.ready : !v.step) && row({ icon: 'terminal', title: 'Terminal', run: async () => { await openTerminal(`${vmUrl(v)}/terminal`); me.close(); } }),
           !made && v.error && !v.busy && row({ icon: 'refresh', title: 'Prøv igen', arrow: false, run: () => act(v, 'start') }),
           made && !v.busy && (on ? row({ icon: 'power', title: 'Sluk', arrow: false, run: () => act(v, 'stop') }) : row({ icon: 'play', title: 'Start', arrow: false, run: () => act(v, 'start') })),
           made && !v.busy && on && row({ icon: 'refresh', title: 'Genstart', arrow: false, run: () => act(v, 'restart') }),
           made && row({ icon: 'key', title: 'Vis login', run: () => showLogin(v, title) }),
         ].filter(Boolean), facts),
+        made && group('', [row({ icon: 'clock', title: 'Slukker selv', value: v.idle ? `Efter ${idleText(v.idle)}` : 'Aldrig', run: () => setIdle(v) })],
+          v.idle ? `Den tænder, når du eller en agent skal bruge den, og slukker selv, når den ikke har været brugt i ${idleText(v.idle)}.` : 'Den tænder, når du eller en agent skal bruge den. Du skal selv slukke den igen.'),
         made && !v.busy && group('Prøv ting af', [
-          !(on && !v.ready) && row({ icon: 'save', title: 'Gem som ren', arrow: false, run: sure({ title: `Gem ${title} som ren?`, yes: 'Gem', submit: () => act(v, 'save'), text: `Maskinen, som den er nu, bliver den tilstand, du kan gå tilbage til.${v.saved ? ' Den, du gemte sidst, bliver overskrevet.' : ''} Maskinen er slukket, mens der gemmes.` }) }),
+          !(on && !v.ready) && row({ icon: 'save', title: 'Gem som ren', arrow: false, run: sure({ title: `Gem ${title} som ren?`, yes: 'Gem', submit: () => act(v, 'save'), text: `Maskinen, som den er nu, bliver den tilstand, du kan gå tilbage til.${v.saved ? ' Den, du gemte sidst, bliver overskrevet.' : ''} ${on ? 'Maskinen er slukket, mens der gemmes.' : ''}`.trim() }) }),
           v.saved && row({ icon: 'history', title: 'Gå tilbage til ren', arrow: false, run: sure({ title: `Gå tilbage til den rene ${title}?`, yes: 'Gå tilbage', danger: true, submit: () => act(v, 'reset'), text: 'Alt, der er lavet på maskinen, siden den blev gemt som ren, forsvinder.' }) }),
         ].filter(Boolean), v.saved ? '' : 'Gem den, som den er nu. Så kan du altid komme tilbage hertil.'),
         !v.busy && group('', [row({ icon: 'trash', title: 'Slet', danger: true, run: async () => { if (await ask({ title: `Slet ${title}?`, yes: 'Slet', danger: true, submit: () => act(v, 'delete'), text: 'Maskinen og hele dens disk bliver slettet. Det kan ikke fortrydes.' })) me.close(); } })]),
@@ -347,7 +367,7 @@
     const errors = able.filter((m) => m.online && S.vmErrors[m.id]).map((m) => `${m.name}: ${S.vmErrors[m.id]}`);
     const waiting = able.some((m) => m.online && !S.vms[m.id] && !S.vmErrors[m.id]);
     ui.draw(test, [vms.map((v) => [{ ...v, step: '', progress: 0 }, vmState(v)[0]]), able.length, reachable, errors, waiting, S.local], () => {
-      const about = 'Her kan du og dine agenter prøve ting af i Windows og Linux uden at røre dine rigtige maskiner.';
+      const about = 'Her kan du og dine agenter prøve ting af i Windows og Linux uden at røre dine rigtige maskiner. De tænder, når de skal bruges, og slukker selv igen.';
       if (!able.length) {
         return [group('Testmaskiner', [S.local.available && !S.local.added ? row({ icon: 'plus', title: 'Brug serveren her', arrow: false, run: useLocal, key: 'local' }) : row({ title: 'Kræver en server med Docker', quiet: true })], about), !S.local.available && localHelp()];
       }
@@ -488,6 +508,9 @@
     let connected = false;
     let trying = false;
     let retry;
+    // Forbinder skærmen igen af sig selv, får hubben at vide, hvor længe siden den sidst blev rørt.
+    let touched = Date.now();
+    for (const t of ['pointerdown', 'pointermove', 'wheel', 'keydown', 'input']) d.addEventListener(t, () => { touched = Date.now(); }, { capture: true, passive: true });
 
     const current = () => (S.vms[v.mid] || []).find((x) => x.name === v.name);
     function update(rest) {
@@ -512,7 +535,7 @@
       try {
         const { default: RFB } = await import('/static/vendor/novnc/core/rfb.js');
         if (!d.open) return;
-        const ws = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/vm/${enc(v.mid)}/${enc(v.name)}`;
+        const ws = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/vm/${enc(v.mid)}/${enc(v.name)}?idle=${Math.max(0, Math.round((Date.now() - touched) / 1000))}`;
         rfb = new RFB(stage, ws, { shared: true });
         rfb.scaleViewport = true;
         rfb.background = 'transparent';
@@ -601,6 +624,8 @@
     document.body.append(d);
     d.showModal();
     S.screen = { update: () => update(), waiting: () => !connected };
+    const live = current();
+    if (live && !live.busy && !['running', 'creating', 'restarting'].includes(live.state)) act({ ...live, mid: v.mid }, 'start').catch((e) => toast(e.message, true));
     update();
     loop();
   }

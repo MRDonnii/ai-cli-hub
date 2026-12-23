@@ -15,16 +15,19 @@ from pathlib import Path
 from typing import Any
 
 from app import handover
+from app.helpers import Helpers
 
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
 SETTINGS_FILE = DATA_DIR / "app_sync.json"
 ACCOUNTS = ("claude-primary", "claude-secondary")
 MAX_OPEN = 4  # de nyeste samtaler holdes åbne. Hver fylder 50-100 MB
 KEEP_S = 24 * 3600
+BACKGROUND_S = 3 * 3600  # så længe må noget i baggrunden være tavst, før det ikke længere holder samtalen åben
 _LIMIT = 64 * 1024 * 1024
 
 _live: dict[str, "_Live"] = {}
 _fails: dict[str, float] = {}
+_sessions: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}  # de filer, Claude selv skriver om det, den har åbent
 _loop_task: asyncio.Task[Any] | None = None
 
 
@@ -107,21 +110,29 @@ def open_elsewhere(config: Path, sid: str) -> dict[str, Any] | None:
 
 def working_elsewhere() -> dict[str, dict[str, Any]]:
     """Samtaler, som en Claude uden for hubben (appen eller en terminal) er i gang med lige nu. Nøglen er samtalens id hos Claude."""
+    global _sessions
     found: dict[str, dict[str, Any]] = {}
-    own = {live.proc.pid for live in _live.values() if live.proc}
+    own = {live.proc.pid for live in list(_live.values()) if live.proc}
+    seen: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
     for config in (Path.home() / ".claude", Path.home() / ".claude-secondary"):
         for f in (config / "sessions").glob("*.json"):
-            try:
-                d = json.loads(f.read_text(encoding="utf-8"))
+            try:  # der ligger tit flere hundrede. Kun de ændrede læses igen
+                st, key = f.stat(), str(f)
+                hit = _sessions.get(key)
+                d = hit[1] if hit and hit[0] == (st.st_mtime_ns, st.st_size) else json.loads(f.read_text(encoding="utf-8"))
+                seen[key] = ((st.st_mtime_ns, st.st_size), d)
+                if d.get("status") != "busy":
+                    continue
                 pid = int(d.get("pid") or f.stem)
             except (OSError, ValueError, TypeError, AttributeError):
                 continue
             ticks = _start_ticks(pid)
-            if d.get("status") == "busy" and pid not in own and ticks and str(d.get("procStart") or ticks) == ticks:
-                found[str(d.get("sessionId"))] = d
-    for live in _live.values():  # skrevet i appen til en Claude, hubben selv holder åben
+            if pid not in own and ticks and str(d.get("procStart") or ticks) == ticks:
+                found[str(d.get("sessionId"))] = {**d, "config": str(config)}
+    _sessions = seen
+    for live in list(_live.values()):  # skrevet i appen til en Claude, hubben selv holder åben
         if live.sid and live.current and live.current not in live.mine:
-            found[live.sid] = {"status": "busy"}
+            found[live.sid] = {"status": "busy", "config": str(live.config)}
     return found
 
 
@@ -189,6 +200,7 @@ class _Live:
         self.fetching = asyncio.Lock()
         self.idle = asyncio.Event()
         self.idle.set()
+        self.helpers = Helpers()
         self.closing = False
         self.ours = True  # startet i hubben, så hubben passer den, også når der skrives i appen
         self.keep = True
@@ -197,6 +209,16 @@ class _Live:
         self.used = time.time()
         self.offset: int | None = None  # None: stedet kendes ikke. 0: en ny fil, hvor alt mangler
         self.tasks: list[asyncio.Task[Any]] = []
+        self.background: list[dict[str, Any]] = []  # agenter og kommandoer, der arbejder videre efter svaret
+        self.grace = 0.0  # Claude samler selv op, når de er færdige. Så længe ventes der på, at den går i gang
+        self.heard = time.time()
+
+    def at_work(self) -> bool:
+        """Er der stadig noget i gang, selv om svaret er færdigt? Så må den ikke lukkes."""
+        if not self.proc or self.proc.returncode is not None:
+            return False
+        now = time.time()
+        return now < self.grace or (bool(self.background) and now - self.heard < BACKGROUND_S)
 
     def same(self, account: str, args: list[str], cwd: str, sid: str) -> bool:
         return not self.closing and (self.account, self.args, self.cwd, self.sid) == (account, args, cwd, sid)
@@ -311,6 +333,15 @@ class _Live:
 
     def _event(self, ev: dict[str, Any], raw: bytes) -> None:
         kind = ev.get("type")
+        self.heard = time.time()
+        if kind == "system" and ev.get("subtype") == "background_tasks_changed":
+            had, self.background = self.background, [t for t in ev.get("tasks") or [] if isinstance(t, dict)]
+            if had and not self.background:
+                self.grace = self.heard + 120
+        elif kind == "result":
+            self.grace = 0.0
+        elif self.grace and self.turn is None:
+            self.grace = self.heard + 120
         if kind == "control_response":
             res = ev.get("response") or {}
             if res.get("request_id") == "app":
@@ -333,6 +364,7 @@ class _Live:
                 self.current = ""
                 self.rest()
             return
+        self.helpers.see(ev)
         foreign = bool(self.current) and self.current not in self.mine
         if kind == "system" and ev.get("subtype") == "init" and ev.get("session_id"):
             old, self.sid = self.sid, str(ev["session_id"])
@@ -371,7 +403,15 @@ class _Live:
         if self.turn is None and not self.current:
             self.idle.set()
         if not self.keep or not handover.is_active():
-            self.tasks.append(asyncio.create_task(self.close()))
+            self.tasks.append(asyncio.create_task(self._close_when_done()))
+
+    async def _close_when_done(self) -> None:
+        """Agenter i baggrunden skal have lov at blive færdige, og Claude skal nå at skrive, hvad de fandt."""
+        while self.at_work():
+            await asyncio.sleep(1)
+        # Er der kommet en ny besked imens, lukkes der efter den i stedet.
+        if self.turn is None and not self.current and not self.closing and (not self.keep or not handover.is_active()):
+            await self.close()
 
     async def close(self, force: bool = False) -> None:
         """Lukker pænt, så samtalen bliver stående i appen."""
@@ -614,7 +654,9 @@ async def close_idle() -> None:
     """Lukker dem, der ikke er midt i et svar. Resten lukker selv, når de er færdige."""
     for live in list(_live.values()):
         live.keep = False
-    await asyncio.gather(*(live.close() for live in list(_live.values()) if live.idle.is_set()), return_exceptions=True)
+    for live in list(_live.values()):
+        if live.idle.is_set():
+            live.rest()
 
 
 async def stop() -> None:
@@ -639,7 +681,7 @@ async def _tend() -> None:
     recent = await asyncio.to_thread(_recent)
     ids = {c["id"] for c in recent}
     for cid, live in list(_live.items()):
-        if cid not in ids and live.idle.is_set() and time.time() - live.used > 60:
+        if cid not in ids and live.idle.is_set() and not live.at_work() and time.time() - live.used > 60:
             await live.close()
     for meta in recent:
         cid = meta["id"]
@@ -687,8 +729,17 @@ def start() -> None:
     _loop_task = asyncio.create_task(_loop())
 
 
+def live_of(chat_id: str) -> _Live | None:
+    return _live.get(chat_id)
+
+
 def busy() -> bool:
-    return any(not live.idle.is_set() for live in _live.values())
+    return any(not live.idle.is_set() or live.at_work() for live in _live.values())
+
+
+def background() -> dict[str, list[dict[str, Any]]]:
+    """Det, der arbejder videre i baggrunden, for hver samtale."""
+    return {cid: list(live.background) for cid, live in _live.items() if live.background and live.at_work()}
 
 
 def overview() -> dict[str, Any]:

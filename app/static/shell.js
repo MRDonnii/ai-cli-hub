@@ -158,9 +158,7 @@
       navItem('terminal', 'Terminal'), navItem('machines', 'Maskiner'), navItem('usage', 'Forbrug'), navItem('history', 'Historik'),
       btn('sh-row', 'Arkiverede', 'arkiv', () => window.__away.open()));
     const guestRow = () => {
-      const b = btn('sh-row sh-guest', 'Gæsteadgang', 'genveje', () => window.__gaest?.());
-      const own = nav('accounts')?.querySelector('svg');
-      if (own) b.querySelector('svg')?.replaceWith(own.cloneNode(true));
+      const b = btn('sh-row sh-guest', 'Gæsteadgang', 'accounts', () => window.__gaest?.());
       return b;
     };
     folded.prepend(guestRow());
@@ -172,7 +170,7 @@
       store.set('aihub_mere', open ? '1' : '');
     }
     setFold(store.get('aihub_mere') === '1');
-    main.append(newBtn, row($('cmdk-open-btn'), 'soeg', 'Søg', el('kbd', '', `${KEY} K`)), fold, folded);
+    main.append(window.__kind.bar(), newBtn, row($('cmdk-open-btn'), 'soeg', 'Søg', el('kbd', '', `${KEY} K`)), fold, folded);
     // Når siden er en smal stribe, vises navnet ved siden af ikonet
     sidebar.addEventListener('pointerover', (e) => {
       const b = e.target.closest?.('.sh-main-nav button, .sh-account');
@@ -411,6 +409,7 @@
   // --- Listen med samtaler ---
   function buildList({ sidebar, listEl, st, toChat }) {
     let by = window.__sort.now();
+    addEventListener('aihub-kind', () => { limit = 40; redraw(); });
     addEventListener('aihub-sort', () => { by = window.__sort.now(); redraw(); });
     let limit = 40, dragging = false, waiting = null, shown = '';
     const busy = (c) => Boolean(c.running || st.activeRuns[c.id] || st.streamingChats.has(c.id));
@@ -457,12 +456,14 @@
 
     function draw(list) {
       window.__paintShell?.();
+      window.__kind.seen(st.chats.find((c) => c.id === st.activeChatId));
+      window.__kind.paint();
       if (dragging) { waiting = list; return; } // trækkes der i en samtale, må den ikke forsvinde under musen
-      const here = list.filter((c) => !blank(c));
+      const here = list.filter((c) => !blank(c) && window.__kind.fits(c));
       const pinned = here.filter((c) => c.pinned), rest = here.filter((c) => !c.pinned);
-      sidebar.classList.toggle('sh-news', here.some(fresh));
+      sidebar.classList.toggle('sh-news', list.some((c) => !blank(c) && fresh(c)));
       const html = (pinned.length ? `<div class="sh-sec">Fastgjort</div>${pinned.map(rowHtml).join('')}` : '')
-        + headHtml() + ((by === 'projekt' ? byProject(rest) : byTime(window.__sort.list(rest))) || `<p class="sh-none">${here.length ? '' : 'Dine samtaler kommer til at stå her.'}</p>`);
+        + headHtml() + ((by === 'projekt' ? byProject(rest) : byTime(window.__sort.list(rest))) || `<p class="sh-none">${here.length ? '' : window.__kind.now() ? `Dine samtaler i ${window.__kind.now() === 'chat' ? 'Chat' : 'Code'} kommer til at stå her.` : 'Dine samtaler kommer til at stå her.'}</p>`);
       // De andre sider lytter efter ændringer i listen, også når den ser ens ud
       if (html === shown) { listEl.append(listEl.lastChild); return; }
       const focus = listEl.contains(document.activeElement) && document.activeElement;

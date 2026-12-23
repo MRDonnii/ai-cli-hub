@@ -1,0 +1,63 @@
+/* "Agenter i gang": knappen, feltet i højre side og arket på telefonen. Hører sammen med agenter.js. */
+.ag-panel[hidden], .ag-knob[hidden], .is-guest :is(.ag-panel, .ag-knob) { display:none !important; }
+.shell .ag-knob, .ag-knob { width:auto; min-width:34px; gap:6px; padding:0 8px; }
+.ag-knob b { font-size:13px; font-weight:600; font-variant-numeric:tabular-nums; }
+.ag-knob b:empty { display:none; }
+.ag-knob.on { color:color-mix(in srgb, var(--accent) 65%, var(--text)); }
+.topbar .ag-knob { -webkit-app-region:no-drag; }
+/* "2 arbejder" fra husk.js står ved siden af knappen, og er listen åben, siger den det samme */
+@media (min-width:821px) {
+  .ag-ready :is(.husk-pill, .husk-card) { right:158px; }
+  .ag-open :is(.husk-pill, .husk-card) { right:494px; }
+  .ag-open .husk-pill:has(.husk-live:not(.done)) { display:none; }
+}
+
+.ag-panel { flex:0 0 336px; width:336px; min-height:0; display:flex; flex-direction:column; background:var(--bg-2); border-left:1px solid var(--border); font-size:14px; line-height:1.4; }
+.ag-top { flex:none; display:flex; align-items:center; height:52px; padding:0 8px 0 18px; -webkit-app-region:drag; }
+.ag-top h2 { flex:1; margin:0; font-size:14.5px; font-weight:600; }
+.ag-top .u-round { -webkit-app-region:no-drag; }
+.ag-panel .ag-list { flex:1; min-height:0; overflow-y:auto; padding:2px 12px 20px; }
+
+.ag-list { display:flex; flex-direction:column; gap:10px; }
+.ag-list > * { flex:none; }
+.ag-h { margin:10px 6px 0; color:var(--muted); font-size:13px; font-weight:500; }
+.ag-card { padding:6px 0 10px; border-radius:16px; background:var(--panel); box-shadow:inset 0 0 0 1px color-mix(in srgb, var(--border) 62%, transparent); transition:background-color .18s; }
+.ag-card.tap { cursor:pointer; }
+.ag-card.here { box-shadow:inset 0 0 0 1px var(--border-2); }
+.ag-head { display:flex; align-items:center; gap:4px; min-height:36px; padding:0 6px 0 14px; }
+.ag-name { flex:1; min-width:0; overflow:hidden; padding:4px 0; border:0; background:none; color:var(--text); font:inherit; font-weight:600; text-align:left; text-overflow:ellipsis; white-space:nowrap; cursor:inherit; }
+.ag-name:focus-visible { outline:2px solid var(--focus); outline-offset:2px; border-radius:6px; }
+.ag-stop { width:32px; height:32px; }
+.ag-stop .u-ic svg { fill:currentColor; }
+.ag-line { display:flex; align-items:center; gap:10px; min-height:44px; padding:3px 6px 3px 14px; }
+.ag-line.ag-helper { padding-left:33px; }
+.ag-dot { flex:none; align-self:flex-start; width:9px; height:9px; margin-top:8px; border-radius:50%; background:var(--agent); animation:u-pulse 1.6s ease-in-out infinite; }
+.ag-line.ag-helper .ag-dot { width:7px; height:7px; }
+.ag-line.wait .ag-dot { background:none; box-shadow:inset 0 0 0 1.5px var(--border-2); animation:none; }
+.ag-text { flex:1; min-width:0; display:flex; flex-direction:column; }
+.ag-who { display:flex; align-items:baseline; gap:7px; padding-right:8px; }
+.ag-who b { flex:none; max-width:60%; overflow:hidden; font-weight:500; text-overflow:ellipsis; white-space:nowrap; }
+.ag-who span { flex:1; min-width:0; overflow:hidden; color:var(--faint); font-size:.93em; text-overflow:ellipsis; white-space:nowrap; }
+.ag-who time { flex:none; color:var(--faint); font-size:.9em; font-variant-numeric:tabular-nums; }
+.ag-do { overflow:hidden; padding-right:8px; color:var(--muted); text-overflow:ellipsis; white-space:nowrap; }
+.ag-line.wait :is(b, .ag-do) { color:var(--faint); }
+.ag-note { overflow:hidden; margin:2px 14px 0; color:var(--faint); font-size:.93em; text-overflow:ellipsis; white-space:nowrap; }
+.ag-note:empty { display:none; }
+@media (hover:hover) { .ag-card.tap:hover { background:color-mix(in srgb, var(--text) 5%, var(--panel)); } }
+.ag-card.tap:active:not(:has(.ag-stop:active)) { background:var(--panel-2); }
+
+@media (max-width:1180px) {
+  .ag-panel { position:absolute; inset:0 0 0 auto; z-index:45; box-shadow:-12px 0 40px var(--shadow-c); }
+  .app-shell:has(> .ag-panel) { position:relative; }
+}
+@media (max-width:820px) {
+  .ag-panel, .ag-knob { display:none !important; }
+  .ag-list { gap:12px; font-size:16px; line-height:1.4; }
+  .ag-head { min-height:46px; padding-left:16px; }
+  .ag-line { min-height:52px; padding-left:16px; }
+  .ag-line.ag-helper { padding-left:35px; }
+  .ag-stop { width:44px; height:44px; }
+  .ag-dot { margin-top:9px; }
+  .ag-note { margin-inline:16px; }
+}
+@media (prefers-reduced-motion:reduce) { .ag-dot { animation:none; } }

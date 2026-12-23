@@ -191,7 +191,27 @@
     },
     drop() { this.kept?.getTracks().forEach((x) => x.stop()); this.kept = null; },
   };
-  window.__lyd = { mic, tap: async (...a) => (await hear(...a)).node, wav: (...a) => wav(...a), write: (...a) => write(...a), better: false };
+  // Mac-programmet kan være blokeret af macOS uden at blive spurgt, og så er der ingen adresselinje at trykke ved.
+  const MAC_APP = Boolean(window.__TAURI_INTERNALS__) && /Macintosh/.test(navigator.userAgent);
+  const MAC_STEPS = [
+    'Åbn hubben i Safari, gå til Indstillinger → Om, og hent det nyeste program til din Mac. Flere udgaver før 4.19.9 kan ikke bruge mikrofonen.',
+    'Luk AI CLI Hub helt med Cmd + Q. Læg den nye i mappen Programmer, og sig ja til at erstatte den gamle.',
+    'Åbn den igen. Vil din Mac ikke åbne den, så gå til Systemindstillinger → Anonymitet & sikkerhed, rul ned, og tryk "Åbn alligevel".',
+    'Tryk på mikrofonen, og sig ja, når din Mac spørger.',
+    'Virker det stadig ikke? Åbn Systemindstillinger → Anonymitet & sikkerhed → Mikrofon, og slå AI CLI Hub til. Luk programmet med Cmd + Q, og åbn det igen.',
+  ];
+  const ALLOW = MAC_APP ? 'Din Mac spærrer for den.'
+    : window.__TAURI_INTERNALS__ ? 'Åbn Indstillinger i Windows → Beskyttelse af personlige oplysninger og sikkerhed → Mikrofon, og giv skrivebordsprogrammer lov.'
+    : /iPad|iPhone|iPod/.test(navigator.userAgent) ? 'Åbn Indstillinger på telefonen, find appen eller Safari, og slå Mikrofon til.' : 'Tryk på ikonet ved siden af adressen øverst i browseren, og tillad mikrofonen.';
+  const DENIED = `Hubben må ikke bruge mikrofonen endnu. ${ALLOW}`;
+  function macHelp() {
+    const list = el('ol', 'vc-steps');
+    MAC_STEPS.forEach((t) => { const li = el('li'); li.textContent = t; list.append(li); });
+    window.__ui.ask({ title: 'Mikrofonen er spærret på din Mac', text: 'Gør sådan her:', yes: 'Forstået', more: [list] });
+  }
+  // Siger nej-beskeden: trinene i et vindue i Mac-programmet, ellers en kort besked.
+  const refused = () => (MAC_APP ? macHelp() : window.__ui.toast(DENIED, true));
+  window.__lyd = { mic, refused, MAC_APP, DENIED, tap: async (...a) => (await hear(...a)).node, wav: (...a) => wav(...a), write: (...a) => write(...a), better: false };
 
   async function openEar() {
     const stream = await mic.open({ echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 });
@@ -746,7 +766,6 @@
   }
 
   // ==================== Åbn og luk ====================
-  const ALLOW = /iPad|iPhone|iPod/.test(navigator.userAgent) ? 'Åbn Indstillinger på telefonen, find appen eller Safari, og slå Mikrofon til.' : 'Tryk på ikonet ved siden af adressen øverst i browseren, og tillad mikrofonen.';
   async function start() {
     const mine = ui;
     ui.box.classList.remove('no-mic');
@@ -776,7 +795,8 @@
       ui.box.classList.add('no-mic');
       const no = /NotAllowed|Permission|Security/.test(err.name), none = /NotFound|DevicesNotFound|Overconstrained/.test(err.name);
       setMode('hviler', no ? 'Mikrofonen er ikke tilladt' : none ? 'Ingen mikrofon fundet' : 'Mikrofonen kom ikke i gang');
-      tell(no ? `Hubben må ikke bruge mikrofonen endnu. ${ALLOW}` : none ? 'Sæt en mikrofon til, og prøv igen.' : 'Måske bruger en anden app den lige nu. Luk den, og prøv igen.', 'Prøv igen', start);
+      tell(no ? DENIED : none ? 'Sæt en mikrofon til, og prøv igen.' : 'Måske bruger en anden app den lige nu. Luk den, og prøv igen.', 'Prøv igen', start);
+      if (no && MAC_APP) { const b = el('button', 'vc-again', 'Se hvordan'); b.onclick = macHelp; ui.note.append(b); }
     }
   }
   // Går man videre uden at prøve igen, kommer det sagte i skrivefeltet i stedet.

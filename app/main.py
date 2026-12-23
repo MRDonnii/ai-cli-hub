@@ -66,7 +66,7 @@ from app.chat_manager import (
     update_chat_settings,
     upsert_chat_project,
 )
-from app import account_names, app_projects, branch, changes, claude_live, downloads, gallery, handover, listen, machines_api, media, ollama_manager, pictures, prefs, push, putaway, raad, search, since, speech, tailscale_manager, vms, waiting, welcome, guests
+from app import account_names, app_projects, branch, changes, claude_live, downloads, gallery, handover, listen, machines_api, media, ollama_manager, pictures, prefs, push, putaway, raad, search, since, speech, tailscale_manager, vms, waiting, welcome, working, guests
 from app.companion_manager import (
     capture_companion_screenshot,
     close_logged_out,
@@ -175,6 +175,7 @@ async def start_background(first: bool = True) -> None:
     waiting.start()
     app.state.trim_logs_task = asyncio.create_task(_trim_logs_loop())
     await machines_api.startup(first)
+    app.state.vm_task = asyncio.create_task(machines_api.turn_off_unused())
     # Pre-warm tunge caches i baggrundstråd så første sidevisning er lynhurtig (<20ms)
     warm = [asyncio.create_task(asyncio.to_thread(get_model_catalog, False)), asyncio.create_task(get_usage_overview(force_refresh=False)),
             asyncio.create_task(asyncio.to_thread(prewarm_whisper_model)), asyncio.create_task(asyncio.to_thread(search.refresh))]
@@ -491,6 +492,7 @@ app.include_router(welcome.router)
 app.include_router(branch.router)
 app.include_router(since.router)
 app.include_router(putaway.router)
+app.include_router(working.router)
 app.include_router(guests.router)
 app.add_middleware(guests.GuestGate)
 
@@ -738,7 +740,8 @@ async def api_chats_list(request: Request, have: str = "", _user: str = Depends(
     chats = guests.may_see(request, prefs.decorate(await asyncio.to_thread(list_chats)))
     sig = hashlib.md5(json.dumps(chats).encode()).hexdigest()
     # Har siden allerede listen, sendes den ikke igen. Der spørges hvert halvandet sekund.
-    return {"chats": None if have == sig else chats, "sig": sig, "version": APP_VERSION, "prefs": prefs.rev()}
+    busy = {} if guests.current(request) else {"working": await asyncio.to_thread(working.count)}
+    return {"chats": None if have == sig else chats, "sig": sig, "version": APP_VERSION, "prefs": prefs.rev(), **busy}
 
 
 @app.post("/api/chats/auto-categorize")

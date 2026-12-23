@@ -1,0 +1,39 @@
+/* Skifteren øverst mellem Alle, Chat og Code */
+.kind-bar { flex:none; display:flex; gap:2px; padding:3px; border-radius:10px; background:var(--active); }
+.shell .kind-bar button { position:relative; flex:1 1 0; min-width:0; min-height:28px; padding:0 10px; display:flex; align-items:center; justify-content:center; border:0; border-radius:8px; background:none; color:var(--muted); font-size:13.5px; font-weight:500; cursor:pointer; transition:background-color .18s, color .18s; }
+.shell .kind-bar button:hover { color:var(--text); }
+.shell .kind-bar button[aria-pressed="true"] { background:var(--bg); color:var(--text); box-shadow:0 1px 3px rgb(0 0 0 / .2); }
+.kind-bar .sh-ic { display:none; }
+.kind-bar button.new::before { content:""; position:absolute; top:5px; right:6px; width:7px; height:7px; border-radius:50%; background:var(--accent); }
+.sh-main-nav .kind-bar { margin:0 0 8px; }
+body.guest-own .kind-bar { display:none !important; }
+@media (min-width:821px) {
+  #mb-kind, .kind-mini, .mb-side-kind { display:none !important; }
+  /* Smal stribe: de samme tre valg som ikoner under hinanden */
+  .shell .sidebar.collapsed .kind-bar { width:39px; box-sizing:border-box; flex-direction:column; }
+  .shell .sidebar.collapsed .kind-bar button { flex:none; width:33px; min-height:30px; padding:0; }
+}
+@media (max-width:820px) {
+  .kind-bar { border-radius:999px; background:var(--panel); }
+  .shell .kind-bar button { min-height:38px; padding:0 16px; border-radius:999px; font-size:15px; }
+  .shell .kind-bar button[aria-pressed="true"] { background:var(--lift); box-shadow:none; }
+  .kind-bar button.new::before { top:7px; right:8px; background:var(--blue); }
+  #mb-kind { position:absolute; z-index:4; left:66px; top:calc(var(--sat) + 8px); transition:opacity .2s; }
+  #mb-kind[hidden], .shell:not([data-mb="home"], [data-mb="page"]) #mb-kind { display:none; }
+  .shell[data-mb-dim="deep"] #mb-kind { opacity:.1; }
+  .shell[data-mb-dim="soft"] #mb-kind { opacity:.2; }
+  /* På siden Code står skifteren, hvor navnet ellers står */
+  body:not(.guest-own) .mb-page[data-page="code"] .pg-head h1 { visibility:hidden; }
+  /* I en samtale er der kun plads til ikonerne */
+  .shell .chat-controls > .kind-bar.kind-mini { display:flex; }
+  .shell .chat-controls > .mb-title { margin:0 auto; }
+  .kind-mini .sh-ic { display:inline-flex; }
+  .kind-mini button > span:not(.sh-ic) { display:none; }
+  .shell .kind-mini button { width:38px; padding:0; }
+  .shell .mb-side-kind { margin:0 16px 10px; }
+  [data-theme="light"].shell :is(#mb-kind, .kind-mini) { box-shadow:var(--lift-shadow); }
+}
+/* Helt smalle telefoner: der skal også være plads til Ny opgave */
+@media (max-width:350px) {
+  .shell #mb-kind button { padding:0 9px; font-size:14px; }
+}

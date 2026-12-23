@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import asyncio
 import subprocess
+import time
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, WebSocket
 from pydantic import BaseModel, Field
 
 from app import machines_manager as mm
-from app import vms
+from app import handover, vms
 from app.auth import _own_page, get_current_user, get_ws_user
 from app.session_manager import create_session
 
@@ -57,6 +58,10 @@ class VmBody(BaseModel):
     iso: str = ""
 
 
+class VmPatch(BaseModel):
+    idle: int
+
+
 class TypeBody(BaseModel):
     text: str = Field(max_length=5000, repr=False)
 
@@ -81,6 +86,18 @@ async def startup(first: bool = True) -> None:
             await asyncio.to_thread(step)
         except Exception as exc:  # en fejl her må ikke holde hubben nede
             print(f"[AI-CLI-Hub] Maskiner: {exc}", flush=True)
+
+
+async def turn_off_unused() -> None:
+    """Testmaskiner, ingen bruger, slukker af sig selv."""
+    while True:
+        await asyncio.sleep(60)
+        if not handover.is_active() or handover.resting():
+            continue
+        try:
+            await asyncio.to_thread(vms.turn_off_unused)
+        except Exception as exc:
+            print(f"[AI-CLI-Hub] Testmaskiner: {exc}", flush=True)
 
 
 # --- Maskiner ---
@@ -178,6 +195,12 @@ async def api_vm_action(mid: str, name: str, body: ActionBody, _user: str = Depe
     return {"ok": True}
 
 
+@router.patch("/api/machines/{mid}/vms/{name}")
+async def api_vm_update(mid: str, name: str, body: VmPatch, _user: str = Depends(get_current_user)):
+    await _call(vms.set_idle, mid, name, body.idle)
+    return {"ok": True}
+
+
 @router.get("/api/machines/{mid}/vms/{name}/login")
 async def api_vm_login(mid: str, name: str, _user: str = Depends(get_current_user)):
     return await _call(vms.login, mid, name)
@@ -190,39 +213,63 @@ async def api_vm_terminal(mid: str, name: str, _user: str = Depends(get_current_
 
 @router.post("/api/machines/{mid}/vms/{name}/type")
 async def api_vm_type(mid: str, name: str, body: TypeBody, _user: str = Depends(get_current_user)):
-    await _call(vms.type_text, mid, name, body.text)
+    def write() -> None:
+        with vms.Use(mid, name):
+            vms.type_text(mid, name, body.text)
+
+    await _call(write)
     return {"ok": True}
 
 
 @router.websocket("/ws/vm/{mid}/{name}")
-async def ws_vm(websocket: WebSocket, mid: str, name: str):
+async def ws_vm(websocket: WebSocket, mid: str, name: str, idle: int = 0):
+    """`idle`: sekunder, siden nogen rørte skærmen. En skærm, der forbinder igen af sig selv, starter ikke forfra."""
     """Skærmen: rå VNC mellem siden og testmaskinens container."""
     if not await asyncio.to_thread(get_ws_user, websocket) or not _own_page(websocket.headers):
         await websocket.close(code=4401)
         return
     try:
         cmd = await asyncio.to_thread(vms.relay_command, mid, name, 5900)
+        use = await asyncio.to_thread(vms.Use, mid, name, idle > vms.FORGOTTEN)
     except (KeyError, ValueError, RuntimeError, OSError):
         await websocket.close(code=4404)
         return
+    with use:
+        await _screen(websocket, cmd, use, max(0, idle))
+
+
+async def _screen(websocket: WebSocket, cmd: list[str], use: vms.Use, idle: int) -> None:
     await websocket.accept(subprotocol="binary" if "binary" in websocket.scope.get("subprotocols", []) else None)
     proc = await asyncio.create_subprocess_exec(*cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                                                 stderr=asyncio.subprocess.DEVNULL, start_new_session=True)
+
+    touched = time.monotonic() - idle
+
+    async def forget() -> None:
+        while True:  # en skærm, der bare står åben, må ikke holde maskinen tændt i dagevis
+            await asyncio.sleep(60)
+            if time.monotonic() - touched > vms.FORGOTTEN:
+                use.rest()
 
     async def to_browser() -> None:
         while chunk := await proc.stdout.read(65536):
             await websocket.send_bytes(chunk)
 
     async def from_browser() -> None:
+        nonlocal touched
         while True:
             message = await websocket.receive()
             if message["type"] == "websocket.disconnect":
                 return
             if message.get("bytes"):
+                # 4, 5 og 255: tast og mus. Resten sender siden selv for at få billedet.
+                if message["bytes"][0] in (4, 5, 255) and time.monotonic() - touched > 20:
+                    touched = time.monotonic()
+                    use.touch()
                 proc.stdin.write(message["bytes"])
                 await proc.stdin.drain()
 
-    tasks = [asyncio.create_task(to_browser()), asyncio.create_task(from_browser())]
+    tasks = [asyncio.create_task(job()) for job in (to_browser, from_browser, forget)]
     try:
         await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     finally:

@@ -878,6 +878,6 @@
       if (name === 'code') b.append(navRun);
       return b;
     });
-    nav.children[1].after(...items); // efter Ny samtale og Søg
+    $('cmdk-open-btn').after(...items); // efter Ny samtale og Søg
   }
 })();

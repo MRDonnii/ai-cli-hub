@@ -42,6 +42,7 @@
 .vc-note p { margin:12px 0 0; text-wrap:pretty; }
 .vc-again { min-height:44px; margin-top:14px; padding:0 22px; border:0; border-radius:999px; background:var(--primary); color:var(--on-primary); font:inherit; font-weight:500; cursor:pointer; }
 .vc-again:active { transform:scale(.97); }
+.vc-again + .vc-again { margin-left:8px; }
 
 .vc-foot { grid-area:3 / 1; display:flex; justify-content:center; gap:36px; padding-top:22px; }
 .vc-foot button { width:64px; height:64px; display:grid; place-items:center; padding:0; border:0; border-radius:50%; background:var(--panel-2); color:var(--text); cursor:pointer; transition:transform .15s, background-color .2s, color .2s; -webkit-tap-highlight-color:transparent; }

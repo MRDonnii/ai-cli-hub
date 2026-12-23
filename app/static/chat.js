@@ -401,8 +401,11 @@
     chatState.unreadChatIds.clear();
     for (const c of chats) if (c.unread && c.id !== chatState.activeChatId) chatState.unreadChatIds.add(c.id);
   }
+  // Hvor mange agenter der arbejder. Gæster får det ikke at vide.
+  const tellWorking = (n) => { window.__working = n; window.__agenter?.count(n); };
   async function loadChats() {
     const data = await api('/api/chats');
+    tellWorking(data.working);
     chatState.chats = data.chats || [];
     takeNews(chatState.chats);
     chatState.listSig = data.sig;
@@ -705,6 +708,7 @@
     // Er samtalen allerede åben, kan man have valgt en anden model til den næste besked. Det valg bliver stående.
     if (prevCid !== cid || !auto) {
       showSurface(data.chat.surface);
+      window.__kind?.follow(surface); // skifteren øverst viser den åbne samtales slags
       showUltracode(data.chat.ultracode);
       populateModelSelectors(data.chat.provider, data.chat.model, data.chat.effort);
       populateChatProjects(data.chat.cwd);
@@ -737,14 +741,15 @@
     try { return JSON.parse(localStorage.getItem('aihub_home_pick')); } catch { return null; }
   }
   // På telefonen hører feltet til fanen Chat, så det starter en samtale. Opgaver startes under Code. Har man selv valgt andet, gælder det.
-  const homeSurface = () => { try { return localStorage.getItem('aihub_home_surface') || 'chat'; } catch { return 'chat'; } };
+  // Er skifteren øverst i brug, hører Code til på sin egen side, også når man lige har set en opgave.
+  const homeSurface = () => { if (window.__kind?.now()) return 'chat'; try { return localStorage.getItem('aihub_home_surface') || 'chat'; } catch { return 'chat'; } };
   window.__homeSurface = homeSurface;
   function useHomePick() {
     const pick = savedPick() || chatState.chats[0];
     showUltracode(false); // gælder kun den samtale, det er slået til i, ligesom hos Claude
     if (onPhone()) showSurface(homeSurface());
     if (!pick || !chatState.catalog.providers.length) return;
-    if (!onPhone()) showSurface(pick.surface);
+    if (!onPhone()) showSurface(window.__kind?.now() || pick.surface);
     populateModelSelectors(agentFor(pick.provider), pick.model, pick.effort);
     $('chat-mode').value = pick.mode || 'auto';
   }
@@ -1572,8 +1577,9 @@
       let savedId = null;
       try { savedId = localStorage.getItem('aihub_active_chat_id'); } catch {}
       const saved = chatState.chats.find((c) => c.id === savedId);
-      if (onPhone() && !inUse(saved)) window.__closeChat();
-      else await window.__openChat((saved || chatState.chats[0]).id, true);
+      const first = saved || chatState.chats.find((c) => !window.__kind || window.__kind.fits(c));
+      if (!first || (onPhone() && !inUse(saved))) window.__closeChat(); // forsiden, når der ingen er af den valgte slags
+      else await window.__openChat(first.id, true);
     } else if (!chatState.activeChatId && !opening) {
       window.__closeChat();
     } else {
@@ -1606,13 +1612,14 @@
     if (!next || next === surface) return;
     if (e.isTrusted && !chatState.activeChatId && onPhone()) { try { localStorage.setItem('aihub_home_surface', next); } catch {} }
     showSurface(next);
+    window.__kind?.follow(next);
     populateModelSelectors($('chat-provider').value, $('chat-model').value, $('chat-effort').value);
     const settings = { surface, provider: $('chat-provider').value, model: $('chat-model').value, effort: $('chat-effort').value };
     if (chatState.activeChat) Object.assign(chatState.activeChat, settings);
     if (chatState.activeChatId) {
       api(`/api/chats/${chatState.activeChatId}`, { method: 'PATCH', body: JSON.stringify(settings) }).then(loadChats).catch(() => {});
     }
-    if (!e.target.closest('.sh-choices')) $('chat-input')?.focus(); // ellers dækker telefonens tastatur valgene
+    if (e.isTrusted && !e.target.closest('.sh-choices')) $('chat-input')?.focus(); // ellers dækker telefonens tastatur valgene
   });
 
   $('chat-mode')?.addEventListener('change', () => {
@@ -2058,6 +2065,7 @@
       });
       netState(true);
       window.__seenVersion?.(listData.version);
+      tellWorking(listData.working);
       const newChats = listData.chats || chatState.chats;
       window.__husk?.list({ prefs: listData.prefs, chats: newChats });
       if (listData.chats) takeNews(newChats);

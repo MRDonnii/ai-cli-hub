@@ -17,6 +17,7 @@ from typing import Any, AsyncGenerator, Callable
 from app import media
 from app import changes as file_changes
 from app import account_names, branch, claude_live, flow, handover, ollama_manager, plain_text, push, speech
+from app.helpers import Helpers
 from app.ollama_chat import OllamaError
 from app.skills_manager import resolve_skills_for_prompt
 
@@ -134,6 +135,7 @@ _MODELS_LOCK = threading.Lock()
 _MODELS_THREAD: threading.Thread | None = None
 _RUNNING_PROCS: dict[str, asyncio.subprocess.Process] = {}
 _ACTIVE_RUNS: dict[str, dict[str, Any]] = {}
+RUN_HELPERS: dict[str, Helpers] = {}
 _RUN_TASKS: dict[str, asyncio.Task[Any]] = {}
 _RUN_SUBSCRIBERS: dict[str, list[asyncio.Queue[str | None]]] = {}
 
@@ -879,6 +881,30 @@ def run_doing(run: dict[str, Any]) -> str:
     return str(run.get("status") or "")
 
 
+def run_line(run: dict[str, Any]) -> dict[str, Any]:
+    """Det samme til en kort linje: enten trinnet eller nogle få ord."""
+    step = next((s for p in reversed(run.get("parts") or []) for s in reversed(p.get("steps") or []) if not s.get("done")), None)
+    if step and step["kind"] == "agent":  # hjælperen har sin egen linje
+        return {"say": "Venter på sin hjælper"}
+    if step:
+        return {"step": {k: step.get(k) for k in ("kind", "label", "now")}}
+    said = str(run.get("status") or "").rstrip(".… ")
+    return {"say": "Skriver" if said.startswith("Skriver") else "Tænker" if not said or said.startswith("Analyserer") else said}
+
+
+def list_row(key: str, by_session: bool = False) -> dict[str, Any]:
+    """Det, listen husker om en samtale, også de skjulte og arkiverede. {} når den ikke kendes."""
+    if by_session:
+        return next((r for _, _, r in list(_LIST_CACHE.values()) if key in r["sids"]), {})
+    hit = _LIST_CACHE.get(f"{key}.json")
+    return hit[2] if hit else {}
+
+
+def _next_up(chat: dict[str, Any]) -> dict[str, Any] | None:
+    first = next(iter(chat.get("queue") or []), None)
+    return first and {"text": " ".join(str(first.get("prompt") or "").split())[:120], "error": bool(first.get("error"))}
+
+
 def is_archived(chat: dict[str, Any]) -> int:
     """Hvornår samtalen blev arkiveret. 0, når der er skrevet i den siden."""
     at = chat.get("archived") or 0
@@ -924,6 +950,7 @@ def _list_rows() -> list[dict[str, Any]]:
                     "app_url": (c.get("app") or {}).get("url", ""),
                     "app_mine": bool((c.get("app") or {}).get("mine")),
                     "queued": len(c.get("queue") or []),
+                    "next": _next_up(c),
                     "sids": [*(c.get("provider_sessions") or {}).values(), str(c.get("imported_uid") or "").rsplit(":", 1)[-1]],
                     "preview": _preview(c),
                     "question": _question(c),
@@ -943,7 +970,7 @@ def list_chats(archived: bool = False) -> list[dict[str, Any]]:
     for row in _list_rows():
         if row["deleted"] or (row["archived"] and not archived):
             continue
-        item = {k: v for k, v in row.items() if k not in ("sids", "deleted", "archived")}
+        item = {k: v for k, v in row.items() if k not in ("sids", "deleted", "archived", "next")}
         run = _ACTIVE_RUNS.get(item["id"])
         there = next((s for s in row["sids"] if s in elsewhere), None)
         item["running"] = is_running(item["id"]) or bool(there)
@@ -1876,6 +1903,10 @@ async def stream_chat_turn(
                     limit=64 * 1024 * 1024,
                 )
             _RUNNING_PROCS[chat_id] = proc
+            # Holdes samtalen åben, følger claude_live selv hjælperne, for de kan arbejde videre efter svaret.
+            helpers = None if in_app or not active_provider.startswith("claude") else Helpers()
+            if helpers:
+                RUN_HELPERS[chat_id] = helpers
 
             async def _write_stdin() -> None:
                 assert proc is not None and proc.stdin is not None
@@ -1915,6 +1946,8 @@ async def stream_chat_turn(
                 except json.JSONDecodeError:
                     continue
                 await touched.see(ev)
+                if helpers:
+                    helpers.see(ev)
 
                 # --- CLAUDE STREAM-JSON PARSER ---
                 if active_provider in ("claude-primary", "claude-secondary"):
@@ -1922,7 +1955,7 @@ async def stream_chat_turn(
                     if etype == "system" and ev.get("subtype") == "init":
                         new_session_id = ev.get("session_id") or new_session_id
                         _persist_session_id(new_session_id)
-                        used_model = ev.get("model") or used_model
+                        used_model = run_state["used"] = ev.get("model") or used_model
                         _broadcast({"type": "meta", "model": used_model, "session_id": new_session_id})
                     elif ev.get("parent_tool_use_id"):
                         for blk in (ev.get("message") or {}).get("content") or [] if etype == "assistant" else ():
@@ -2170,6 +2203,7 @@ async def stream_chat_turn(
                 print(f"[AI-CLI-Hub] Svaret kunne ikke gemmes: {err}", flush=True)
         finally:
             keeper.cancel()
+            RUN_HELPERS.pop(chat_id, None)
             _RUNNING_PROCS.pop(chat_id, None)
             _ACTIVE_RUNS.pop(chat_id, None)
             _RUN_TASKS.pop(chat_id, None)

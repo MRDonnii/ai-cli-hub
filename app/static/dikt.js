@@ -76,8 +76,8 @@
       hush(me);
       if (now !== me) return;
       close(me);
-      toast(/NotAllowed|Permission|Security/.test(err.name) ? 'Hubben må ikke bruge mikrofonen endnu. Tillad den i telefonens eller browserens indstillinger.'
-        : /NotFound|Overconstrained/.test(err.name) ? 'Der er ingen mikrofon.' : 'Mikrofonen kom ikke i gang. Måske bruger en anden app den.');
+      if (/NotAllowed|Permission|Security/.test(err.name)) window.__lyd.refused();
+      else toast(/NotFound|Overconstrained/.test(err.name) ? 'Der er ingen mikrofon.' : 'Mikrofonen kom ikke i gang. Måske bruger en anden app den.');
     }
   }
   function hush(me) {

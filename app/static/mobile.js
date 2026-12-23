@@ -199,7 +199,32 @@
   title.type = 'button';
   title.title = 'Skift samtale';
   title.addEventListener('click', quickSwitch);
-  controls.append(button('mb-round mb-back', 'Tilbage', 'back', () => leave()), title, button('mb-round mb-more', 'Mere', 'more', (e) => moreMenu(e.currentTarget)));
+  // Skifteren mellem Chat og Code: øverst på forsiden og siden Code, og som små ikoner i en samtale
+  // Slagsen af det, man ser: samtalen, siden Code eller forsiden. Tom, når skærmen ikke hører til en af dem.
+  function kindNow() {
+    const at = where();
+    if (at === 'view') return '';
+    if (at === 'chat' && pending?.cid) return kindOf(state.chats.find((c) => c.id === pending.cid) || {}) === 'chat' ? 'chat' : 'agent';
+    if (at === 'page') return tab === 'code' ? 'agent' : '';
+    if (at === 'home' && leaving) return 'chat';
+    return window.__draftKey() ? window.__kind.surface() : ''; // tom, til den første samtale eller forsiden er klar
+  }
+  const topKind = () => window.__kind.bar({ all: false, current: kindNow, run: (kind) => pickKind(kind) });
+  const kindBar = topKind(), kindMini = topKind();
+  kindBar.id = 'mb-kind';
+  kindMini.classList.add('kind-mini');
+  async function pickKind(kind, inMenu = false) {
+    const was = window.__kind.now(), at = kindNow(), talk = where() === 'chat';
+    window.__kind.set(kind);
+    if (!kind || !at || (talk && kind === at)) return; // kun listerne skifter
+    const name = kind === 'chat' ? 'chat' : 'code', id = talk && window.__kind.last(kind);
+    if (!id) {
+      if (talk) { leaving = false; window.__closeChat(); }
+      toTab(name);
+    } else if (await openChat(id, inMenu)) { tab = name; sync(); } // tilbage fører til samme slags
+    else if (!pending) { window.__kind.set(was); sync(); }
+  }
+  controls.append(button('mb-round mb-back', 'Tilbage', 'back', () => leave()), title, kindMini, button('mb-round mb-more', 'Mere', 'more', (e) => moreMenu(e.currentTarget)));
   const viewBack = button('mb-round mb-back', 'Tilbage', 'back', () => goBack());
   $('topbar-title').before(viewBack);
 
@@ -261,7 +286,7 @@
   tabs.append(tabRow);
   const edge = el('div', '');
   edge.id = 'mb-edge';
-  main.append(pageWrap, menuBtn, tabs, edge);
+  main.append(pageWrap, menuBtn, kindBar, tabs, edge);
 
   function hour() {
     const h = new Date().getHours();
@@ -316,6 +341,8 @@
   }
 
   function paintTabs() {
+    kindBar.hidden = tab === 'projects' || tab === 'artifacts';
+    window.__kind.paint();
     const all = listed();
     for (const b of tabBtns) {
       const name = b.dataset.tab;
@@ -330,7 +357,7 @@
     if (!phone.matches) return;
     const c = pending ? state.chats.find((x) => x.id === pending.cid) : activeRow() || state.activeChat;
     text(title.firstChild, pending?.start ? '' : c && !pending?.send ? titleOf(c) : 'Ny samtale');
-    title.classList.toggle('new', listed().some((x) => x.id !== state.activeChatId && x.id !== pending?.cid && (fresh(x) || busy(x))));
+    title.classList.toggle('new', listed().some((x) => window.__kind.fits(x) && x.id !== state.activeChatId && x.id !== pending?.cid && (fresh(x) || busy(x))));
     const at = where();
     const ask = at === 'chat' ? 'Skriv en besked' : 'Spørg om hvad som helst';
     if (at !== 'view' && input.placeholder !== ask) input.placeholder = ask;
@@ -355,7 +382,8 @@
       lastActive = state.activeChatId;
       if (lastActive && !talking() && !pending) tab = 'chat'; // en ny, tom samtale er forsiden
     }
-    const next = where();
+    const next = where(), kind = kindNow();
+    if (kind) window.__kind.follow(kind);
     paintGhost();
     if (next !== shown || tab !== shownTab) go2(next);
     paintHome();
@@ -465,10 +493,11 @@
   } catch {}
   setTimeout(() => { if (pending?.start) { pending = null; sync(); } }, 6000);
   function toChatView() { if (!view.classList.contains('active')) nav('chat').click(); }
-  async function openChat(id) {
+  async function openChat(id, keepMenu = false) {
     toChatView();
     try { await window.__openChat(id); } catch { note('Samtalen kunne ikke hentes. Prøv igen.'); }
-    closeSide();
+    if (!keepMenu) closeSide();
+    return state.activeChatId === id;
   }
   function setProject(pid) {
     const made = state.chatProjects.find((p) => p.id === pid), sel = $('chat-project-sel');
@@ -484,7 +513,7 @@
     leaving = false; stopMoves();
     window.__closeChat();
     tab = 'chat';
-    pickSurface(surface || (project ? 'agent' : window.__homeSurface()));
+    pickSurface(surface || (project ? 'agent' : window.__kind.now() || window.__homeSurface()));
     setProject(project);
     if (draft && !input.value) { input.value = draft; input.dispatchEvent(new Event('input', { bubbles: true })); }
     closeSide();
@@ -494,10 +523,8 @@
   function go(name) {
     toChatView();
     if (where() === 'chat') { leaving = false; window.__closeChat(); }
-    if (name === 'chat' && !state.activeChatId) pickSurface(window.__homeSurface());
-    if (TABS.some((t) => t[0] === name)) tab = name;
     closeAll();
-    sync();
+    toTab(TABS.some((t) => t[0] === name) ? name : tab);
   }
 
   function note(words) {
@@ -559,7 +586,7 @@
   };
 
   function quickSwitch() {
-    const list = listed().filter((c) => c.id !== state.activeChatId).sort((a, b) => (busy(b) - busy(a)) || (fresh(b) - fresh(a)) || b.updated_at - a.updated_at).slice(0, 5);
+    const list = listed().filter((c) => c.id !== state.activeChatId && window.__kind.fits(c)).sort((a, b) => (busy(b) - busy(a)) || (fresh(b) - fresh(a)) || b.updated_at - a.updated_at).slice(0, 5);
     const now = activeRow();
     const kind = root.classList.contains('chat-surface') ? 'chat' : 'agent';
     card({
@@ -1001,13 +1028,17 @@
     const had = recentViews;
     if (name === 'artifacts') loadViews().then(() => { if (openCard === me && had !== recentViews) me.fill(items()); });
   }
+  // Ikonet Chat giver altid en almindelig samtale. Skifteren øverst følger med i sync.
+  function toTab(name) {
+    tab = name;
+    if (name === 'chat' && !talking()) pickSurface('chat');
+    sync();
+  }
   function tapTab(name) {
     if (name === tab) {
       if (name === 'chat') homeStar.click(); else window.__pages?.top?.();
-      return;
     }
-    tab = name;
-    sync();
+    toTab(name);
   }
   let holding = '', press = null;
   const hint = el('div', 'mb-tab-hint');
@@ -1047,7 +1078,7 @@
     if (!name || name === press.name) return;
     press.name = name;
     showHint(name);
-    if (tab !== name) { tab = name; sync(); }
+    if (tab !== name) toTab(name);
   });
   function endPress(e) {
     if (!press) return;
@@ -1072,6 +1103,7 @@
   sideFind.setAttribute('aria-label', 'Søg i samtaler, projekter og sider');
   const sideEl = el('aside', '',
     el('div', 'mb-side-top', el('b', '', 'AI CLI Hub'), button('mb-round', 'Indstillinger', null, () => openPage('settings'))),
+    window.__kind.bar({ cls: 'mb-side-kind', run: (kind) => pickKind(kind, true) }),
     sideList,
     el('div', 'mb-side-foot', el('label', 'mb-find', svg('search'), sideFind), button('mb-round mb-new', 'Ny samtale', 'plus', () => newChat())));
   sideEl.id = 'mb-side';
@@ -1100,6 +1132,18 @@
     if (own) b.firstChild.replaceChildren(own.cloneNode(true));
     return b;
   }
+  function workRow() {
+    const w = window.__agenter;
+    if (!w || w.n === null) return null;
+    const b = row({ icon: 'team', text: 'Agenter i gang', sub: working(), run: () => { closeSide(true); w.open(); } });
+    b.classList.add('mb-working');
+    return b;
+  }
+  const working = () => (window.__agenter.n ? String(window.__agenter.n) : 'Ingen');
+  addEventListener('aihub-agenter', () => {
+    const at = sideList.querySelector('.mb-working .mb-row-s');
+    if (at && window.__agenter.n !== null) at.textContent = working(); else if (side.open) paintSide();
+  });
   const sideChat = (c) => {
     const b = row({ icon: kindOf(c), text: titleOf(c), dot: fresh(c), live: busy(c), run: () => openChat(c.id) });
     b.classList.toggle('on', c.id === state.activeChatId);
@@ -1127,22 +1171,24 @@
     const me = sheet({ title: 'Sortér samtaler', body: el('div', 'mb-list', ...window.__sort.ways.map(([id, name]) => row({ text: name, check: id === now, run: () => { window.__sort.set(id); me.close(); } }))) });
   }
   const sortHead = () => { const b = button('mb-sort', 'Sortér samtaler', 'down', pickSort); b.prepend(el('span', '', window.__sort.label())); return el('div', 'mb-sort-row', b); };
+  addEventListener('aihub-kind', () => { sideAll = false; paintSide(); });
   addEventListener('aihub-sort', () => { sideKey = ''; paintSide(); });
   function paintSide() {
     const q = sideFind.value.trim().toLowerCase();
     if (q) return;
-    const by = window.__sort.now(), all = window.__sort.list(listed()), show = sideAll ? all.slice(0, 40) : [...all.slice(0, 5), ...all.slice(5).filter(draftOf).slice(0, 3)];
+    const by = window.__sort.now(), all = window.__sort.list(listed().filter(window.__kind.fits)), show = sideAll ? all.slice(0, 40) : [...all.slice(0, 5), ...all.slice(5).filter(draftOf).slice(0, 3)];
     const projects = state.chatProjects;
     const groups = by === 'projekt' ? sideGroups(all) : [];
-    const key = JSON.stringify([by, groups.map((g) => [g.id, g.chats.map((c) => c.id)]), sideAll, state.activeChatId, show.map((c) => [c.id, c.title, busy(c), fresh(c), draftOf(c)]), projects.map((p) => [p.id, p.name, p.color])]);
+    const key = JSON.stringify([by, window.__kind.now(), groups.map((g) => [g.id, g.chats.map((c) => c.id)]), sideAll, state.activeChatId, window.__agenter?.n == null, show.map((c) => [c.id, c.title, busy(c), fresh(c), draftOf(c)]), projects.map((p) => [p.id, p.name, p.color])]);
     if (key === sideKey) return;
     sideKey = key;
     sideList.replaceChildren(
       sortHead(),
+      ...(all.length ? [] : [el('p', 'mb-hint', 'Her er ingen samtaler endnu.')]),
       ...groups.map((g) => el('div', 'mb-group', g.id ? row({ icon: 'projects', color: colorOf(g), text: g.name, run: () => { closeSide(); openProject(g.id); } }) : el('h3', '', g.name), el('div', 'mb-under', ...g.chats.slice(0, 3).map(sideChat)))),
       el('div', 'mb-group', ...(by === 'projekt' ? [] : show.map(sideChat)), by !== 'projekt' && !sideAll && all.length > 5 && row({ text: 'Vis flere', quiet: true, run: () => { sideAll = true; paintSide(); } }), row({ icon: 'archive', text: 'Arkiverede', quiet: true, run: () => { closeSide(); window.__away.open(); } })),
       el('div', 'mb-group', el('h3', '', 'Projekter'), ...projectsByUse().slice(0, 4).map((p) => row({ icon: 'projects', color: colorOf(p), text: p.name, run: () => { closeSide(); openProject(p.id); } })), projects.length > 4 && row({ text: 'Vis alle', quiet: true, run: () => { closeSide(); go('projects'); } })),
-      el('div', 'mb-group', el('h3', '', 'Sider'), guestRow(), ...PAGES.map(pageRow), row({ icon: 'exit', text: 'Log ud', run: () => { closeSide(true); $('logout-btn').click(); } })),
+      el('div', 'mb-group', el('h3', '', 'Sider'), workRow(), guestRow(), ...PAGES.map(pageRow), row({ icon: 'exit', text: 'Log ud', run: () => { closeSide(true); $('logout-btn').click(); } })),
     );
   }
   // Søgning: titler med det samme, og ord inde i samtalerne lige efter, hvis hubben kan det.

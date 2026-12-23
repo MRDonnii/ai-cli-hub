@@ -1,0 +1,240 @@
+"""Alle agenter, der arbejder lige nu, på tværs af samtalerne. Kun det, hubben selv ved, eller som Claude selv melder.
+
+Listen bygges af det, der i forvejen ligger i hukommelsen, og deles af alle åbne sider. Der læses kun i en samtales fil,
+når den kører uden for hubben, og der er kommet nyt i den.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import os
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+
+from app import claude_live, flow, handover
+from app.auth import get_current_user
+from app.chat_manager import _ACTIVE_RUNS, RUN_HELPERS, cancel_and_wait, is_running, list_chats, list_row, run_line
+
+router = APIRouter()
+FRESH_S = 1.0
+TAIL = 128 * 1024
+
+_lock = threading.Lock()
+_made: tuple[float, list[dict[str, Any]]] = (-9.0, [])
+_paths: dict[str, Path] = {}
+_tails: dict[str, tuple[int, dict[str, Any]]] = {}
+
+
+def _helpers(chat_id: str) -> list[dict[str, Any]]:
+    live = claude_live.live_of(chat_id)
+    out = []
+    for own, stop in ((RUN_HELPERS.get(chat_id), False), (live.helpers if live else None, True)):
+        for h in own.list() if own else ():
+            crew = list(h["crew"].values())
+            out.append({"kind": "helper", "name": h["name"], "model": h["model"], "since": h["since"], "step": h["step"],
+                        # Et hold tæller ikke selv med, når dets agenter står for sig
+                        **({"lead": True, "step": None, "say": "Styrer 1 agent" if len(crew) == 1 else f"Styrer {len(crew)} agenter"} if crew else {}),
+                        **({"task": h["task"]} if stop and h["task"] else {})})
+            out.extend({"kind": "helper", **a} for a in crew)
+    return out
+
+
+def _agents(chat_id: str, run: dict[str, Any]) -> list[dict[str, Any]]:
+    """Dem, der arbejder på et svar, hubben selv har i gang."""
+    out: list[dict[str, Any]] = []
+    for row in (run.get("panel") or {}).get("agents") or ():
+        own = _ACTIVE_RUNS.get(row.get("run") or "")
+        base = {"kind": "member", "provider": row.get("provider", ""), "role": row.get("role") or ""}
+        if row["state"] == "wait":
+            out.append({**base, "wait": True})
+        elif row["state"] == "run":
+            now = run_line(own) if own else {"say": "Går i gang"}
+            out.append({**base, "model": (own or row).get("used") or (own or row).get("model") or "", "since": (own or run)["started_at"], **now})
+            out.extend(_helpers(row.get("run") or ""))
+    if all(a.get("wait") for a in out):
+        out.insert(0, {"kind": "main", "provider": run.get("provider", ""), "model": run.get("used") or run.get("model", ""), "since": run["started_at"], **run_line(run)})
+    helpers = _helpers(chat_id)
+    if not helpers:  # de andre agenter melder ikke selv om deres hjælpere, men trinnet står åbent imens
+        helpers = [{"kind": "helper", "name": s["label"], "model": "", "since": s.get("at"), "say": s.get("now") or ""}
+                   for p in list(run.get("parts") or ()) for s in list(p.get("steps") or ()) if s["kind"] == "agent" and not s.get("done")]
+    return out + helpers
+
+
+def _hub_started(pid: int) -> bool:
+    """Er programmet startet af hubben selv eller af en af dens agenter? Så hører det til et svar, der allerede er på listen."""
+    for _ in range(12):
+        if pid == os.getpid() != 1:  # nummer 1 arver også alt det, andre har startet
+            return True
+        try:
+            pid = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+        except (OSError, IndexError, ValueError):
+            return False
+        if pid <= 1:
+            return False
+    return False
+
+
+def _tail(sid: str, config: str) -> dict[str, Any]:
+    """Det sidste, en Claude uden for hubben har skrevet i samtalens fil."""
+    path = _paths.get(sid) or claude_live._transcript(Path(config), sid)
+    if not path:
+        return {}
+    _paths[sid] = path
+    try:
+        size = path.stat().st_size
+        if (hit := _tails.get(sid)) and hit[0] == size:
+            return hit[1]
+        with path.open("rb") as f:
+            f.seek(max(0, size - TAIL))
+            lines = f.read().split(b"\n")
+    except OSError:
+        _paths.pop(sid, None)
+        return {}
+    out: dict[str, Any] = {}
+    done: set[str] = set()
+    for raw in reversed(lines):
+        try:
+            ev = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict) or ev.get("isSidechain") or ev.get("type") not in ("user", "assistant"):
+            continue
+        message = ev.get("message") or {}
+        blocks = [b for b in message.get("content") or () if isinstance(b, dict)] if isinstance(message.get("content"), list) else []
+        if ev["type"] == "user":
+            done |= {str(b.get("tool_use_id")) for b in blocks if b.get("type") == "tool_result"}
+            out.setdefault("say", "Tænker")
+            continue
+        used = next((b for b in blocks if b.get("type") == "tool_use" and str(b.get("id")) not in done), None)
+        if used and "say" not in out:
+            step = flow.step(str(used.get("name")), used.get("input"))
+            out["step"] = {"kind": step["kind"], "label": step["label"]}
+        out.setdefault("say", "Skriver" if any(b.get("type") == "text" for b in blocks) else "Tænker")
+        if message.get("model"):
+            out["model"] = message["model"]
+            break
+    _tails[sid] = (size, out)
+    return out
+
+
+def _outside(sid: str, there: dict[str, Any], provider: str) -> dict[str, Any]:
+    since = there.get("statusUpdatedAt")
+    return {"kind": "main", "provider": provider, "model": "", "since": since / 1000 if isinstance(since, (int, float)) else None, "say": "Arbejder", "sid": sid, "config": there.get("config", "")}
+
+
+def _build() -> list[dict[str, Any]]:
+    elsewhere = claude_live.working_elsewhere()
+    old = handover.runs_elsewhere()
+    out, known = [], set()
+    for c in list_chats():
+        cid = c["id"]
+        row = list_row(cid)
+        sids = [s for s in row.get("sids") or () if s]
+        known.update(sids)
+        run = _ACTIVE_RUNS.get(cid)
+        there = next((s for s in sids if s in elsewhere), None)
+        agents: list[dict[str, Any]] = []
+        if run:
+            agents = _agents(cid, run)
+        elif cid in old:
+            r = old[cid]
+            agents = [{"kind": "main", "provider": r.get("provider", ""), "model": r.get("model", ""), "say": str(r.get("status") or "").rstrip(".… "),
+                       "since": int(time.time()) - int(r.get("elapsed_s") or 0)}]
+        elif there:
+            agents = [_outside(there, elsewhere[there], c["provider"]), *_helpers(cid)]
+        else:
+            agents = _helpers(cid)
+        if agents or c["queued"]:
+            out.append({"id": cid, "title": c["title"], "provider": c["provider"], "agents": agents, "queued": c["queued"], "next": row.get("next"),
+                        # Et program, hubben ikke selv har startet, kan den heller ikke stoppe.
+                        "outside": bool(c["outside"]), "stop": bool(agents) and not c["outside"] and (is_running(cid) or bool(there) or any(a.get("task") for a in agents))})
+    for sid, there in elsewhere.items():
+        if sid in known or "sessionId" not in there:
+            continue
+        row = list_row(sid, True)  # arkiveret eller slettet
+        if row.get("sync_hidden") or _hub_started(int(there.get("pid") or 0)):
+            continue
+        name = there.get("name") if there.get("nameSource") not in (None, "derived") else ""
+        account = "claude-secondary" if str(there.get("config")).endswith("-secondary") else "claude-primary"
+        out.append({"id": "" if row.get("deleted") else row.get("id", ""), "key": sid, "title": row.get("title") or str(name or Path(str(there.get("cwd") or "")).name or "Claude"), "provider": account,
+                    "agents": [_outside(sid, there, account)], "queued": 0, "next": None, "outside": True, "stop": False})
+    out.sort(key=lambda c: (not c["agents"], -min((a.get("since") or 0 for a in c["agents"] if not a.get("wait")), default=0), c["id"]))
+    return out
+
+
+def snapshot() -> list[dict[str, Any]]:
+    global _made
+    with _lock:
+        if time.monotonic() - _made[0] >= FRESH_S:
+            _made = (time.monotonic(), _build())
+        return _made[1]
+
+
+def _number(chats: list[dict[str, Any]]) -> int:
+    return sum(1 for c in chats for a in c["agents"] if not a.get("wait") and not a.get("lead"))
+
+
+def count() -> int:
+    return _number(snapshot())
+
+
+def _full() -> list[dict[str, Any]]:
+    chats, here = [], set()
+    for c in snapshot():
+        agents = []
+        for a in c["agents"]:
+            a = dict(a)
+            if sid := a.pop("sid", ""):
+                here.add(sid)
+                a.update(_tail(sid, a.pop("config")))
+            agents.append(a)
+        chats.append({**c, "agents": agents})
+    for old in set(_tails) - here:
+        _tails.pop(old, None)
+        _paths.pop(old, None)
+    return chats
+
+
+@router.get("/api/working")
+async def api_working(have: str = "", _user: str = Depends(get_current_user)):
+    chats = await asyncio.to_thread(_full)
+    sig = hashlib.md5(json.dumps(chats).encode()).hexdigest()
+    return {"chats": None if have == sig else chats, "sig": sig, "n": _number(chats), "now": time.time()}
+
+
+class StopBody(BaseModel):
+    task: str = ""
+
+
+# Ligger under samtalen, så kaldet når frem til den udgave af hubben, der har svaret i gang.
+@router.post("/api/chats/{chat_id}/stop")
+async def api_stop(chat_id: str, body: StopBody, _user: str = Depends(get_current_user)):
+    """Stopper alt, hvad hubben har i gang i samtalen, eller kun én hjælper."""
+    global _made
+    live = claude_live.live_of(chat_id)
+    tasks = [h["task"] for h in (live.helpers.list() if live else ()) if h["task"] and body.task in ("", h["task"])]
+    if body.task and not tasks:
+        raise HTTPException(status_code=409, detail="Den er allerede færdig")
+    for task in tasks:
+        live.ask("hjaelper", {"subtype": "stop_task", "task_id": task})
+    stopped = bool(tasks)
+    if not body.task:
+        if is_running(chat_id):
+            stopped = await cancel_and_wait(chat_id) or stopped
+        elif live and not live.idle.is_set():
+            await claude_live.stop_current(chat_id)
+            stopped = True
+    if not stopped:
+        raise HTTPException(status_code=409, detail="Den er allerede færdig")
+    for _ in range(20):  # Claude siger selv til, når hjælperen er stoppet
+        if not live or not any(h["task"] in tasks for h in live.helpers.list()):
+            break
+        await asyncio.sleep(0.1)
+    _made = (-9.0, [])
+    return {"ok": True}

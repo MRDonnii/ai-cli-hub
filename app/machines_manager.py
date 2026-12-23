@@ -664,7 +664,7 @@ def container_action(mid: str, name: str, action: str) -> None:
     if name.startswith("aihub-vm-"):  # en testmaskine må ikke startes, mens dens disk kopieres
         from app import vms
 
-        with vms.alone(mid, name):
+        with vms.changing(mid, name, action):
             _docker(machine, command, timeout=150)
         return
     _docker(machine, command, timeout=90)

@@ -539,7 +539,12 @@
     if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) throw new Error(window.isSecureContext ? 'Denne browser kan ikke optage lyd.' : 'Mikrofonen virker kun, når siden åbnes med en adresse, der begynder med https.');
     const label = b.lastChild;
     let stream;
-    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch { throw new Error('Hubben må ikke bruge mikrofonen. Tillad den i telefonens eller browserens indstillinger.'); }
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch (err) {
+      if (/NotFound|Overconstrained/.test(err.name)) throw new Error('Der er ingen mikrofon.');
+      if (!/NotAllowed|Permission|Security/.test(err.name)) throw new Error('Mikrofonen kom ikke i gang. Måske bruger en anden app den.');
+      if (window.__lyd.MAC_APP) window.__lyd.refused();
+      throw new Error(window.__lyd.DENIED);
+    }
     try {
       const chunks = [], rec = new MediaRecorder(stream);
       rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
