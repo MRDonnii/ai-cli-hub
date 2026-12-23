@@ -435,7 +435,7 @@
     if (pending.send) {
       const text2 = el('div', 'md-body');
       text2.innerHTML = window.__markdown(pending.text);
-      ghost.append(el('div', 'msg-row user', el('div', 'msg-bubble', text2)), el('div', 'mb-think', star()));
+      ghost.append(pending.text ? el('div', 'msg-row user', el('div', 'msg-bubble', text2)) : '', el('div', 'mb-think', star()));
     } else ghost.append(el('div', 'mb-bones', ...['62%', '94%', '88%', '71%', '90%', '45%'].map((w) => { const b = el('i', ''); b.style.width = w; return b; })));
   }
   window.__onSend = (sent) => {
@@ -1100,16 +1100,32 @@
     node.addEventListener('contextmenu', (e) => e.preventDefault());
   }
   let sideAll = false, sideKey = '';
+  // Et projekt ad gangen med dets nyeste samtaler. Trykkes der på navnet, åbnes projektet med dem alle.
+  function sideGroups(all) {
+    const known = new Set(state.chatProjects.map((p) => p.id));
+    return [...projectsByUse(), { id: '', name: 'Uden projekt' }]
+      .map((p) => ({ ...p, chats: all.filter((c) => (known.has(c.project_id) ? c.project_id : '') === p.id) }))
+      .filter((g) => g.chats.length);
+  }
+  function pickSort() {
+    const now = window.__sort.now();
+    const me = sheet({ title: 'Sortér samtaler', body: el('div', 'mb-list', ...window.__sort.ways.map(([id, name]) => row({ text: name, check: id === now, run: () => { window.__sort.set(id); me.close(); } }))) });
+  }
+  const sortHead = () => { const b = button('mb-sort', 'Sortér samtaler', 'down', pickSort); b.prepend(el('span', '', window.__sort.label())); return el('div', 'mb-sort-row', b); };
+  addEventListener('aihub-sort', () => { sideKey = ''; paintSide(); });
   function paintSide() {
     const q = sideFind.value.trim().toLowerCase();
     if (q) return;
-    const all = listed(), show = sideAll ? all.slice(0, 40) : [...all.slice(0, 5), ...all.slice(5).filter(draftOf).slice(0, 3)];
+    const by = window.__sort.now(), all = window.__sort.list(listed()), show = sideAll ? all.slice(0, 40) : [...all.slice(0, 5), ...all.slice(5).filter(draftOf).slice(0, 3)];
     const projects = state.chatProjects;
-    const key = JSON.stringify([sideAll, state.activeChatId, show.map((c) => [c.id, c.title, busy(c), fresh(c), draftOf(c)]), projects.map((p) => [p.id, p.name, p.color])]);
+    const groups = by === 'projekt' ? sideGroups(all) : [];
+    const key = JSON.stringify([by, groups.map((g) => [g.id, g.chats.map((c) => c.id)]), sideAll, state.activeChatId, show.map((c) => [c.id, c.title, busy(c), fresh(c), draftOf(c)]), projects.map((p) => [p.id, p.name, p.color])]);
     if (key === sideKey) return;
     sideKey = key;
     sideList.replaceChildren(
-      el('div', 'mb-group', el('h3', '', 'Seneste'), ...show.map(sideChat), !sideAll && all.length > 5 && row({ text: 'Vis flere', quiet: true, run: () => { sideAll = true; paintSide(); } }), row({ icon: 'archive', text: 'Arkiverede', quiet: true, run: () => { closeSide(); window.__away.open(); } })),
+      sortHead(),
+      ...groups.map((g) => el('div', 'mb-group', g.id ? row({ icon: 'projects', color: colorOf(g), text: g.name, run: () => { closeSide(); openProject(g.id); } }) : el('h3', '', g.name), el('div', 'mb-under', ...g.chats.slice(0, 3).map(sideChat)))),
+      el('div', 'mb-group', ...(by === 'projekt' ? [] : show.map(sideChat)), by !== 'projekt' && !sideAll && all.length > 5 && row({ text: 'Vis flere', quiet: true, run: () => { sideAll = true; paintSide(); } }), row({ icon: 'archive', text: 'Arkiverede', quiet: true, run: () => { closeSide(); window.__away.open(); } })),
       el('div', 'mb-group', el('h3', '', 'Projekter'), ...projectsByUse().slice(0, 4).map((p) => row({ icon: 'projects', color: colorOf(p), text: p.name, run: () => { closeSide(); openProject(p.id); } })), projects.length > 4 && row({ text: 'Vis alle', quiet: true, run: () => { closeSide(); go('projects'); } })),
       el('div', 'mb-group', el('h3', '', 'Sider'), ...PAGES.map(pageRow), row({ icon: 'exit', text: 'Log ud', run: () => { closeSide(true); $('logout-btn').click(); } })),
     );

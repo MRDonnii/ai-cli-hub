@@ -517,10 +517,12 @@ def _parse_messages(provider: str, lines: list[str], item: dict[str, Any]) -> li
                 m = re.search(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", txt, re.S)
                 if m:
                     txt = m.group(1).strip()
+                atts = plain_text.files(txt)
                 txt = plain_text.clean(txt)
-                if not txt or txt.startswith("<SYSTEM_MESSAGE>"):
+                if not (txt or atts) or txt.startswith("<SYSTEM_MESSAGE>"):
                     continue
                 msgs.append({
+                    **({"attachments": atts} if atts else {}),
                     "id": secrets.token_hex(4),
                     "role": "user",
                     "content": _cap(txt),
@@ -614,7 +616,7 @@ def _never_sent(messages: list[dict[str, Any]], source: list[dict[str, Any]]) ->
         until = max(m["created_at"] for m in messages[i:end])
         text = q["content"].strip()[:200]
         if end > i + 1 and not any(
-            q["created_at"] <= s["created_at"] <= until or (s["role"] == "user" and s["created_at"] >= q["created_at"] and text in s["content"])
+            q["created_at"] <= s["created_at"] <= until or (s["role"] == "user" and s["created_at"] >= q["created_at"] and (text in s["content"] if text else bool(s.get("attachments"))))
             for s in source
         ):
             out += messages[i:end]

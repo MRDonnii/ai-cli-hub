@@ -165,7 +165,7 @@
 .shell .composer-send { width:34px; height:34px; min-width:34px; display:inline-flex; align-items:center; justify-content:center; margin-left:4px; padding:0; border:0; border-radius:50%; }
 .shell .composer-send.btn-danger { background:var(--primary); color:var(--on-primary); }
 /* Mens der svares, og feltet er tomt, er der ikke noget at sende. */
-.shell .composer-shell:has(#chat-stop-btn:not(.hidden)):has(#chat-input:placeholder-shown) :is(#chat-send-btn, #chat-send-now-btn) { display:none; }
+.shell .composer-shell:has(#chat-stop-btn:not(.hidden)):has(#chat-input:placeholder-shown):not(:has(.att-chip, .mb-up-one)) :is(#chat-send-btn, #chat-send-now-btn) { display:none; }
 
 /* Knappen med modellens navn og kortet bag den */
 .sh-tools > .sh-chip-wrap { flex:0 1 auto; min-width:0; }
@@ -185,7 +185,7 @@
 @media (min-width:821px) {
   .sh-menu { border-radius:16px; animation:sh-pop .16s cubic-bezier(.32,.72,0,1); }
   .sh-tools > .sh-chip-wrap { position:static; }
-  .shell .composer-shell:has(#chat-input:placeholder-shown):not(:has(.att-chip)) #chat-send-btn { background:var(--active); color:var(--faint); }
+  .shell .composer-shell:has(#chat-input:placeholder-shown):not(:has(.att-chip, .mb-up-one)) #chat-send-btn { background:var(--active); color:var(--faint); }
   .sh-tools .sh-choices { left:auto; right:0; bottom:54px; width:min(392px, 100%); padding:12px; overflow:auto; overscroll-behavior:contain; border-radius:20px; transform-origin:80% 100%; scrollbar-width:none; }
   .sh-tools .sh-choices.sh-below { bottom:auto; top:calc(100% + 8px); transform-origin:80% 0; }
   :is(.sh-choice, .sh-choices-done) { display:none !important; }

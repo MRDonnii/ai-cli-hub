@@ -14,7 +14,7 @@ import time
 from collections.abc import AsyncGenerator
 from typing import Any
 
-from app import branch, handover, push
+from app import branch, handover, plain_text, push
 from app import chat_manager as chats
 
 Row = dict[str, Any]
@@ -98,7 +98,7 @@ async def stream(
     changes: dict[str, Any] = {k: v for k, v in (("provider", own), ("model", model), ("effort", effort), ("mode", mode), ("cwd", cwd), ("surface", surface)) if v}
     changes["updated_at"] = now
     if not chat["messages"] and chat.get("title") in ("", "Ny opgave"):
-        changes["title"] = question["content"].splitlines()[0][:56].strip()
+        changes["title"] = (question["content"].splitlines() or [plain_text.named(attachments)])[0][:56].strip() or "Ny opgave"
 
     def place(fresh: dict[str, Any]) -> None:
         changes.update(branch.follow(fresh, pick))

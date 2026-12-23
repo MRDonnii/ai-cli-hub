@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
+from app import plain_text
 from app.auth import get_current_user
 from app.chat_mode import inline_files, own_files, system_prompt
 from app.ollama_chat import OllamaError, call as _call
@@ -302,7 +303,7 @@ def chat_request(chat: dict[str, Any], prompt: str, model: str, effort: str, att
     past: list[dict[str, Any]] = []
     pictures = 2
     for m in reversed(chat.get("messages") or []):
-        text = (m.get("content") or "").strip()
+        text = plain_text.said(m)
         if m.get("role") not in ("user", "assistant") or not text or text.startswith("⚠️"):
             continue
         room -= len(text)

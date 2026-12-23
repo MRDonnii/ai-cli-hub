@@ -392,9 +392,19 @@
     return /^\p{L}{2,14}$/u.test(n) && !/^(admin|administrator|test|root|user|bruger|hub|claude|guest|gæst)$/i.test(n) ? n[0].toUpperCase() + n.slice(1) : '';
   }
 
+  // --- Rækkefølgen på samtalerne. Computeren og telefonens sidemenu bruger det samme valg. ---
+  window.__sort = {
+    ways: [['tid', 'Seneste aktive'], ['nyeste', 'Nyeste'], ['projekt', 'Projekt']],
+    now() { const v = store.get('aihub_list_by'); return this.ways.some(([id]) => id === v) ? v : 'tid'; },
+    label() { return this.ways.find(([id]) => id === this.now())[1]; },
+    set(v) { store.set('aihub_list_by', v); dispatchEvent(new Event('aihub-sort')); },
+    list(all) { return this.now() === 'nyeste' ? [...all].sort((a, b) => b.created_at - a.created_at) : all; },
+  };
+
   // --- Listen med samtaler ---
   function buildList({ sidebar, listEl, st, toChat }) {
-    let by = store.get('aihub_list_by') === 'projekt' ? 'projekt' : 'tid';
+    let by = window.__sort.now();
+    addEventListener('aihub-sort', () => { by = window.__sort.now(); redraw(); });
     let limit = 40, dragging = false, waiting = null, shown = '';
     const busy = (c) => Boolean(c.running || st.activeRuns[c.id] || st.streamingChats.has(c.id));
     const fresh = (c) => st.unreadChatIds.has(c.id) && c.id !== st.activeChatId;
@@ -410,14 +420,15 @@
         <div role="button" tabindex="0" class="sh-link" data-do="open"${c.id === st.activeChatId ? ' aria-current="true"' : ''} title="${esc(title)}"><span class="sh-kind" title="${c.surface === 'chat' ? 'Chat' : 'Code'}">${ICON[c.surface === 'chat' ? 'samtale' : 'kode']}</span><span class="chat-thread-title">${esc(title)}</span>${draft ? `<span class="thread-draft">Kladde: ${esc(draft)}</span>` : ''}${state ? `<i class="sh-dot sh-dot-${state[0]}"></i><span class="sh-hidden">, ${state[1]}</span>` : ''}</div>${iconBtn('more', 'Mere', 'mere')}</div>`;
     }
     const agent = () => $('chat-prov-pills').querySelector('.active:not([data-prov="all"])')?.textContent || '';
-    const headHtml = () => `<div class="sh-sec sh-sec-main"><span>${by === 'tid' ? 'Seneste' : 'Projekter'}${agent() ? ` · ${esc(agent())}` : ''}</span>${iconBtn('view', 'Vis efter tid eller projekt', 'filter')}</div>`;
+    const headHtml = () => `<div class="sh-sec sh-sec-main"><span>${window.__sort.label()}${agent() ? ` · ${esc(agent())}` : ''}</span>${iconBtn('view', 'Sortér samtaler', 'filter')}</div>`;
 
     function byTime(list) {
       const day = new Date().setHours(0, 0, 0, 0) / 1000;
       const age = (t) => (t >= day ? 'I dag' : t >= day - 86400 ? 'I går' : t >= day - 6 * 86400 ? 'Sidste 7 dage' : t >= day - 29 * 86400 ? 'Sidste 30 dage' : 'Ældre');
-      let last = list[0] && age(list[0].updated_at);
+      const when = (c) => (by === 'nyeste' ? c.created_at : c.updated_at);
+      let last = list[0] && age(when(list[0]));
       const html = list.slice(0, limit).map((c) => {
-        const now = age(c.updated_at), head = list.length > 12 && now !== last ? `<div class="sh-sec sh-sec-time">${now}</div>` : '';
+        const now = age(when(c)), head = list.length > 12 && now !== last ? `<div class="sh-sec sh-sec-time">${now}</div>` : '';
         last = now;
         return head + rowHtml(c);
       }).join('');
@@ -444,7 +455,7 @@
       const pinned = here.filter((c) => c.pinned), rest = here.filter((c) => !c.pinned);
       sidebar.classList.toggle('sh-news', here.some(fresh));
       const html = (pinned.length ? `<div class="sh-sec">Fastgjort</div>${pinned.map(rowHtml).join('')}` : '')
-        + headHtml() + ((by === 'tid' ? byTime(rest) : byProject(rest)) || `<p class="sh-none">${here.length ? '' : 'Dine samtaler kommer til at stå her.'}</p>`);
+        + headHtml() + ((by === 'projekt' ? byProject(rest) : byTime(window.__sort.list(rest))) || `<p class="sh-none">${here.length ? '' : 'Dine samtaler kommer til at stå her.'}</p>`);
       // De andre sider lytter efter ændringer i listen, også når den ser ens ud
       if (html === shown) { listEl.append(listEl.lastChild); return; }
       const focus = listEl.contains(document.activeElement) && document.activeElement;
@@ -462,11 +473,9 @@
     setInterval(redraw, 60000);
 
     function viewMenu(at) {
-      const show = (v) => () => { by = v; store.set('aihub_list_by', v); redraw(); };
       const pills = [...$('chat-prov-pills').querySelectorAll('.prov-pill')];
       window.__pages.menu(at, [
-        { label: 'Efter tid', on: by === 'tid', run: show('tid') },
-        { label: 'Efter projekt', on: by === 'projekt', run: show('projekt') },
+        ...window.__sort.ways.map(([id, label]) => ({ label, on: by === id, run: () => window.__sort.set(id) })),
         ...(pills.length > 2 ? ['-', ...pills.map((b) => ({ label: b.dataset.prov === 'all' ? 'Alle agenter' : `Kun ${b.textContent}`, on: b.classList.contains('active'), run: () => { b.click(); redraw(); } }))] : []),
         '-',
         { icon: 'projekt', label: 'Nyt projekt', run: window.__pages.newProject },

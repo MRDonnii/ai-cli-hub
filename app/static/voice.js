@@ -828,7 +828,7 @@
 
   // --- Knappen: uden tekst i feltet er det en lydbølge ---
   sendBtn.append(el('span', 'vc-wave', icon(WAVE)));
-  const empty = () => !input.value.trim();
+  const empty = () => !input.value.trim() && !window.__hasFiles();
   const label = () => { const t = empty() ? 'Tal sammen' : 'Send'; sendBtn.setAttribute('aria-label', t); };
   sendBtn.addEventListener('click', (e) => {
     if (!empty()) { setTimeout(label); return; }
@@ -837,6 +837,7 @@
     open();
   }, true);
   input.addEventListener('input', label);
+  addEventListener('aihub-filer', label);
   new MutationObserver(label).observe($('chat-messages'), { childList: true });
   label();
 

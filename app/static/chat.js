@@ -974,6 +974,7 @@
   const uploads = new Set();
   const waits = new Set(); // beskeder, der venter på deres filer: samtale, tekst og rettelse, da der blev trykket send
   const editing = () => window.__actions?.editing || null;
+  window.__hasFiles = () => Boolean(chatState.attachments.length || [...uploads].some((u) => u.cid === chatState.activeChatId));
   async function filesReady(want) {
     const mine = () => [...uploads].filter((u) => u.cid === want.cid);
     if (!mine().length) return true;
@@ -995,7 +996,8 @@
   async function sendMessage(forceNow = false, spoken = false) {
     if (!spoken && window.__dikt?.on) { window.__dikt.finish(true); return; } // det sidste skrives ud først
     const input = $('chat-input');
-    if (!input.value.trim() || asking) return;
+    // Et billede må gerne sendes alene. Det, der er sagt højt, er altid tekst.
+    if (asking || !(input.value.trim() || (!spoken && window.__hasFiles()))) return;
     // Kun det, der står i feltet nu, må sendes. Skifter samtalen, teksten eller rettelsen, mens der ventes, bliver alt stående.
     const want = { cid: chatState.activeChatId, text: input.value.trim(), edit: editing() };
     const changed = () => {
@@ -1006,6 +1008,7 @@
     };
     // Uden filer på vej må der ikke ventes her: voice.js lægger kladden tilbage i feltet lige efter kaldet.
     if (!spoken && uploads.size && (!(await filesReady(want)) || changed())) return;
+    if (!want.text && !chatState.attachments.length) return; // filen blev fjernet, mens der blev ventet
     const prompt = want.text;
     if (asking) return;
     // Feltet følger først med, når samtalen er hentet. Indtil da hører teksten til den forrige samtale eller forsiden.
@@ -1480,6 +1483,7 @@
     const bar = $('chat-att-bar');
     if (!bar) return;
     bar.classList.toggle('hidden', !chatState.attachments.length);
+    dispatchEvent(new Event('aihub-filer'));
     bar.innerHTML = chatState.attachments.map((a, i) => `
       <div class="att-chip">
         ${a.is_image && a.url ? `<img src="${esc(a.url)}" alt="${esc(a.name)}" onclick="window.__openLightbox('${esc(a.url)}')" />` : '<span style="font-size:18px;">📄</span>'}
@@ -1510,6 +1514,7 @@
     const up = { cid: chatState.activeChatId, done: new Promise((ok) => { settled = ok; }) };
     const edit = editing();
     uploads.add(up);
+    dispatchEvent(new Event('aihub-filer'));
     try {
       if (!up.cid) {
         up.cid = await (homeChat ||= createNewChat().finally(() => { homeChat = null; }));

@@ -757,7 +757,7 @@ async def api_chats_stream(chat_id: str, _user: str = Depends(get_current_user))
 
 @app.post("/api/chats/{chat_id}/queue")
 async def api_chats_queue_add(chat_id: str, body: ChatMessageBody, first: bool = False, _user: str = Depends(get_current_user)):
-    if not body.prompt.strip():
+    if not body.prompt.strip() and not body.attachments:
         raise HTTPException(status_code=400, detail="Besked må ikke være tom")
 
     def add() -> list[dict[str, Any]] | None:
@@ -947,7 +947,7 @@ async def api_chats_file(chat_id: str, filename: str, _user: str = Depends(get_c
 
 @app.post("/api/chats/{chat_id}/message")
 async def api_chats_message(chat_id: str, body: ChatMessageBody, _user: str = Depends(get_current_user)):
-    if not body.prompt.strip():
+    if not body.prompt.strip() and not body.attachments:
         raise HTTPException(status_code=400, detail="Besked må ikke være tom")
     await asyncio.to_thread(putaway.check, chat_id)
     await asyncio.to_thread(prefs.count_pick, body.provider, body.model, body.effort)

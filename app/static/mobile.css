@@ -212,6 +212,10 @@
   .mb-sheet.fit .mb-sheet-body { touch-action:none; }
   .mb-group { margin-bottom:18px; }
   .mb-sheet-body > :last-child { margin-bottom:0; }
+  .mb-sort-row { display:flex; margin:0 0 4px; }
+  .mb-sort { display:inline-flex; align-items:center; gap:4px; min-height:44px; margin:-6px 0; padding:0 8px 0 12px; border:0; border-radius:10px; background:none; color:var(--muted); font-size:13px; font-weight:500; }
+  .mb-sort svg { width:15px; height:15px; }
+  .mb-under { padding-left:14px; }
   .mb-group h3 { margin:0; padding:0 4px 7px; font-size:13px; font-weight:500; color:var(--muted); }
   .mb-list { border-radius:20px; background:var(--panel); overflow:hidden; }
   .shell .mb-row { position:relative; width:100%; min-height:48px; padding:5px 14px; display:flex; align-items:center; gap:14px; border:0; background:none; color:var(--text); font-size:16px; text-align:left; cursor:pointer; }
@@ -281,6 +285,7 @@
   .mb-side-list .mb-row > .mb-ic:not(.mb-tile) svg { width:20px; height:20px; }
   .mb-side-list .mb-row.on { background:var(--active); }
   .shell .mb-side-list .mb-row.quiet { color:var(--muted); font-size:14.5px; padding-left:49px; }
+  .shell .mb-side-list .mb-row.quiet:has(svg) { padding-left:12px; }
   .mb-side-foot { flex:none; padding:10px 12px var(--pad); display:flex; gap:8px; position:relative; }
   .mb-side-foot::before { content:""; position:absolute; inset:-64px 0 100%; background:linear-gradient(transparent, color-mix(in srgb, var(--bg-2) 55%, transparent) 30%, color-mix(in srgb, var(--bg-2) 92%, transparent) 58%, var(--bg-2) 80%); pointer-events:none; }
   .mb-find { flex:1; min-width:0; height:48px; padding:0 16px; display:flex; align-items:center; gap:10px; border-radius:999px; background:var(--panel); color:var(--muted); }

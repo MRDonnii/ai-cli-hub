@@ -829,10 +829,20 @@ _LIST_CACHE: dict[str, tuple[int, int, dict[str, Any]]] = {}
 _LIST: dict[str, Any] = {"rev": 0, "seen": -1, "at": 0.0, "rows": []}
 
 
+def _started(chat: dict[str, Any]) -> int:
+    """Hvornår samtalen begyndte. En samtale, der er hentet ind, er ældre end sin egen fil."""
+    made = chat.get("created_at") or 0
+    first = next((m.get("created_at") for m in chat.get("messages") or [] if m.get("created_at")), 0)
+    if chat.get("branch_of") or not first:  # en gren har de gamle beskeder med
+        return int(made or chat.get("updated_at") or 0)
+    return int(min(made or first, first))
+
+
 def _preview(chat: dict[str, Any]) -> str:
     """Den seneste linje i samtalen, til listen."""
     for m in reversed(chat.get("messages") or []):
         text = " ".join(re.sub(r"```.*?```|[*#`>|]", " ", str(m.get("content") or "")[:2000], flags=re.S).split())
+        text = text or (plain_text.named(m.get("attachments")) if m.get("role") == "user" else "")
         if text:
             return ("Dig: " if m.get("role") == "user" else "") + text[:110]
     return ""
@@ -896,6 +906,7 @@ def _list_rows() -> list[dict[str, Any]]:
                     "pinned": bool(c.get("pinned")),
                     "message_count": len(c.get("messages", [])),
                     "updated_at": c.get("updated_at", c.get("created_at", 0)),
+                    "created_at": _started(c),
                     "sync_hidden": bool(c.get("sync_hidden")),
                     "deleted": bool(c.get("deleted")),
                     "archived": is_archived(c),
@@ -1157,7 +1168,7 @@ def _build_handover_context(chat: dict[str, Any], max_turns: int = 8) -> str:
     ]
     for m in msgs:
         role = "Bruger" if m["role"] == "user" else f"Assistent ({m.get('provider')}/{m.get('model') or 'default'})"
-        text = (m.get("content") or "").strip()
+        text = plain_text.said(m)
         if len(text) > limit:
             text = text[:limit] + "\n...[forkortet]"
         lines.append(f"### {role}:\n{text}\n")
@@ -1189,6 +1200,8 @@ def _compose_final_prompt(
             skill_lines.append(f"- **{s['name']} (`/{s['slug']}`)**: {s['prompt']}")
         notes.append("\n".join(skill_lines))
     parts: list[str] = []
+    if attachments and not user_text.strip():
+        notes.append("Brugeren har sendt filerne uden tekst. Se på dem, og svar ud fra samtalen. Er det ikke til at vide, hvad brugeren vil, så sig kort, hvad du ser, og spørg.")
     if attachments:
         att_lines = ["[VEDHÆFTEDE FILER / BILLEDER — læs dem direkte hvis relevant]"]
         for a in attachments:
@@ -1366,7 +1379,7 @@ async def stream_chat_turn(
     # Opdatér titel automatisk fra første brugerbesked
     short = ""
     if not chat["messages"] and chat.get("title") in ("", "Ny opgave"):
-        short = cleaned_text.splitlines()[0][:56].strip()
+        short = (cleaned_text.splitlines() or [plain_text.named(atts)])[0][:56].strip()
 
     # Afgør om vi skiftede udbyder siden sidst (så sender vi handover-kontekst med!)
     prev_provider = chat.get("last_provider")
@@ -1787,6 +1800,8 @@ async def stream_chat_turn(
                 chat["last_surface"] = active_surface
                 if new_session_id:
                     chat.setdefault(sessions_key, {})[active_provider] = new_session_id
+            # Begyndte samtalen med et billede uden tekst, får den navn efter svaret.
+            better = plain_text.headline(full_text) if short and not cleaned_text and not extra else ""
             chat["updated_at"] = int(time.time())
             keys = ("messages", "last_provider", "last_surface", "updated_at", "owned_uids", sessions_key)
             with CHAT_LOCK:
@@ -1794,7 +1809,8 @@ async def stream_chat_turn(
                 latest = load_chat(chat_id) or chat
                 chat["messages"] = [m for m in latest["messages"] if m.get("id") != answer_id]
                 branch.place(chat["messages"], asst_msg)
-                saved = save_changes(chat_id, {k: chat[k] for k in keys if k in chat}) or chat
+                renamed = {"title": better} if better and latest.get("title") == short else {}
+                saved = save_changes(chat_id, {**{k: chat[k] for k in keys if k in chat}, **renamed}) or chat
                 _draft_path(chat_id).unlink(missing_ok=True)
                 return asst_msg, saved
 

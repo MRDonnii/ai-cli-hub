@@ -43,6 +43,33 @@ def files(text: str) -> list[dict[str, Any]]:
     return out
 
 
+def named(attachments: list[dict[str, Any]] | None) -> str:
+    """Et kort navn til filer, der er sendt uden tekst."""
+    items = attachments or []
+    pictures = sum(bool(a.get("is_image") or _IMAGE.search(str(a.get("name") or ""))) for a in items)
+    if len(items) == 1:
+        return "Billede" if pictures else str(items[0].get("name") or "Fil")
+    return f"{len(items)} {'billeder' if pictures == len(items) else 'filer'}" if items else ""
+
+
+def said(message: dict[str, Any]) -> str:
+    """Det, der blev sagt i beskeden. Er der kun sendt filer, så hvilke."""
+    text = str(message.get("content") or "").strip()
+    names = "" if text or message.get("role") != "user" else ", ".join(str(a.get("name")) for a in message.get("attachments") or [])
+    return text or (f"[Sendte uden tekst: {names}]" if names else "")
+
+
+def headline(text: str) -> str:
+    """Den første sætning i et svar som overskrift. Tom, når der ikke er en, der dur."""
+    body = re.sub(r"```.*?(```|\Z)|!?\[([^\]]*)\]\([^)]*\)", lambda m: m.group(2) or "", text or "", flags=re.S)
+    for line in body.splitlines():
+        line = re.sub(r"[*_`#>|]", "", line).strip(" -")
+        if re.search(r"\w{2}", line):
+            line = re.split(r"(?<=[.!?:])\s", line)[0].rstrip(".:")
+            return line if len(line) <= 56 else f"{line[:55].rsplit(' ', 1)[0]}…"
+    return ""
+
+
 def from_machine(model: str, text: str) -> bool:
     """Udfyldning, Claude selv sætter ind, når der ikke var noget at svare på."""
     return model == "<synthetic>" and text.strip() in ("No response requested.", "")
