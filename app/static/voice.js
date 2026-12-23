@@ -153,23 +153,30 @@
   const TAP_CODE = "registerProcessor('aihub-ear',class extends AudioWorkletProcessor{constructor(){super();this.b=new Float32Array(1024);this.n=0}process(i){const c=i[0][0];if(c)for(const x of c){this.b[this.n++]=x;if(this.n===1024){this.port.postMessage(this.b.slice());this.n=0}}return true}})";
   const ear = { stream: null, node: null, level: 0, floor: -60, echo: -60, age: 0, before: [], got: null, loud: 0, last: null };
 
-  async function openEar() {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
-    if (!live()) { stream.getTracks().forEach((t) => t.stop()); return; }
-    ear.stream = stream;
-    stream.getAudioTracks().forEach((t) => { t.enabled = !muted; t.onended = () => { if (ear.stream === stream) rest('Mikrofonen blev afbrudt.'); }; });
+  // Sender lyden fra mikrofonen videre i små stykker. Bruges også af diktatet i skrivefeltet.
+  async function hear(ctx, stream) {
     if (!ctx.earReady) {
       const url = URL.createObjectURL(new Blob([TAP_CODE], { type: 'text/javascript' }));
       ctx.earReady = ctx.audioWorklet.addModule(url).finally(() => URL.revokeObjectURL(url));
     }
     await ctx.earReady;
-    if (ear.stream !== stream || !live()) return;
     const from = ctx.createMediaStreamSource(stream), cut = new BiquadFilterNode(ctx, { type: 'highpass', frequency: 100 });
-    ear.node = new AudioWorkletNode(ctx, 'aihub-ear', { numberOfOutputs: 1, outputChannelCount: [1] });
+    const node = new AudioWorkletNode(ctx, 'aihub-ear', { numberOfOutputs: 1, outputChannelCount: [1] });
+    from.connect(cut).connect(node).connect(ctx.destination); // selv er den tavs, men uden en udgang står den stille i nogle browsere
+    return { node, from };
+  }
+  window.__lyd = { tap: async (...a) => (await hear(...a)).node, wav: (...a) => wav(...a), write: (...a) => write(...a) };
+
+  async function openEar() {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+    if (!live()) { stream.getTracks().forEach((t) => t.stop()); return; }
+    ear.stream = stream;
+    stream.getAudioTracks().forEach((t) => { t.enabled = !muted; t.onended = () => { if (ear.stream === stream) rest('Mikrofonen blev afbrudt.'); }; });
+    const { node, from } = await hear(ctx, stream);
+    if (ear.stream !== stream || !live()) { node.disconnect(); from.disconnect(); return; }
+    Object.assign(ear, { node, from });
     ear.beat = Date.now();
     ear.node.port.onmessage = (e) => { ear.beat = Date.now(); frame(e.data); };
-    from.connect(cut).connect(ear.node).connect(ctx.destination); // selv er den tavs, men uden en udgang står den stille i nogle browsere
-    ear.from = from;
     Object.assign(ear, { floor: -60, echo: -60, age: 0, before: [], got: null, loud: 0 });
   }
   function closeEar() {
@@ -295,8 +302,8 @@
   }
   addEventListener('online', rescue);
   setInterval(() => { if (saved.size) rescue(); }, 15000);
-  function wav(bufs) {
-    const step = ctx?.sampleRate / 16000 || 3, all = bufs.reduce((n, b) => n + b.length, 0), n = Math.floor(all / step);
+  function wav(bufs, rate = ctx?.sampleRate) {
+    const step = rate / 16000 || 3, all = bufs.reduce((n, b) => n + b.length, 0), n = Math.floor(all / step);
     const flat = new Float32Array(all);
     let at = 0;
     for (const b of bufs) { flat.set(b, at); at += b.length; }
@@ -311,10 +318,11 @@
     }
     return new Blob([out], { type: 'audio/wav' });
   }
-  async function write(sound) {
+  async function write(sound, before = '') {
     for (let tries = 0; ; tries += 1) {
       const form = new FormData();
       form.append('file', sound, 'tale.wav');
+      if (before) form.append('before', before);
       try {
         return String((await (await call('/api/voice/transcribe?language=da&talk=true', { method: 'POST', body: form, signal: AbortSignal.timeout(60000) })).json()).text || '').trim();
       } catch (err) {

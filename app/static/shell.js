@@ -281,7 +281,6 @@
     const chipWrap = el('div', 'sh-pop sh-chip-wrap', chip, choices);
     menu(chip, choices);
     const voice = iconize($('chat-voice-btn'), 'mikrofon', 'Tal i stedet for at skrive');
-    window.__voiceIcon = voice.innerHTML;
     $('chat-send-btn').replaceChildren(svg('send'));
     $('chat-stop-btn').replaceChildren(svg('stop'));
     $('chat-stop-btn').title = 'Stop (Esc)';

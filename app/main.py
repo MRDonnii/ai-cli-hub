@@ -19,7 +19,7 @@ from typing import Any, Literal
 
 import psutil
 from urllib.parse import quote
-from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -893,6 +893,7 @@ async def api_voice_transcribe(
     file: UploadFile = File(...),
     language: str = "da",
     talk: bool = False,
+    before: str = Form(""),
     _user: str = Depends(get_current_user),
 ):
     data = await file.read()
@@ -901,7 +902,7 @@ async def api_voice_transcribe(
     if len(data) > 25 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="Lydoptagelse er større end 25 MB")
     try:
-        result = await asyncio.to_thread(transcribe_audio_bytes, data, file.filename or "voice.webm", language)
+        result = await asyncio.to_thread(transcribe_audio_bytes, data, file.filename or "voice.webm", language, before[-300:])
         return {**result, "text": speech.heard(result["text"])} if talk else result
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Transskription fejlede: {exc}")
