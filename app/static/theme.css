@@ -8,6 +8,10 @@
   --accent:#d97757; --accent-strong:#c6613f;
   --primary:#faf9f5; --primary-h:#fff; --on-primary:#1f1e1d;
   --ok:#5fb87a; --warn:#d9a441; --err:#e0685a; --ok-text:#8fd6a4; --warn-text:#e8c37a; --err-text:#f5ada3;
+  --hl-k:#e59a80; --hl-s:#a9c78a; --hl-n:#dbb671; --hl-c:#a8a59a; --hl-f:#93bdea; --hl-t:#83c9bd; --hl-p:#c9b5ea; /* kode: ord, tekst, tal, kommentar, funktion, type, egenskab */
+  --bubble:var(--panel); --lift-shadow:0 4px 18px rgba(0,0,0,.4);
+  /* Blød kant, hvor tekst glider ind under en linje: samme farve, der letter jævnt */
+  --soft:var(--bg), color-mix(in srgb, var(--bg) 84%, transparent) 30%, color-mix(in srgb, var(--bg) 46%, transparent) 60%, color-mix(in srgb, var(--bg) 12%, transparent) 84%, transparent;
   --shadow-c:rgba(0,0,0,.4); --scrim:rgba(0,0,0,.55);
   --term-bg:#1f1e1d; /* terminalen er mørk i begge udseender */
   --radius:16px;
@@ -22,6 +26,8 @@
   --text:#141413; --muted:#5e5d58; --faint:#6b6a64; --link:#1b62a8; --focus:#2c74c9;
   --primary:#141413; --primary-h:#30302e; --on-primary:#faf9f5;
   --ok:#2f8f4e; --warn:#b97d0f; --err:#c4402e; --ok-text:#1f6a37; --warn-text:#7a4e00; --err-text:#a42f1d;
+  --hl-k:#a5402a; --hl-s:#47691c; --hl-n:#845200; --hl-c:#65645d; --hl-f:#1c5c9e; --hl-t:#10645b; --hl-p:#6a47a8;
+  --bubble:#efece2; --lift-shadow:0 0 0 .5px rgba(31,30,29,.1), 0 3px 16px rgba(31,30,29,.08);
   --shadow-c:rgba(31,30,29,.14); --scrim:rgba(31,30,29,.35);
 }
 html, body { background:var(--bg); color:var(--text); }

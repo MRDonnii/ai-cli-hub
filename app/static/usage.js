@@ -16,17 +16,20 @@
   };
 
   const live = (s) => s.status === 'ok' && s.windows.length;
-  const login = (s) => ui.button('Log ind', () => window.__loginAccount(s.id), { name: ui.shortAgent(s.name) });
-
-  function account(s) {
-    return el('section', 'u-card use-card',
-      el('div', 'use-head', el('h2', '', ui.shortAgent(s.name)), el('span', '', live(s) ? s.plan : '')),
-      ...(live(s) ? s.windows.map(ui.quota) : [ui.note(s.status === 'ok' ? 'Der er ikke kommet tal endnu.' : s.error || 'Kontoen er ikke logget ind.', 'soft'), s.status !== 'ok' && el('div', 'u-btns', login(s))]));
+  const account = (s) => el('section', 'u-card use-card',
+    el('div', 'use-head', el('h2', '', ui.shortAgent(s.name)), el('span', '', s.plan)), ...s.windows.map(ui.quota));
+  // Konti uden tal er stille rækker. Kun det, der kan gøres noget ved, har en knap.
+  function silent(s) {
+    const why = s.status === 'ok' ? 'Der er ikke kommet tal endnu' : /^(Ikke logget ind|Kontoen er ikke logget ind\.?)$/.test(s.error || '') ? '' : s.error;
+    const r = row({ title: ui.shortAgent(s.name), sub: why, wrap: true });
+    if (s.status !== 'ok') r.append(ui.button('Log ind', () => window.__loginAccount(s.id), { name: ui.shortAgent(s.name) }));
+    return r;
   }
   const tokens = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1).replace('.', ',')} mio.` : n.toLocaleString('da-DK'));
 
   function paint(d) {
     const all = [...(d.subscriptions || [])].sort((a, b) => Boolean(live(b)) - Boolean(live(a))), best = d.recommended;
+    const shown = all.filter(live), rest = all.filter((s) => !live(s));
     const top = all.find((s) => live(s));
     ui.setValue('usage', top ? `${Math.round(Math.max(...top.windows.map((w) => w.used_percent)))} % brugt` : '');
     // Oversigten: den bjælke, der er tættest på at være fuld, for hver konto
@@ -35,17 +38,18 @@
       return row({ title: ui.shortAgent(s.name), value: w ? `${Math.round(w.used_percent)} % brugt` : 'Log ind', bar: w && ui.bar(w.used_percent), run: () => (w ? ui.open('usage') : window.__loginAccount(s.id)) });
     })));
     const ls = d.local_stats;
-    ui.draw(box, [all, best, ls, new Date().toDateString()], () => [
+    ui.draw(box, [all, best, ls, new Date().toDateString()], () => (all.length && all.every((s) => s.status === 'logged_out') ? ui.empty('meter', 'Her kan du se, hvor meget du har brugt hos hver agent, og hvor meget der er tilbage.', ui.button('Log ind', () => window.__needLogin(), { cls: 'lead' })) : [
       best && el('div', 'use-best', el('p', 'u-lead', `Der er bedst plads hos ${ui.shortAgent(best.name)} lige nu.`),
         el('div', 'u-btns', ui.button('Start en samtale', () => window.__startChatWithProvider(best.chat_provider), { cls: 'lead' }))),
-      !best && all.length && el('p', 'u-lead', all.some(live) ? 'Der er ikke meget plads tilbage nogen steder.' : 'Log ind på en konto, så kan du se, hvor meget plads der er.'),
-      el('div', 'use-grid', ...all.map(account)),
+      !best && all.length && (shown.length ? el('p', 'u-lead', 'Der er ikke meget plads tilbage nogen steder.') : ui.note('Log ind på en konto, så kan du se, hvor meget plads der er.', 'soft')),
+      shown.length && el('div', 'use-grid', ...shown.map(account)),
+      rest.length && group(rest.some((s) => s.status === 'ok') ? 'Konti uden tal' : 'Ikke logget ind', rest.map(silent)),
       ls && group('Brugt her i hubben', [
         row({ title: 'Samtaler', value: ls.total_chats.toLocaleString('da-DK') }),
         row({ title: 'Beskeder', value: ls.total_messages.toLocaleString('da-DK') }),
         ...Object.entries(ls.by_provider || {}).map(([id, st]) => row({ title: ui.agentName(id), sub: `${tokens(st.input_tokens || 0)} ordstykker læst, ${tokens(st.output_tokens || 0)} skrevet`, value: `${st.turns.toLocaleString('da-DK')} svar` })),
       ]),
-    ]);
+    ]));
   }
 
   async function load(force) {
@@ -55,5 +59,6 @@
   ui.head('usage', () => ({ actions: [ui.round('Hent igen', 'refresh', () => load(true))] }));
   for (const name of ['usage', 'dashboard']) ui.onView(name, quiet);
   window.addEventListener('aihub-login', quiet);
+  window.addEventListener('aihub-account', () => load(true).catch(() => {}));
   box.append(ui.loading());
 })();

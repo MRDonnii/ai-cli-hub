@@ -5,7 +5,7 @@
 .use-head { display:flex; align-items:baseline; justify-content:space-between; gap:12px; }
 .use-head h2 { min-width:0; margin:0; font-size:17px; font-weight:500; overflow-wrap:anywhere; }
 .use-head span { flex:none; color:var(--faint); font-size:14px; }
-.use-card .u-btns { margin-top:-4px; }
+#usage-box .u-row > .u-btn { min-height:36px; margin-right:-6px; padding:6px 16px; font-size:14px; }
 
 /* Forbrug inde i en samtale */
 .qp-row { display:flex; flex-direction:column; gap:14px; padding:16px; border-radius:18px; background:var(--panel); }

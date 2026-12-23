@@ -10,6 +10,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from app import account_names
+
 HOME = Path(os.environ.get("HOME", "/home/aihub"))
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
 META_FILE = DATA_DIR / "sessions.json"
@@ -17,7 +19,7 @@ PREFIX = "aihub-"
 
 CLI_PRESETS: dict[str, dict[str, str]] = {
     "claude-primary": {
-        "label": "Claude (Primary)",
+        "label": "Claude",
         "cmd": "unset CLAUDE_CONFIG_DIR CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN; exec claude",
         "color": "#d97757",
     },
@@ -47,6 +49,11 @@ CLI_PRESETS: dict[str, dict[str, str]] = {
         "color": "#94a3b8",
     },
 }
+
+
+def presets() -> dict[str, dict[str, str]]:
+    """Listen over programmer med de navne, brugeren selv har givet sine konti."""
+    return {k: {**p, "label": account_names.full("Claude", k)} if k.startswith("claude-") else p for k, p in CLI_PRESETS.items()}
 
 
 def _load_meta() -> dict[str, dict[str, Any]]:
@@ -99,7 +106,7 @@ def list_sessions() -> list[dict[str, Any]]:
     for sid, info in active.items():
         m = cleaned.get(sid, {})
         preset_id = m.get("preset", "bash")
-        preset = CLI_PRESETS.get(preset_id, CLI_PRESETS["bash"])
+        preset = presets().get(preset_id, CLI_PRESETS["bash"])
         sessions.append({
             "id": sid,
             "tmux_name": info["tmux_name"],
@@ -129,7 +136,7 @@ def create_session(
 
     sid = secrets.token_hex(4)
     tmux_name = f"{PREFIX}{sid}"
-    preset_info = CLI_PRESETS.get(preset, CLI_PRESETS["bash"])
+    preset_info = presets().get(preset, CLI_PRESETS["bash"])
     shell_cmd = custom_cmd if custom_cmd else preset_info["cmd"]
     # Hold shell åben hvis CLI afslutter, så brugeren ser evt. fejl/resultat
     wrapped = "bash -lc " + shlex.quote(f'{shell_cmd}; echo; echo "[Session afsluttet — tryk Enter for shell eller luk fanen]"; exec bash -l')

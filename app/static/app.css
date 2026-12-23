@@ -19,21 +19,24 @@ code {
   font-size: 12px;
 }
 
-/* Login */
-.login-screen {
-  min-height: 100dvh;
-  display: grid;
-  place-items: center;
-  padding: 20px;
-  background: var(--bg);
-}
-.login-card { width:100%; max-width:360px; display:flex; flex-direction:column; gap:14px; }
-.login-star { align-self:center; width:48px; height:48px; color:var(--accent); }
-.login-card h1 { margin:4px 0 0; font:400 32px/1.2 var(--serif); text-align:center; text-wrap:balance; }
-.login-card > p { margin:0 0 14px; font-size:15px; text-align:center; }
-.login-card .btn { min-height:48px; margin-top:6px; justify-content:center; border-radius:999px; font-size:15px; }
-.login-card input { min-height:48px; padding:0 18px; border-radius:999px; font-size:16px; }
+/* Login. På telefonen følger siden det stykke, tastaturet ikke dækker (--app-h fra shell.js) */
+.login-screen { position:fixed; inset:var(--app-top, 0px) 0 auto; height:var(--app-h, 100dvh); display:flex; padding:calc(var(--sat, 0px) + 20px) 24px calc(var(--sab, 0px) + 20px); overflow-y:auto; background:var(--bg); }
+.login-card { width:100%; max-width:340px; margin:auto; display:flex; flex-direction:column; gap:14px; }
+.login-mark { align-self:center; width:84px; height:84px; margin:0 0 -6px; fill:var(--accent); }
+.login-card h1 { margin:0 0 18px; font:400 30px/1.2 var(--serif); text-align:center; }
+.login-card .btn { min-height:50px; margin-top:4px; justify-content:center; border-radius:999px; font-size:16px; }
+.login-card .btn:active { transform:scale(.98); }
+.login-card label input { min-height:50px; padding:0 18px; font-size:16px; }
 .login-card label > span { padding-left:18px; }
+.login-card input[aria-invalid="true"] { border-color:var(--err); }
+.login-error { margin:0; padding:0 18px; color:var(--err-text); font-size:15px; line-height:1.4; text-wrap:pretty; }
+.login-error:empty { display:none; }
+.login-help { color:var(--muted); font-size:14px; line-height:1.5; }
+.login-help summary { width:fit-content; min-height:44px; margin:0 auto; padding:11px 12px; border-radius:999px; list-style:none; cursor:pointer; }
+.login-help summary::-webkit-details-marker { display:none; }
+.login-help p { margin:0 18px 10px; text-wrap:pretty; }
+.kbd .login-mark, .kbd .login-help { display:none; }
+@media (max-height:520px) { .login-mark { display:none; } }
 .login-card label, .form-stack label {
   display: flex;
   flex-direction: column;
@@ -68,7 +71,7 @@ code {
   gap: 6px;
   transition: background 0.15s, border-color 0.15s, opacity 0.15s;
 }
-.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn:disabled { background: var(--hover); color: var(--muted); cursor: not-allowed; }
 .btn-primary { background: var(--primary); color: var(--on-primary); }
 .btn-primary:hover:not(:disabled) { background: var(--primary-h); }
 .btn-ghost { background: transparent; color: var(--text); border-color: var(--border); }

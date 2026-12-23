@@ -180,14 +180,27 @@
   const headHtml = (w) => `<div class="msg-head"><span style="--agent:${esc(w.color)}">${esc([w.name, w.model].filter(Boolean).join(' · '))}</span></div>`;
 
   // Samtalen som rækker. Kun de rækker, der er ændret, tegnes igen, så åbne trin, billeder og markeret tekst får lov at blive.
-  function rows(messages, { run, queue, info, cwd, surface }) {
+  function rows(all, { run, queue, info, cwd, surface }) {
+    const acts = window.__actions;
+    // Er der flere svar på et spørgsmål, er kun det valgte med her. Et svar, der er på vej, kan stå midt i samtalen.
+    const messages = acts?.path(all, run) || all;
     const out = [];
     const serif = (m) => ((m.surface || surface) === 'chat' ? ' serif' : '');
     let shown = null; // den, der svarede sidst
+    let running = run;
+    const newestAsk = messages.findLastIndex((m) => m.role === 'user');
+    let question = null, current = false; // det spørgsmål, der svares på, og om det er det seneste
+    const live = (alts) => {
+      const by = who(run, info, surface);
+      out.push({ key: 'live', cls: `assistant live${serif(run)}`, live: run, head: !alts && !run.external && shown && shown.name !== by.name ? headHtml(by) : '', under: acts?.pager(alts) || '' });
+      running = null;
+    };
     for (let i = 0; i < messages.length; i += 1) {
       const m = messages[i];
+      if (m.role === 'live') { live(m.alts); continue; }
       if (m.role === 'user') {
-        out.push({ key: `u${m.mid || m.id || i}`, cls: 'user', html: userHtml(m) });
+        question = m; current = i === newestAsk;
+        out.push({ key: `u${m.mid || m.id || i}`, cls: 'user', copy: m.content, msg: m, question, current, html: userHtml(m, acts?.userFoot(m, current)) });
         continue;
       }
       let end = i;
@@ -207,7 +220,7 @@
       const key = `a${m.id || i}`;
       const model = [...turn].reverse().find((x) => x.model)?.model || '';
       const by = who({ ...m, model }, info, surface);
-      const changed = m.agent_role || (shown && (shown.name !== by.name || (shown.model && by.model && shown.model !== by.model)));
+      const changed = !last.alts && (m.agent_role || (shown && (shown.name !== by.name || (shown.model && by.model && shown.model !== by.model))));
       const ms = turn.reduce((n, x) => n + (x.duration_ms || 0), 0) || (asked?.created_at && last.created_at ? (last.created_at - asked.created_at) * 1000 : 0);
       let body;
       if (going) {
@@ -221,18 +234,19 @@
         tools: items.flatMap((p) => p.steps || []).filter((s) => s.kind === 'edit').map((s) => ({ input: s.detail })),
       }, cwd) || '';
       const answer = [...items].reverse().find((p) => p.t === 'text')?.text || '';
-      const facts = [last.stopped ? 'Stoppet' : '', ms ? time(ms) : '', changed ? '' : by.model].filter(Boolean).join(' · ');
-      const retry = end === messages.length - 1 && !run && /(^|\n)⚠️ /.test(answer) ? '<button type="button" data-retry>Prøv igen</button>' : '';
-      const more = last.interrupted && end === messages.length - 1 && !run && !queue?.length ? '<button type="button" data-continue>Fortsæt</button>' : '';
-      const foot = going ? '' : `<div class="msg-foot">${spark(false)}${answer ? `<button type="button" class="ic" data-copy aria-label="Kopiér svaret" title="Kopiér svaret">${COPY}</button>` : ''}${retry}${more}<span>${esc(facts)}</span></div>`;
-      out.push({ key, cls: `assistant${serif(last)}`, copy: answer, html: `${changed ? headHtml(by) : ''}<div class="msg-bubble">${think}${body}${strip}${going ? '' : window.__changes?.line(turn) || ''}</div>${foot}` });
+      const told = !going && body.includes(`Arbejdede i ${time(ms)}`); // står tiden over svaret, gentages den ikke under det
+      const facts = [last.stopped ? 'Stoppet' : '', ms && !told ? time(ms) : '', changed ? '' : by.model].filter(Boolean).join(' · ');
+      const newest = end === messages.length - 1 && !run;
+      const failed = /(^|\n)⚠️ /.test(answer);
+      const more = last.interrupted && newest && !queue?.length ? '<button type="button" data-continue>Fortsæt</button>' : '';
+      const foot = going ? '' : `<div class="msg-foot">${spark(false)}${answer ? `<button type="button" class="ic" data-copy aria-label="Kopiér svaret" title="Kopiér svaret">${COPY}</button>` : ''}${acts?.foot({ answer, newest, failed }) || ''}${more}<span>${esc(facts)}</span></div>${acts?.verdict(last.id) || ''}`;
+      out.push({ key, cls: `assistant${serif(last)}`, copy: answer, msg: last, question, current, html: `${changed ? headHtml(by) : ''}<div class="msg-bubble">${think}${body}${strip}${going ? '' : window.__changes?.line(turn) || ''}</div>${acts?.pager(last.alts) || ''}${foot}` });
       shown = by.model || !shown ? by : { ...by, model: shown.model };
       i = end;
     }
-    if (run) {
-      const by = who(run, info, surface);
-      out.push({ key: 'live', cls: `assistant live${serif(run)}`, live: run, head: !run.external && shown && shown.name !== by.name ? headHtml(by) : '' });
-    }
+    if (running && !running.hidden) live();
+    const from = acts?.origin();
+    if (from) out.unshift(from);
     for (const q of queue || []) {
       const acts = `<div class="q-foot">${q.error ? `<span class="q-bad">Blev ikke sendt: ${esc(q.error)}</span>` : `<span>${q.now ? 'Sendes nu' : 'I kø'}</span>`}`
         + `${q.now || q.pending ? '' : `${run?.external ? '' : `<button type="button" data-q="now">${q.error ? 'Prøv igen' : 'Send nu'}</button>`}<button type="button" data-q="edit">Ret</button><button type="button" data-q="drop">Fjern</button>`}</div>`;
@@ -273,10 +287,14 @@
       } else if (w.nodeType === 1) {
         if (have[i]?.nodes) drop(have[i++]);
         let n = have[i]?.el;
-        if (n && same(n, w)) i += 1;
+        if (n && same(n, w)) {
+          i += 1;
+          // Et færdigt stykke kode med farver bliver stående.
+          if (n.dataset?.full != null && n.textContent === w.textContent) continue;
+        }
         else { n = w.cloneNode(false); el.insertBefore(n, first(have[i])); }
         for (const a of w.attributes) if (n.getAttribute(a.name) !== a.value) n.setAttribute(a.name, a.value);
-        for (const a of [...n.attributes]) if (!w.hasAttribute(a.name) && a.name !== 'open' && a.name !== 'data-filled') n.removeAttribute(a.name);
+        for (const a of [...n.attributes]) if (!w.hasAttribute(a.name) && !['open', 'data-open', 'data-filled'].includes(a.name)) n.removeAttribute(a.name);
         if (!n.hasAttribute('data-filled')) morph(n, w, fresh);
       }
     }
@@ -345,6 +363,18 @@
   for (const ev of ['touchend', 'touchcancel']) box.addEventListener(ev, () => { touching = false; follow(); }, { passive: true });
   new ResizeObserver(() => { fit(); if (stick) { note(); follow(); } }).observe(box);
 
+  // Ændrer noget højde, fordi man trykkede på det, bliver toppen af det stående. Med show kommer toppen frem, hvis den er rullet forbi.
+  function steady(el, change, show) {
+    const edge = box.getBoundingClientRect().top;
+    const at = el.getBoundingClientRect().top;
+    change();
+    if (!box.contains(el)) return;
+    const now = el.getBoundingClientRect();
+    box.scrollTop += now.top - (at < edge && (show || now.bottom < edge + 60) ? edge : at);
+    stick = stick && left() < 24;
+    note();
+  }
+
   // Læser man længere oppe, skal den øverste synlige tekst blive, hvor den er, når noget over den ændrer højde.
   function hold() {
     const edge = box.getBoundingClientRect().top;
@@ -366,7 +396,7 @@
     const list = [...box.children];
     const last = list.findIndex((n) => n.classList.contains('last'));
     const asked = list.findLastIndex((n) => n.matches('.user:not(.queued)'));
-    if (box.querySelector('.live')) turn = list[asked]?.dataset.key || '';
+    if (box.querySelector('.live.last')) turn = list[asked]?.dataset.key || '';
     let room = 0;
     if (asked >= 0 && last > asked && list[asked].dataset.key === turn) {
       const css = getComputedStyle(box);
@@ -382,16 +412,17 @@
     const still = stick ? null : hold();
     const have = new Map([...box.children].filter((n) => n.dataset?.key).map((n) => [n.dataset.key, n]));
     // Er svaret lige blevet færdigt, bliver rækken, det blev skrevet i, til det færdige svar.
-    const done = list.findLast((r) => !r.q);
     const live = have.get('live');
-    let from = null;
-    if (live && done && !done.live && done.cls.startsWith('assistant') && !have.has(done.key)) {
+    const done = live && list.findLast((r) => !r.q && !r.live && r.cls.startsWith('assistant') && !have.has(r.key));
+    let from = null, opened = null;
+    if (done && !list.some((r) => r.live)) {
       from = [...live.querySelectorAll('.md-body')].pop()?.getBoundingClientRect().top;
       have.delete('live');
       have.set(done.key, live);
       live.dataset.key = done.key;
       live.removeAttribute('id');
       live.__run = live.__html = null;
+      opened = window.__code.keep(live);
       live.replaceChildren();
     }
     const keys = new Set(list.map((r) => r.key));
@@ -405,8 +436,9 @@
       }
       const cls = `msg-row ${row.cls}`;
       if (el.className !== cls) el.className = cls;
-      if (row.live) liveRow(el, row.live, row.head); else setHtml(el, row.html);
-      el.__copy = row.copy; el.__q = row.q;
+      if (row.live) liveRow(el, row.live, row.head, row.under); else setHtml(el, row.html);
+      if (el === live) opened?.();
+      el.__copy = row.copy; el.__q = row.q; el.__row = row;
       if (el !== at) box.insertBefore(el, at); else at = at.nextElementSibling;
     }
     fit();
@@ -421,13 +453,13 @@
   }
 
   // --- Det svar, der er ved at blive til ---
-  function liveRow(el, run, head) {
+  function liveRow(el, run, head, under = '') {
     if (el.__run !== run) {
       el.__run = run;
       run.instant = true; // det, der allerede er skrevet, skrives ikke forfra
       el.id = 'live-run-row';
       el.innerHTML = `${head}<div class="msg-bubble"><div class="live-old"></div><div class="live-parts"></div></div>
-        <div class="live-foot">${spark(true)}<span id="live-status" class="shine" role="status"></span><span id="live-timer"></span></div>`;
+        <div class="live-foot">${spark(true)}<span id="live-status" class="shine" role="status"></span><span id="live-timer"></span></div>${under}`;
     }
     syncLive(el, run);
   }
@@ -483,7 +515,7 @@
   function typing(node, text, animate) {
     // done er antallet af tegn i færdige afsnit, og end er det sidste element i dem. De røres ikke igen.
     const t = node.__type ||= { node, text: '', shown: 0, done: 0, end: null };
-    if (!text.startsWith(t.text.slice(0, t.shown))) { t.shown = 0; t.done = 0; t.end = null; }
+    if (!text.startsWith(t.text.slice(0, t.shown))) { t.shown = 0; t.done = 0; t.end = null; t.code = null; }
     t.text = text;
     if (!animate || calm.matches || document.hidden) {
       typers.delete(t);
@@ -526,8 +558,11 @@
   }
   // Et stykke tekst midt i en sætning: halvfærdige tegn for fed, kode, links og lister må ikke blinke forbi.
   function tidy(text) {
-    let s = text.replace(/(^|\n)`{1,2}$/, '$1');
-    if ((s.match(/^```/gm) || []).length % 2) return `${s}${/\n```[^\n]*$|^```[^\n]*$/.test(s) ? '\n' : ''}\n\`\`\``;
+    let s = text.replace(/(^|\n)[ \t]*`{1,2}$/, '$1');
+    const open = window.__code.fence(s);
+    // Sproget efter hegnet skrives først, når linjen er færdig.
+    if (open && s.includes('\n', open.at)) return s;
+    if (open) s = s.slice(0, open.at);
     s = s.replace(/(^|\n)[ \t]*([-*•]|\d+[.)]?|#{1,6}|>|[-*]{2,})[ \t]*$/, '$1').replace(/\[([^\]\n]*)(\]\([^)\n]*)?$/, '$1');
     const at = s.lastIndexOf('\n') + 1;
     let line = s.slice(at);
@@ -544,17 +579,36 @@
       for (let n = t.end ? t.end.nextSibling : t.node.firstChild; n; n = n.nextSibling) from += n.textContent.length;
       morph(t.node, parse(window.__markdown(whole ? part : tidy(part), false)), ts ? { from, pos: 0, ts } : null, t.end);
     };
-    // Et afsnit er færdigt ved en tom linje, der ikke står inde i kode eller en liste.
-    for (let cut = text.indexOf('\n\n', t.done); cut >= 0; cut = text.indexOf('\n\n', cut + 2)) {
-      const next = text.slice(cut + 2);
-      const part = text.slice(t.done, cut);
-      if (!next.trim() || (part.match(/^```/gm) || []).length % 2) continue;
-      if (/^\s*([-*•]|\d+[.)]?)(\s|$)/.test(next) || /^\s/.test(next)) continue;
-      show(part, true);
+    for (;;) {
+      const rest = text.slice(t.done);
+      const code = window.__code.starts(rest);
+      if (code && !code.closed && !/^\s*(html|svg|xml|mermaid)\b/i.test(code.info) && !/^\s*</.test(rest.slice(code.from, code.from + 40))) {
+        // En åben kodeblok skriver selv sine linjer, så en lang blok ikke tegnes forfra for hvert ord.
+        if (t.code?.at !== t.done) {
+          show(rest.slice(0, code.from), true);
+          t.code = { at: t.done, write: window.__code.writer(t.end ? t.end.nextSibling : t.node.firstChild) };
+        }
+        t.code.write(rest.slice(code.from).replace(/(^|\n)[ \t]*`{1,2}$/, '$1'), (el, html) => morph(el, parse(html), ts ? { from: el.textContent.length, pos: 0, ts } : null));
+        return;
+      }
+      if (code && t.code?.at === t.done) { t.code.write(rest.slice(code.from, code.to), (el, html) => { morph(el, parse(html)); el.dataset.full = ''; }); t.code = null; }
+      const cut = code ? code.end : cutAt(rest);
+      if (!cut) { show(rest, !ts && t.shown >= t.text.length); return; }
+      show(rest.slice(0, cut), true);
       t.end = t.node.lastChild;
-      t.done = cut + 2;
+      t.done += cut;
     }
-    show(text.slice(t.done), !ts && t.shown >= t.text.length && !(text.match(/^```/gm)?.length % 2));
+  }
+  // Et afsnit er færdigt ved en tom linje, der ikke står inde i kode eller en liste, og lige før en kodeblok.
+  function cutAt(text) {
+    for (const m of text.matchAll(/\n(?=\n|```)/g)) {
+      const next = text.slice(m.index + 1);
+      if (!next.trim() || window.__code.fence(text.slice(0, m.index))) continue;
+      if (next[0] === '`') return m.index + 1;
+      if (/^\s*([-*•]|\d+[.)]?)(\s|$)/.test(next) || /^\n\s/.test(next)) continue;
+      return m.index + 2;
+    }
+    return 0;
   }
   // Skriver resten færdig, før det færdige svar tager over.
   const finish = () => new Promise((ok) => {
@@ -575,16 +629,15 @@
     if (!ok) throw new Error('Kunne ikke kopiere');
   }
   document.addEventListener('click', (e) => {
-    const copy = e.target.closest?.('[data-copy], [data-copy-code]');
+    const copy = e.target.closest?.('[data-copy], [data-copy-code], [data-copy-table]');
     if (copy) {
       const text = 'copyCode' in copy.dataset ? copy.closest('.code-wrap').querySelector('code').textContent : copy.closest('.msg-row')?.__copy || '';
-      copyText(text).then(() => {
+      ('copyTable' in copy.dataset ? window.__code.copyTable(copy.closest('.md-table')) : copyText(text)).then(() => {
         copy.innerHTML = DONE; copy.classList.add('ok');
         setTimeout(() => { copy.innerHTML = COPY; copy.classList.remove('ok'); }, 1400);
       }).catch(() => {});
       return;
     }
-    if (e.target.closest?.('[data-retry]')) { window.__retry?.(); return; }
     if (e.target.closest?.('[data-continue]')) { window.__continue?.(); return; }
     const more = e.target.closest?.('.more-text');
     if (more) { more.textContent = more.parentElement.classList.toggle('all') ? 'Vis mindre' : 'Vis hele'; return; }
@@ -597,5 +650,5 @@
     }
   });
 
-  window.__story = { copyText, rows, paint, paintLive: syncLive, finish, follow, fit, toEnd, spark, time, svg, ICON, COPY, doing, now, past, summary };
+  window.__story = { copyText, rows, paint, paintLive: syncLive, finish, follow, steady, fit, toEnd, letGo: () => { stick = false; }, spark, time, svg, ICON, COPY, doing, now, past, summary };
 })();

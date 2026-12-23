@@ -22,7 +22,7 @@ button.media-card { display: flex; align-items: center; gap: 12px; width: 100%; 
 .media-info b { font-size: 15px; font-weight: 500; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .media-info span { font-size: 13px; color: var(--muted); }
 .media-open { flex: none; display: flex; align-items: center; min-height: 36px; padding: 0 14px; border: 1px solid var(--border-2); border-radius: 999px; font-size: 13.5px; }
-.media-code summary { cursor: pointer; font-size: 12px; opacity: .65; margin: 6px 0; }
+.media-code summary { cursor: pointer; font-size: 13px; color: var(--muted); margin: 6px 0; }
 
 /* Billeder, brugeren selv har sendt: fliser over boblen. */
 .msg-row.user .msg-att-grid { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; max-width: min(100%, 354px); margin: 0 0 8px auto; }

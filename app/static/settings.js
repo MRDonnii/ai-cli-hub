@@ -27,6 +27,10 @@
   box.append(el('h1', 'u-rail-h', 'Indstillinger'), group('', [me]),
     ...ROWS.map(([name, items]) => group(name, items.map(([id, title, icon]) => (rows[id] = row({ icon, title, value: ' ', run: () => ui.open(id) }))))),
     group('', [row({ icon: 'exit', title: 'Log ud', quiet: true, run: () => $('logout-btn').click() })]));
+  // Står øverst, til der er valgt en egen kode
+  const remind = group('', [row({ dot: 'warn', title: 'Vælg din egen adgangskode', sub: 'Hubben bruger stadig den kode, den blev sat op med', wrap: true, run: () => ui.open('login') })]);
+  window.addEventListener('aihub-login', (e) => { if (e.detail?.first_password) box.querySelector('.u-group').before(remind); else remind.remove(); });
+  window.addEventListener('aihub-password', () => remind.remove());
   function paintValue(name) {
     const v = rows[name]?.querySelector('.u-v');
     if (!v) return;
@@ -80,16 +84,89 @@
       group('Driller et login?', [row({ icon: 'link', title: 'Siden kom ikke frem efter login', sub: 'Indsæt adressen her, så klarer hubben resten', run: finishLogin })]),
     ]);
   }
+  // Loginnet kører i en terminal på hubben, men man ser kun det, man skal bruge: siden, der skal åbnes, og feltet til koden.
+  const AGENT = { claude: ['Claude', 'Siden viser en kode til sidst. Kopiér den, og indsæt den her.'],
+    codex: ['ChatGPT', 'Til sidst kommer en side, der ikke kan vises. Det er, som det skal være. Kopiér hele adressen på den, og indsæt den her.'],
+    agy: ['Gemini', 'Siden viser en kode til sidst. Kopiér den, og indsæt den her.'] };
   window.__loginAccount = async (id) => {
-    const data = await api(`/api/accounts/${id}/login`, {});
-    await window.__openTerminalSession(data.session.id);
+    const [name, hint] = AGENT[id.split('-')[0]] || [];
+    if (!name) return window.__openTerminalSession((await api(`/api/accounts/${id}/login`, {})).session.id);
+    const body = el('div', '');
+    let sid = '', timer, shown = '', tries = 0, sent = 0;
+    const at = () => `/api/accounts/${id}/login/${sid}`;
+    const sheet = ui.sheet({ title: `Log ind på ${name}`, body, onClose: () => clearTimeout(timer) });
+    const show = (what, ...kids) => { if (shown !== what) { shown = what; body.replaceChildren(...kids); } };
+    const wait = (text) => show(text, el('p', 'u-msg', el('i', 'u-spin'), el('span', '', text)), terminal());
+    const terminal = () => ui.button('Vis det i en terminal', async () => { sheet.close(); await window.__openTerminalSession(sid); }, { cls: 'quiet' });
+    const failed = (text) => { clearTimeout(timer); show(text, note(text), ui.button('Prøv igen', begin, { cls: 'lead full' }), terminal()); };
+
+    async function begin() {
+      wait('Et øjeblik …');
+      tries = 0;
+      sid = (await api(`/api/accounts/${id}/login`, {})).session.id;
+      await look();
+    }
+    async function look() {
+      clearTimeout(timer);
+      if (!sheet.open) return;
+      let now;
+      try { now = await api(at()); tries = 0; } catch (err) { if (++tries > 4) return failed(err.message); }
+      if (!sheet.open) return;
+      if (now?.ready) return done();
+      if (now?.ended || (shown === 'Kontrollerer …' && Date.now() - sent > 40000)) return failed(shown === 'kode' || shown === 'Kontrollerer …' ? 'Det lykkedes ikke. Koden er måske udløbet, eller der mangler et stykke af den.' : 'Loginnet gik i stå. Prøv igen, eller se i terminalen, hvad der skete.');
+      if (now?.installing) wait(`Henter programmet til ${name}. Det sker kun første gang og kan tage et par minutter.`);
+      else if (now?.link && shown !== 'Kontrollerer …') steps(now.link);
+      timer = setTimeout(look, document.hidden ? 4000 : 1200);
+    }
+    function steps(link) {
+      if (shown === 'kode') { body.querySelector('a.u-btn').href = link; return; }
+      const open = el('a', 'u-btn lead full', el('span', '', `Åbn ${name}`), ui.icon('out'));
+      Object.assign(open, { href: link, target: '_blank', rel: 'noopener' });
+      const code = ui.field(id.startsWith('codex') ? 'Adressen' : 'Koden', { name: 'kode', enterKeyHint: 'go' });
+      const said = el('p', 'u-msg bad'), send = el('button', 'u-btn full', 'Fortsæt');
+      said.setAttribute('role', 'alert');
+      send.type = 'submit';
+      const form = el('form', 'u-form', code.box, said, send);
+      form.noValidate = true;
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const text = code.value.trim();
+        if (!text) { said.textContent = 'Indsæt det, du har kopieret, først.'; code.focus(); return; }
+        send.disabled = true;
+        try {
+          if (/^https?:\/\/(localhost|127\.0\.0\.1)[:/]/.test(text)) await api('/api/auth/oauth-callback', { url: text });
+          else await api(at(), { code: text });
+          sent = Date.now();
+          wait('Kontrollerer …');
+          later(look, 800);
+        } catch (err) { said.textContent = err.message; } finally { send.disabled = false; }
+      });
+      show('kode', el('ol', 'u-steps', el('li', '', note('Log ind med din egen konto.'), open), el('li', '', note(hint), form)), terminal());
+    }
+    async function done() {
+      sheet.close();
+      setTimeout(() => api(`/api/sessions/${sid}`, null, 'DELETE').catch(() => {}), 3000); // programmet får lov at gøre sig færdigt
+      await window.__loadCatalog?.().catch(() => {});
+      window.dispatchEvent(new CustomEvent('aihub-account', { detail: id }));
+      if (!$('welcome')) ui.toast(`${name} er klar.`); // i velkomsten får rækken et flueben
+      window.__loadCatalog?.(true).catch(() => {}); // listen med modeller tager lidt længere tid
+    }
+    await begin().catch((err) => failed(err.message));
   };
+  window.addEventListener('aihub-account', () => loadAccounts().catch(() => {}));
   function openAccount(a) {
-    const login = async () => { sheet.close(); await window.__loginAccount(a.id); };
+    if (!a.logged_in) return window.__loginAccount(a.id);
     const sheet = ui.sheet({
-      title: ui.shortAgent(a.name), foot: ui.button(a.logged_in ? 'Log ind igen eller skift konto' : 'Log ind', login, { cls: 'lead full' }),
-      body: el('div', '', note(a.logged_in ? 'Kontoen er logget ind og klar til brug.' : 'Kontoen er ikke logget ind endnu.'),
-        note('Der åbnes en terminal, som viser et link. Åbn det, log ind, og følg det, der står på skærmen.', 'soft'), a.logged_in && /@|Logged in/.test(a.detail) ? note(a.detail, 'soft') : null),
+      title: ui.shortAgent(a.name), foot: ui.button('Log ind igen eller skift konto', async () => { sheet.close(); await window.__loginAccount(a.id); }, { cls: 'lead full' }),
+      body: el('div', '', note('Kontoen er logget ind og klar til brug.'), /@|Logged in/.test(a.detail) ? note(a.detail, 'soft') : null,
+        a.own_name !== undefined && ui.list(ui.row({ icon: 'edit', title: 'Navn', value: a.own_name || 'Intet', run: () => { sheet.close(); nameAccount(a); } }))),
+    });
+  }
+  function nameAccount(a) {
+    const name = ui.field('Navn', { value: a.own_name, placeholder: 'F.eks. Hjemme eller Arbejde', maxLength: 24, autocapitalize: 'sentences' });
+    ui.form({
+      title: 'Hvad skal kontoen hedde?', fields: [note('Navnet står efter agenten, når du har flere konti hos den samme.', 'soft'), name.box],
+      submit: async () => { await api(`/api/accounts/${a.id}/name`, { name: name.value.trim() }, 'PUT'); await loadAccounts(); window.__loadCatalog?.(true).catch(() => {}); },
     });
   }
   function finishLogin() {
@@ -127,6 +204,7 @@
     try {
       const name = loginUser.value.trim();
       await api('/api/auth/password', { current_password: now.value, new_password: fresh.value || null, new_username: name || null });
+      try { localStorage.setItem('aihub_user', name); } catch {}
       said.textContent = 'Gemt. Log ind igen med dine nye oplysninger.';
       $('login-user').value = name;
       now.value = fresh.value = '';
@@ -324,7 +402,7 @@
     later(() => loadHub(false), 400);
   }
 
-  const cliState = (c) => (c.job?.status === 'running' ? ['Opdaterer …', ''] : !c.installed ? ['Ikke hentet', ''] : c.update_available ? [`Ny: ${c.latest}`, 'new'] : [c.version, '']);
+  const cliState = (c) => (c.job?.status === 'running' ? ['Opdaterer …', ''] : !c.installed ? ['Ikke hentet', ''] : c.update_available ? [`Ny: ${c.latest}`, 'new'] : [c.version || 'Klar', '']);
   async function loadClis(force) {
     clis = (await api(`/api/clis?refresh=${force ? 'true' : 'false'}`)).clis || [];
     paintUpdates();
@@ -344,7 +422,7 @@
       const c = clis.find((x) => x.id === id);
       const running = c.job?.status === 'running';
       ui.draw(host, c, () => [
-        note(running ? 'Opdateringen er i gang.' : !c.installed ? 'Programmet er ikke hentet endnu.' : c.update_available ? `Version ${c.latest} er klar. Du har ${c.version}.` : `Du har version ${c.version}, og den er den nyeste.`),
+        note(running ? 'Opdateringen er i gang.' : !c.installed ? 'Programmet er ikke hentet endnu.' : c.update_available ? `Version ${c.latest} er klar. Du har ${c.version}.` : c.version ? `Du har version ${c.version}, og den er den nyeste.` : 'Programmet er klar til brug.'),
         running && el('span', 'u-bar wait', el('i', '')),
         c.job?.output && el('pre', 'u-log', c.job.output),
         c.path && note(`${c.vendor} · ${c.path}`, 'soft'),
@@ -432,11 +510,11 @@
       ], 'Hubben i sit eget vindue. Det finder selv forbindelsen, både hjemme og ude.'),
     ]);
   }
-  function starMark() {
-    const s = document.querySelector('.login-star').cloneNode(true);
+  const starMark = window.__starMark = () => {
+    const s = $('star-mark').content.firstElementChild.cloneNode(true);
     s.setAttribute('class', 'u-star');
     return s;
-  }
+  };
   ui.onView('about', () => { paintAbout(); if (!hub) loadHub(false).then(paintAbout); });
 
   // Login gennem en anden side

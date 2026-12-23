@@ -88,7 +88,7 @@ button.chg-gap:active { background:var(--active); }
 .chg-btn { min-height:44px; padding:0 18px; border:1px solid var(--border-2); border-radius:999px; background:none; font-size:15px !important; transition:transform .12s; }
 .chg-btn:active { transform:scale(.97); }
 .chg-btn.go { border-color:transparent; background:var(--primary); color:var(--on-primary); }
-.chg-btn:disabled { opacity:.5; }
+.chg-btn:disabled { border-color:transparent; background:var(--hover); color:var(--muted); }
 .chg-ask { margin:4px 14px 14px; padding:14px 16px; border-radius:18px; background:var(--panel); font-size:15px; line-height:1.5; }
 .chg-ask p { margin:0 0 14px; color:var(--muted); }
 .chg-ask p b { display:block; margin-bottom:2px; color:var(--text); font-weight:600; }

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -10,6 +11,8 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+
+from app import account_names
 
 HOME = Path(os.environ.get("HOME", "/home/aihub"))
 LOCAL_BIN = HOME / ".local" / "bin"
@@ -73,6 +76,12 @@ def _claude_channel() -> str:
     return "latest"
 
 
+def _version(out: str) -> str | None:
+    """Kun selve versionsnummeret. Nogle programmer svarer med en status i stedet, og den skal ikke vises."""
+    m = re.search(r"(?<![\w.])v?(\d+\.\d+[\w.+-]*)", out)
+    return m[1].rstrip(".") if m else None
+
+
 async def get_cli_status(force_refresh: bool = False) -> list[dict[str, Any]]:
     if force_refresh:
         _VERSION_CACHE.clear()
@@ -82,30 +91,11 @@ async def get_cli_status(force_refresh: bool = False) -> list[dict[str, Any]]:
     agy_bin = _find_bin("agy")
     gh_bin = _find_bin("gh")
 
-    claude_ver = None
-    if claude_bin:
-        rc, out = await asyncio.to_thread(_run_quick, [claude_bin, "--version"])
-        if rc == 0 and out:
-            claude_ver = out.splitlines()[0].split()[0]
+    async def version(path: str | None) -> str | None:
+        rc, out = await asyncio.to_thread(_run_quick, [path, "--version"]) if path else (1, "")
+        return _version(out) if rc == 0 else None
 
-    codex_ver = None
-    if codex_bin:
-        rc, out = await asyncio.to_thread(_run_quick, [codex_bin, "--version"])
-        if rc == 0 and out:
-            codex_ver = out.splitlines()[0].split()[-1]
-
-    agy_ver = None
-    if agy_bin:
-        rc, out = await asyncio.to_thread(_run_quick, [agy_bin, "--version"])
-        if rc == 0 and out:
-            agy_ver = out.splitlines()[0].strip()
-
-    gh_ver = None
-    if gh_bin:
-        rc, out = await asyncio.to_thread(_run_quick, [gh_bin, "--version"])
-        if rc == 0 and out:
-            parts = out.splitlines()[0].split()
-            gh_ver = parts[2] if len(parts) >= 3 else out.splitlines()[0]
+    claude_ver, codex_ver, agy_ver, gh_ver = [await version(b) for b in (claude_bin, codex_bin, agy_bin, gh_bin)]
 
     claude_latest, codex_latest = await asyncio.gather(
         _fetch_npm_dist_tag("@anthropic-ai/claude-code", _claude_channel()),
@@ -225,7 +215,8 @@ def _file_info(path: Path) -> tuple[bool, int | None]:
     return False, None
 
 
-def get_accounts_status() -> list[dict[str, Any]]:
+def get_accounts_status(github: bool = True) -> list[dict[str, Any]]:
+    """github=False springer GitHub over, som spørger på nettet og er langsom."""
     claude_jt_ok, claude_jt_ts = _file_info(HOME / ".claude" / ".credentials.json")
     claude_secondary_ok, claude_secondary_ts = _file_info(HOME / ".claude-secondary" / ".credentials.json")
     codex_1_ok, codex_1_ts = _file_info(HOME / ".codex" / "auth.json")
@@ -234,7 +225,7 @@ def get_accounts_status() -> list[dict[str, Any]]:
 
     gh_ok = False
     gh_detail = "Ikke logget ind"
-    gh_bin = _find_bin("gh")
+    gh_bin = _find_bin("gh") if github else None
     if gh_bin:
         rc, out = _run_quick([gh_bin, "auth", "status"], timeout=5)
         gh_ok = rc == 0
@@ -250,7 +241,8 @@ def get_accounts_status() -> list[dict[str, Any]]:
         {
             "id": "claude-primary",
             "cli": "claude",
-            "name": "Claude Code (Primary)",
+            "name": account_names.full("Claude Code", "claude-primary"),
+            "own_name": account_names.own("claude-primary"),
             "subtitle": "~/.claude",
             "logged_in": claude_jt_ok,
             "updated_at": claude_jt_ts,
@@ -260,7 +252,8 @@ def get_accounts_status() -> list[dict[str, Any]]:
         {
             "id": "claude-secondary",
             "cli": "claude",
-            "name": "Claude Code (Secondary)",
+            "name": account_names.full("Claude Code", "claude-secondary"),
+            "own_name": account_names.own("claude-secondary"),
             "subtitle": "~/.claude-secondary",
             "logged_in": claude_secondary_ok,
             "updated_at": claude_secondary_ts,
@@ -270,7 +263,8 @@ def get_accounts_status() -> list[dict[str, Any]]:
         {
             "id": "codex-1",
             "cli": "codex",
-            "name": "Codex / GPT (Primary)",
+            "name": account_names.full("Codex / GPT", "codex"),
+            "own_name": account_names.own("codex"),
             "subtitle": "~/.codex",
             "logged_in": codex_1_ok,
             "updated_at": codex_1_ts,
@@ -280,7 +274,8 @@ def get_accounts_status() -> list[dict[str, Any]]:
         {
             "id": "codex-2",
             "cli": "codex",
-            "name": "Codex / GPT (Secondary)",
+            "name": account_names.full("Codex / GPT", "codex-2"),
+            "own_name": account_names.own("codex-2"),
             "subtitle": "~/.codex-secondary",
             "logged_in": codex_2_ok,
             "updated_at": codex_2_ts,

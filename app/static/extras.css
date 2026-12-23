@@ -49,7 +49,7 @@
 .push-choice { display:flex; flex-wrap:wrap; gap:4px; width:fit-content; max-width:100%; padding:4px; border-radius:999px; background:var(--bg); border:1px solid var(--border); }
 .push-choice button { min-height:40px; padding:0 18px; border:0; border-radius:999px; background:transparent; color:var(--muted); font:inherit; font-size:14px; cursor:pointer; }
 .push-choice button[aria-pressed="true"] { background:var(--panel-2); color:var(--text); }
-.push-choice button:disabled { opacity:.45; cursor:default; }
+.push-choice button:disabled { color:var(--faint); cursor:default; }
 .push-choice button:active:not(:disabled), .push-test:active { transform:scale(.97); }
 .push-test { min-height:44px; }
 .push-test[hidden] { display:none; }

@@ -33,19 +33,22 @@
     if (!$('login-screen').classList.contains('hidden')) return; // flyt ikke markøren, mens der skrives
     $('app-shell').classList.add('hidden');
     $('login-screen').classList.remove('hidden');
-    $('login-pass').focus();
+    if (!$('login-user').value) try { $('login-user').value = localStorage.getItem('aihub_user') || ''; } catch {}
+    // På telefonen kommer tastaturet først, når man selv trykker, så man når at bruge en gemt kode
+    if (!phone.matches) $($('login-user').value ? 'login-pass' : 'login-user').focus();
   }
 
   window.__showLogin = showLogin;
 
-  function showApp(username) {
+  function showApp(me) {
     hideSplash();
-    state.user = username;
-    $('current-user').textContent = username;
+    state.user = me.username;
+    $('current-user').textContent = me.username;
     $('login-screen').classList.add('hidden');
     $('app-shell').classList.remove('hidden');
     setView('chat');
-    window.dispatchEvent(new Event('aihub-login'));
+    window.__me = me; // til de filer, der først er hentet bagefter
+    window.dispatchEvent(new CustomEvent('aihub-login', { detail: me }));
     refreshAll();
   }
 
@@ -68,14 +71,27 @@
   }
   ui.paintHead = (name) => { if (!name || name === state.view) paintHead(); };
 
+  // I indstillingerne foldes hovedmenuen sammen, så der kun er én menu ad gangen. Brugerens eget valg vender tilbage bagefter.
+  let slim = false, tight = false;
+  try { slim = localStorage.getItem('aihub_sidebar_collapsed') === '1'; } catch {}
+  if (slim && !phone.matches) $('sidebar').classList.add('collapsed');
+  function makeRoom(on) {
+    if (tight === on) return;
+    tight = on;
+    if (!phone.matches) $('sidebar').classList.toggle('collapsed', on || slim);
+  }
+
   function setView(name, how = '') {
     if (name === 'settings' && split.matches) name = lastUnder;
     if (!how || how === 'rail') while (trail.length) trail.pop().release();
     const from = state.view;
     state.view = name;
     if (UNDER.includes(name)) lastUnder = name;
-    root.toggleAttribute('data-rail', UNDER.includes(name) || (name === 'machines' && how === 'rail'));
-    document.querySelectorAll('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.view === name));
+    const rail = UNDER.includes(name) || (name === 'machines' && how === 'rail');
+    root.toggleAttribute('data-rail', rail);
+    makeRoom(rail || name === 'settings');
+    // Står rækkerne til venstre, er siden markeret dér og ikke også i hovedmenuen
+    document.querySelectorAll('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.view === name && !(rail && split.matches)));
     document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${name}`));
     paintHead();
     $('sidebar').classList.remove('open');
@@ -442,14 +458,13 @@
     if (phone.matches) sb.classList.toggle('open');
     else {
       const collapsed = sb.classList.toggle('collapsed');
+      if (tight) return; // inde i indstillingerne gælder det kun, til man går ud igen
+      slim = collapsed;
       try { localStorage.setItem('aihub_sidebar_collapsed', collapsed ? '1' : '0'); } catch {}
     }
   }
   $('open-menu-btn').onclick = toggleSidebar;
   $('close-menu-btn').onclick = () => $('sidebar').classList.remove('open');
-  try {
-    if (localStorage.getItem('aihub_sidebar_collapsed') === '1' && !phone.matches) $('sidebar').classList.add('collapsed');
-  } catch {}
   window.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
       e.preventDefault();
@@ -457,16 +472,36 @@
     }
   });
 
+  function loginError(text = '', field = null) {
+    $('login-error').textContent = text;
+    for (const id of ['login-user', 'login-pass']) $(id).setAttribute('aria-invalid', String(Boolean(text) && (!field || field === $(id))));
+    field?.focus();
+  }
+  $('login-form').addEventListener('input', () => loginError());
   $('login-form').onsubmit = async (e) => {
     e.preventDefault();
-    $('login-error').classList.add('hidden');
+    const name = $('login-user'), pass = $('login-pass'), go = $('login-form').querySelector('[type="submit"]');
+    if (go.disabled) return;
+    if (!name.value.trim()) return loginError('Skriv dit brugernavn.', name);
+    if (!pass.value) return loginError('Skriv din adgangskode.', pass);
+    loginError();
+    go.disabled = true;
+    go.textContent = 'Logger ind …';
     try {
-      const data = await api('/api/auth/login', { username: $('login-user').value.trim(), password: $('login-pass').value });
-      $('login-pass').value = '';
-      showApp(data.username);
+      await api('/api/auth/login', { username: name.value.trim(), password: pass.value });
+      const me = await api('/api/auth/me');
+      if (!me.authenticated) throw new Error('Browseren gemte ikke dit login. Tillad cookies for siden, og prøv igen.');
+      try { localStorage.setItem('aihub_user', name.value.trim()); } catch {}
+      document.activeElement?.blur();
+      showApp(me.welcome && me.first_password ? { ...me, typed: pass.value } : me); // så velkomsten ikke skal spørge om den igen
+      pass.value = '';
     } catch (err) {
-      $('login-error').textContent = err.message;
-      $('login-error').classList.remove('hidden');
+      loginError(err.message);
+      pass.focus();
+      pass.select();
+    } finally {
+      go.disabled = false;
+      go.textContent = 'Log ind';
     }
   };
 
@@ -481,7 +516,7 @@
   (async () => {
     try {
       const me = await api('/api/auth/me');
-      if (me.authenticated) showApp(me.username);
+      if (me.authenticated) showApp(me);
       else showLogin();
     } catch {
       showLogin();

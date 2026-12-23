@@ -312,7 +312,7 @@
     [2, 3].forEach((i) => starters.children[i].classList.add('sh-agent-only'));
     place.after(starters);
     const hello = el('div', 'chat-empty', el('div', 'sh-hello'));
-    hello.firstChild.innerHTML = `${document.querySelector('.login-star').outerHTML}<h2></h2>`;
+    hello.firstChild.innerHTML = `${$('star-mark').innerHTML}<h2></h2>`;
     hello.querySelector('svg').setAttribute('class', 'sh-star');
     window.__home = (box) => { if (hello.parentNode !== box) box.replaceChildren(hello); paint(); };
 
@@ -365,7 +365,7 @@
     plan: ['Kun plan', 'Ændrer ingenting'],
     manual: ['Spørger først', 'Du siger ja til hver ting'],
   };
-  const EFFORTS = { low: 'Lav', medium: 'Medium', high: 'Høj', xhigh: 'Ekstra', max: 'Maks', ultra: 'Ultra', persistent: 'Vedholdende' };
+  const EFFORTS = { low: 'Lav', medium: 'Mellem', high: 'Høj', xhigh: 'Ekstra', max: 'Maks', ultra: 'Ultra', persistent: 'Vedholdende' };
   const agentName = (p) => String(p.chat_name || p.name).replace(/^[^\p{L}]+/u, '').replace(/^Auto.*/, 'Auto').replace(/ \(Konto (\d)\)/, ' $1');
   // "Smart (vælg bedste):" bliver til navn og forklaring, og "gpt-6-mini" til "GPT-6 Mini"
   function modelName(text = '') {

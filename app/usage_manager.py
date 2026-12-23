@@ -13,6 +13,8 @@ from typing import Any
 
 import httpx
 
+from app import account_names
+
 HOME = Path(os.environ.get("HOME", "/home/aihub"))
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
 LOCAL_BIN = HOME / ".local" / "bin"
@@ -96,7 +98,7 @@ async def _fetch_claude_account(
             )
         if resp.status_code in (401, 403):
             base["status"] = "expired"
-            base["error"] = "Session udløbet — gen-log ind for at se live kvote"
+            base["error"] = "Login er udløbet. Log ind igen for at se forbruget."
             return base
         if resp.status_code != 200:
             base["status"] = "error"
@@ -321,6 +323,11 @@ def _pick_recommendation(subs: list[dict[str, Any]]) -> dict[str, Any] | None:
     }
 
 
+def forget() -> None:
+    global _USAGE_CACHE
+    _USAGE_CACHE = None
+
+
 async def get_usage_overview(force_refresh: bool = False) -> dict[str, Any]:
     global _USAGE_CACHE
     now = time.time()
@@ -328,10 +335,10 @@ async def get_usage_overview(force_refresh: bool = False) -> dict[str, Any]:
         return _USAGE_CACHE[1]
 
     results = await asyncio.gather(
-        _fetch_claude_account("claude-primary", "Claude Code (Primary)", HOME / ".claude" / ".credentials.json", "#d97757", "claude-primary"),
-        _fetch_claude_account("claude-secondary", "Claude Code (Secondary)", HOME / ".claude-secondary" / ".credentials.json", "#c084fc", "claude-secondary"),
-        _fetch_codex_account("codex-1", "Codex / GPT (Primary)", HOME / ".codex" / "auth.json", "#10a37f", "codex"),
-        _fetch_codex_account("codex-2", "Codex / GPT (Secondary)", HOME / ".codex-secondary" / "auth.json", "#14b8a6", "codex-2"),
+        _fetch_claude_account("claude-primary", account_names.full("Claude Code", "claude-primary"), HOME / ".claude" / ".credentials.json", "#d97757", "claude-primary"),
+        _fetch_claude_account("claude-secondary", account_names.full("Claude Code", "claude-secondary"), HOME / ".claude-secondary" / ".credentials.json", "#c084fc", "claude-secondary"),
+        _fetch_codex_account("codex-1", account_names.full("Codex / GPT", "codex"), HOME / ".codex" / "auth.json", "#10a37f", "codex"),
+        _fetch_codex_account("codex-2", account_names.full("Codex / GPT", "codex-2"), HOME / ".codex-secondary" / "auth.json", "#14b8a6", "codex-2"),
         asyncio.to_thread(_fetch_agy_usage_sync),
     )
     subs = list(results)

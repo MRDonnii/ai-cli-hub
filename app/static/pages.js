@@ -89,7 +89,7 @@
   async function startTask(projectId = '', text = '') {
     const last = S.chats.find((c) => c.surface !== 'chat' && c.message_count) || {};
     const opts = {
-      provider: last.provider || 'claude-primary', model: last.model || '', effort: last.effort || 'medium', mode: last.mode || 'auto',
+      provider: window.__agentFor(last.provider || 'claude-primary'), model: last.model || '', effort: last.effort || 'medium', mode: last.mode || 'auto',
       cwd: S.chatProjects.find((p) => p.id === projectId)?.cwd || last.cwd || '', project_id: projectId, surface: 'agent',
     };
     const empty = S.chats.find((c) => !used(c) && (c.title || 'Ny opgave') === 'Ny opgave' && (c.project_id || '') === projectId);
@@ -587,10 +587,10 @@
       const last = new Map(S.chatProjects.map((p) => [p.id, chatsIn(p.id)[0]?.updated_at || 0]));
       const list = S.chatProjects.filter((p) => !leaving.has(p.id) && (!q || p.name.toLowerCase().includes(q))).sort((a, b) => last.get(b.id) - last.get(a.id));
       place(root, grid, cards(list));
-      const why = list.length ? '' : q ? 'q' : 'none';
+      const why = list.length ? (S.chats.some(used) ? '' : 'new') : q ? 'q' : 'none';
       if (none.dataset.why === why) return;
       none.dataset.why = why;
-      none.replaceChildren(...(!why ? [] : [why === 'q' ? empty('soeg', 'Intet projekt hedder det.', 'Vis alle', () => { field.value = q = ''; paint(); })
+      none.replaceChildren(...(!why ? [] : [why === 'new' ? h('p', 'pg-quiet-text', 'Et projekt samler samtaler, filer og en fast vejledning. Åbn et af disse, eller lav dit eget.') : why === 'q' ? empty('soeg', 'Intet projekt hedder det.', 'Vis alle', () => { field.value = q = ''; paint(); })
         : empty('projekt', 'Et projekt samler samtaler, filer og en fast vejledning.', 'Nyt projekt', newProject)]));
     }
     return { root, paint, enter, back };

@@ -926,8 +926,16 @@
             group('', !chat && pickRow('shield', 'Tilladelser', 'chat-mode', again), pickRow('projects', 'Projekt', 'chat-project-sel', again), !chat && pickRow('folder', 'Mappe', 'chat-cwd', again)),
           ].filter(Boolean));
           content.scrollTop = y;
-          if (left === undefined) requestAnimationFrame(() => agents.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest', inline: 'center' }));
-          else agents.scrollLeft = left;
+          // Rækken begynder ved venstre kant. Kun når den valgte ellers ville være skåret af, rulles den hen til kanten.
+          const ends = () => { agents.classList.toggle('past', agents.scrollLeft > 2); agents.classList.toggle('end', agents.scrollLeft + agents.clientWidth > agents.scrollWidth - 4); };
+          agents.addEventListener('scroll', ends, { passive: true });
+          requestAnimationFrame(() => {
+            const at = agents.querySelector('[aria-pressed="true"]');
+            agents.scrollLeft = left ?? 0;
+            const x = at ? at.offsetLeft - agents.offsetLeft : 0;
+            if (at && (x < agents.scrollLeft || x + at.offsetWidth > agents.scrollLeft + agents.clientWidth - 32)) agents.scrollLeft = x - 16;
+            ends();
+          });
           paintChip();
         };
         again();

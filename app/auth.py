@@ -85,6 +85,7 @@ def _load_auth() -> dict[str, Any]:
         "secret_key": secrets.token_hex(32),
         "created_at": int(time.time()),
         "sessions": {},
+        "first_password": True,  # fra opsætningen, til der er valgt en egen
     }
     AUTH_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
     os.chmod(AUTH_FILE, 0o600)
@@ -112,6 +113,10 @@ def verify_credentials(username: str, password: str) -> bool:
     expected = data["password_hash"]
     actual = _pbkdf2_hash(password, data["salt"])
     return hmac.compare_digest(expected, actual)
+
+
+def first_password() -> bool:
+    return bool(_load_auth().get("first_password"))
 
 
 def create_session(username: str) -> str:
@@ -149,6 +154,7 @@ def change_password(current_password: str, new_password: str | None = None, new_
         salt = secrets.token_hex(16)
         data["salt"] = salt
         data["password_hash"] = _pbkdf2_hash(new_password, salt)
+        data.pop("first_password", None)
         changed = True
     if not changed:
         raise HTTPException(status_code=400, detail="Ingen ændringer angivet")

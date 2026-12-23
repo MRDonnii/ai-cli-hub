@@ -3,7 +3,7 @@
 (() => {
   const S = window.__story;
   if (!S) return;
-  const { svg } = S;
+  const { svg } = S, H = window.__highlight;
   const EASE = 'cubic-bezier(.32,.72,0,1)';
   const calm = matchMedia('(prefers-reduced-motion:reduce)');
   const wide = matchMedia('(min-width:1100px)');
@@ -84,26 +84,66 @@
     return from + end > Math.max(a.length, b.length) * 0.3 ? [from, end] : null;
   }
   const lineText = (r) => (Array.isArray(r) ? r[0] : r).slice(1);
-  function rowHtml(r, o, n, diff) {
+  // Farverne i en linje. Det, der er ændret i den, står i almindelig farve på en kraftigere bund.
+  function colored(text, diff, lang, st) {
+    const cut = diff && diff[0] + diff[1] < text.length ? [diff[0], text.length - diff[1]] : null;
+    let at = 0, out = '', marked = false;
+    for (const [cls, t] of H.line(text, lang, st)) {
+      const end = at + t.length;
+      const piece = (from, to) => { if (to > from) out += cls ? `<span class="hl-${cls}">${esc(text.slice(from, to))}</span>` : esc(text.slice(from, to)); };
+      if (!cut) piece(at, end);
+      else {
+        piece(at, Math.min(end, cut[0]));
+        if (!marked && end > cut[0]) { out += `<mark>${esc(text.slice(...cut))}</mark>`; marked = true; }
+        piece(Math.max(at, cut[1]), end);
+      }
+      at = end;
+    }
+    return out;
+  }
+  // Hvad der fortsætter fra linjen over (en lang kommentar eller tekst), så en ændring midt i den får de rigtige farver.
+  function following(lines, lang) {
+    const kept = [{}];
+    let at = 0, st = {};
+    return (n) => {
+      if (!lines || lines.length > 8000) return {};
+      const near = Math.min(Math.floor((n - 1) / 100), kept.length - 1);
+      if (at > n - 1 || at < near * 100) { at = near * 100; st = { ...kept[near] }; }
+      for (; at < n - 1; at += 1) {
+        H.line(lines[at], lang, st);
+        if ((at + 1) % 100 === 0) kept[(at + 1) / 100] ||= { ...st };
+      }
+      return { ...st };
+    };
+  }
+  function rowHtml(r, o, n, diff, lang, st) {
     const sign = (Array.isArray(r) ? r[0] : r)[0];
     const text = lineText(r);
     const cls = sign === '+' ? ' add' : sign === '-' ? ' del' : '';
-    const code = diff && diff[0] + diff[1] < text.length ? `${esc(text.slice(0, diff[0]))}<mark>${esc(text.slice(diff[0], text.length - diff[1]))}</mark>${esc(text.slice(text.length - diff[1]))}` : esc(text);
     const [, before, after] = Array.isArray(r) ? r : [];
+    const code = colored(text, diff, before || after ? '' : lang, st);
     return `<div class="chg-r${cls}" data-n="${(sign === '-' ? o : n) || ''}">${before ? `<em>${nr(before)} tegn før</em>` : ''}${code}${after ? `<em>${nr(after)} tegn mere</em>` : ''}</div>`;
   }
   // Alt, der skal tegnes i filen, i rækkefølge. Selve tegningen sker lidt ad gangen.
-  function itemsOf(data) {
+  function itemsOf(data, lang) {
     const out = [];
     const all = data.text == null ? null : data.text.replace(/\n$/, '').split('\n');
+    const state = following(all, lang);
     data.parts.forEach((hunks, part) => {
       if (data.parts.length > 1) out.push(`<div class="chg-part">Ændring ${part + 1} af ${data.parts.length}</div>`);
       let next = 1;
       hunks.forEach((hunk, at) => {
-        if (hunk.n && hunk.n > next) out.push({ from: next, to: hunk.n - 1, lines: all });
+        if (hunk.n && hunk.n > next) out.push({ from: next, to: hunk.n - 1, lines: all, lang, state });
         else if (!hunk.n && at) out.push('<div class="chg-gap"><span></span></div>');
         let { o, n } = hunk;
-        const rows = hunk.r;
+        const rows = hunk.r, first = n;
+        let was, is; // før og efter ændringen
+        const row = (r, a, b, diff) => () => {
+          was ||= state(first); is ||= { ...was };
+          const sign = (Array.isArray(r) ? r[0] : r)[0];
+          if (sign === ' ') H.line(lineText(r), lang, was);
+          return rowHtml(r, a, b, diff, lang, sign === '-' ? was : is);
+        };
         for (let i = 0; i < rows.length;) {
           let del = i;
           while (rows[del]?.[0]?.[0] === '-') del += 1;
@@ -113,19 +153,19 @@
           const diffs = pair ? rows.slice(i, del).map((r, k) => differ(lineText(r), lineText(rows[del + k]))) : [];
           for (let k = i; k < Math.max(add, i + 1); k += 1) {
             const sign = rows[k][0][0];
-            out.push(rowHtml(rows[k], o, n, diffs[(k - i) % (diffs.length || 1)]));
+            out.push(row(rows[k], o, n, diffs[(k - i) % (diffs.length || 1)]));
             if (hunk.n) { if (sign !== '+') o += 1; if (sign !== '-') n += 1; }
           }
           i = Math.max(add, i + 1);
         }
         next = n;
       });
-      if (all && hunks.length && next <= all.length && data.text !== '') out.push({ from: next, to: all.length, lines: all, last: true });
+      if (all && hunks.length && next <= all.length && data.text !== '') out.push({ from: next, to: all.length, lines: all, last: true, lang, state });
     });
     if (data.cut) out.push(`<p class="chg-say">Resten, ${nr(data.cut)} linjer, vises ikke her.</p>`);
     return out;
   }
-  function gapNode({ from, to, lines, last }) {
+  function gapNode({ from, to, lines, last, lang, state }) {
     const n = to - from + 1;
     const words = `${nr(n)} ${n === 1 ? 'uændret linje' : 'uændrede linjer'}`;
     if (!lines) return h('div', 'chg-gap', h('span', '', words));
@@ -135,8 +175,9 @@
       const a = few || last || from === 1 && to === lines.length ? from : to - STEP + 1;
       const z = few ? to : last ? from + STEP - 1 : to;
       const rows = h('div', '');
-      rows.innerHTML = lines.slice(a - 1, z).map((t, i) => rowHtml(t.length > 500 ? [` ${t.slice(0, 500)}`, 0, t.length - 500] : ` ${t.replace(/\r$/, '')}`, 0, a + i)).join('');
-      b.replaceWith(...(a > from ? [gapNode({ from, to: a - 1, lines })] : []), ...rows.children, ...(z < to ? [gapNode({ from: z + 1, to, lines, last })] : []));
+      const st = state(a);
+      rows.innerHTML = lines.slice(a - 1, z).map((t, i) => rowHtml(t.length > 500 ? [` ${t.slice(0, 500)}`, 0, t.length - 500] : ` ${t.replace(/\r$/, '')}`, 0, a + i, null, lang, st)).join('');
+      b.replaceWith(...(a > from ? [gapNode({ from, to: a - 1, lines, lang, state })] : []), ...rows.children, ...(z < to ? [gapNode({ from: z + 1, to, lines, last, lang, state })] : []));
     }, true);
     return b;
   }
@@ -273,7 +314,7 @@
       function draw() {
         watch.disconnect();
         const { why, parts, undo, reason } = me.data;
-        const items = why ? [] : itemsOf(me.data);
+        const items = why ? [] : itemsOf(me.data, H.ofFile(f.p));
         const code = h('div', 'chg-code'), end = h('div', 'chg-end');
         const top = [];
         if (undo === 'gjort') top.push(h('p', 'chg-say done', reason));
@@ -288,7 +329,7 @@
           done += batch.length;
           let html = '';
           const put = () => { if (html) code.insertAdjacentHTML('beforeend', html); html = ''; };
-          for (const it of batch) if (typeof it === 'string') html += it; else { put(); code.append(gapNode(it)); }
+          for (const it of batch) if (typeof it === 'string') html += it; else if (typeof it === 'function') html += it(); else { put(); code.append(gapNode(it)); }
           put();
           if (done >= items.length) { me.more = null; watch.disconnect(); end.remove(); } else { watch.unobserve(end); watch.observe(end); }
         };

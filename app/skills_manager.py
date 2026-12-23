@@ -39,20 +39,6 @@ DEFAULT_SKILLS: list[dict[str, Any]] = [
         "builtin": True,
     },
     {
-        "id": "ha",
-        "slug": "ha",
-        "name": "Home Assistant Ekspert",
-        "description": "Følg alle HA-regler: læs PROJECTS.md, ingen genstart uden OK, tjek .js.gz.",
-        "prompt": (
-            f"Læs først {HOME}/PROJECTS.md og relevante projektregler. "
-            "Genstart ALDRIG Home Assistant uden udtrykkelig tilladelse. "
-            "Ved redigering af .js i /mnt/ha-config/www/ skal eventuel .js.gz altid genkomprimeres og verificeres. "
-            "Hold personlige data ude af offentlige repos."
-        ),
-        "enabled": True,
-        "builtin": True,
-    },
-    {
         "id": "debug",
         "slug": "debug",
         "name": "Systematisk fejlfinding",

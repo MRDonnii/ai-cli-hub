@@ -21,9 +21,10 @@ import psutil
 from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.auth import (
+    first_password,
     is_direct_local,
     tailscale_login,
     SESSION_COOKIE,
@@ -61,7 +62,7 @@ from app.chat_manager import (
     update_chat_settings,
     upsert_chat_project,
 )
-from app import app_projects, changes, claude_live, downloads, gallery, handover, machines_api, media, ollama_manager, prefs, push, search, speech, tailscale_manager, vms, waiting
+from app import account_names, app_projects, branch, changes, claude_live, downloads, gallery, handover, machines_api, media, ollama_manager, prefs, push, search, speech, tailscale_manager, vms, waiting, welcome
 from app.companion_manager import (
     capture_companion_screenshot,
     handle_companion_message,
@@ -81,7 +82,7 @@ from app.history_manager import (
     sync_chat_from_disk,
 )
 from app.skills_manager import delete_skill, list_skills, sync_skills_to_clis, upsert_skill
-from app.usage_manager import get_usage_overview
+from app.usage_manager import forget as forget_usage, get_usage_overview
 from app.voice_manager import prewarm_whisper_model, transcribe_audio_bytes
 from app.scheduler_manager import (
     delete_task as delete_scheduled_task,
@@ -122,7 +123,7 @@ from app.self_update import (
     start_hub_self_update,
 )
 from app.session_manager import (
-    CLI_PRESETS,
+    presets,
     PREFIX,
     create_session as create_tmux_session,
     kill_session,
@@ -239,7 +240,7 @@ async def static_bundle_css():
 @app.get("/static/bundle.js")
 async def static_bundle_js():
     parts = []
-    for name in ("ui.js", "app.js", "story.js", "chat.js", "usage.js", "history.js", "v3.js", "v31.js", "v4.js", "machines.js", "tailscale.js", "ollama.js", "settings.js", "media.js"):
+    for name in ("ui.js", "app.js", "story.js", "highlight.js", "code.js", "chat.js", "usage.js", "history.js", "v3.js", "v31.js", "v4.js", "machines.js", "tailscale.js", "ollama.js", "settings.js", "media.js"):
         f = STATIC_DIR / name
         if f.is_file():
             parts.append(f"\n;/* === {name} === */\n" + f.read_text(encoding="utf-8"))
@@ -319,6 +320,7 @@ class ChatMessageBody(BaseModel):
     cwd: str | None = None
     skill_ids: list[str] = []
     attachments: list[dict[str, Any]] = []
+    variant: dict[str, str] | None = None
 
 
 class ChatProjectBody(BaseModel):
@@ -446,7 +448,8 @@ def auth_me(request: Request):
     try:
         user = get_current_user(request)
         ts_login = tailscale_login(request)
-        return {"authenticated": True, "username": user, "via_tailscale": bool(ts_login), "tailscale_login": ts_login}
+        return {"authenticated": True, "username": user, "via_tailscale": bool(ts_login), "tailscale_login": ts_login,
+                "first_password": first_password(), **welcome.status()}
     except HTTPException:
         return {"authenticated": False, "username": None, "via_tailscale": False}
 
@@ -457,12 +460,14 @@ app.include_router(push.router)
 app.include_router(speech.router)
 app.include_router(search.router)
 app.include_router(prefs.router)
+app.include_router(welcome.router)
+app.include_router(branch.router)
 
 
 @app.post("/api/auth/login")
 async def auth_login(body: LoginBody, request: Request, response: Response):
     if not verify_credentials(body.username, body.password):
-        raise HTTPException(status_code=401, detail="Forkert brugernavn eller adgangskode")
+        raise HTTPException(status_code=401, detail="Brugernavnet eller adgangskoden passer ikke. Prøv igen.")
     token = create_session(body.username.strip())
     is_https = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
     response.set_cookie(
@@ -530,7 +535,7 @@ def system_info(_user: str = Depends(get_current_user)):
             "github": _tcp_check("github.com", 443),
             "npmjs": _tcp_check("registry.npmjs.org", 443),
         },
-        "presets": CLI_PRESETS,
+        "presets": presets(),
     }
 
 
@@ -603,20 +608,17 @@ def api_accounts(_user: str = Depends(get_current_user)):
     return {"accounts": get_accounts_status()}
 
 
-@app.post("/api/accounts/{account_id}/login")
-async def api_account_login(account_id: str, _user: str = Depends(get_current_user)):
-    accounts = {a["id"]: a for a in await asyncio.to_thread(get_accounts_status)}
-    acc = accounts.get(account_id)
-    if not acc:
+class AccountNameBody(BaseModel):
+    name: str = Field("", max_length=24)
+
+
+@app.put("/api/accounts/{account_id}/name")
+def api_account_name(account_id: str, body: AccountNameBody, _user: str = Depends(get_current_user)):
+    if not account_names.known(account_id):
         raise HTTPException(status_code=404, detail="Ukendt konto")
-    session = create_tmux_session(
-        preset="bash",
-        cwd=HOME,
-        title=f"Login · {acc['name']}",
-        custom_cmd=acc["login_cmd"],
-        kind="login",
-    )
-    return {"session": session}
+    account_names.rename(account_id, body.name)
+    forget_usage()
+    return {"ok": True}
 
 
 # --- Projects & Terminal Sessions ---
@@ -768,7 +770,7 @@ async def api_chats_get(chat_id: str, have: str = "", following: bool = False, _
         raise HTTPException(status_code=400, detail=str(exc))
     if not chat:
         raise HTTPException(status_code=404, detail="Chat findes ikke")
-    chat = await asyncio.to_thread(sync_chat_from_disk, chat)
+    chat = await asyncio.to_thread(branch.settle, await asyncio.to_thread(sync_chat_from_disk, chat))
     active = get_active_run(chat_id)
     there = None if active else waiting.busy_in_app(chat, await asyncio.to_thread(claude_live.working_elsewhere))
     if there:
@@ -815,7 +817,7 @@ async def api_chats_get(chat_id: str, have: str = "", following: bool = False, _
     last = msgs[-1] if msgs else {}
     sig = "-".join(str(x) for x in (
         chat.get("updated_at"), len(msgs), last.get("id"), len(str(last.get("content") or "")), len(last.get("work") or []),
-        sum(1 for w in last.get("work") or [] if w.get("done")), "/".join(q["id"] + str(bool(q.get("error"))) for q in chat.get("queue") or []), chat.get("title"),
+        sum(1 for w in last.get("work") or [] if w.get("done")), "/".join(q["id"] + str(bool(q.get("error"))) for q in chat.get("queue") or []), chat.get("title"), chat.get("rev"),
     ))
     # Har siden allerede samtalen, sendes den ikke igen. Der spørges hvert halvandet sekund.
     return {"chat": None if have and have == sig else chat, "sig": sig, "active_run": active}
@@ -924,6 +926,7 @@ async def api_chats_message(chat_id: str, body: ChatMessageBody, _user: str = De
         attachments=body.attachments,
         surface=body.surface,
         message_id=body.message_id,
+        variant=body.variant,
     )
     return StreamingResponse(
         gen,

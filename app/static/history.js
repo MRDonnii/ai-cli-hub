@@ -46,7 +46,7 @@
     }));
     more.hidden = !items.length || Boolean(find);
     ui.draw(listBox, [find, items], () => {
-      if (!items.length) return ui.empty('history', find ? 'Ingen samtaler passer på det, du har skrevet.' : 'Her kommer dine samtaler, også dem fra terminalen.');
+      if (!items.length) return ui.empty('history', find ? 'Ingen samtaler passer på det, du har skrevet.' : 'Her kommer dine samtaler, også dem fra terminalen.', !find && source === 'all' && ui.button('Start en samtale', () => (window.__mobile && ui.phone.matches ? window.__mobile.newChat() : $('chat-new-btn').click()), { cls: 'lead' }));
       const days = new Map();
       items.forEach((it) => days.set(dayName(it), [...(days.get(dayName(it)) || []), it]));
       return [...days].map(([name, list]) => group(name, list.map((it) => row({

@@ -232,7 +232,7 @@
     const name = ui.field('Navn', { value: t?.name || '', placeholder: 'F.eks. Morgentjek', autocapitalize: 'sentences' });
     const prompt = ui.field('Det skal agenten gøre', { tag: 'textarea', rows: 5, value: t?.prompt || '', placeholder: 'F.eks. Se, om alt i huset virker, og skriv kort, hvis noget skal ordnes.', spellcheck: true });
     const time = ui.field('Tidspunkt, hver dag', { type: 'time', value: `${ui.two(t?.hour ?? 7)}:${ui.two(t?.minute ?? 30)}` });
-    const who = ui.select('Agent', ui.agents(), t?.provider || 'claude-primary');
+    const who = ui.select('Agent', ui.agents(), t?.provider || window.__agentFor('claude-primary'));
     const cwd = ui.select('Mappe', [...$('ql-project').options].map((o) => [o.value, o.textContent.replace(/^\[[^\]]*\]\s*/, '')]), t?.cwd || '/home/aihub/projects');
     const me = ui.form({
       title: t ? t.name : 'Planlæg noget', submitText: t ? 'Gem' : 'Planlæg', fields: [

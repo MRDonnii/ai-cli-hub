@@ -55,7 +55,7 @@ def _in_claude(name: str, folder: str) -> str | None:
     if key := _known("claude", name, folder):
         return key
     rc_manager.CLAUDE_RC_DIR.mkdir(parents=True, exist_ok=True)
-    # Samme endelse som de andre projekter på kontoen, fx "Navn (Primary)".
+    # Samme endelse som de andre projekter på kontoen, fx "Navn (Hjemme)".
     suffix = ""
     for f in sorted(rc_manager.CLAUDE_RC_DIR.glob("*-primary.env")):
         if m := re.search(r"\([^()]*\)", rc_manager._parse_env_file(f).get("RC_NAME", "")):

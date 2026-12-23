@@ -16,7 +16,7 @@ from typing import Any, AsyncGenerator
 
 from app import media
 from app import changes as file_changes
-from app import claude_live, flow, handover, ollama_manager, plain_text, push, speech
+from app import account_names, branch, claude_live, flow, handover, ollama_manager, plain_text, push, speech
 from app.ollama_chat import OllamaError
 from app.skills_manager import resolve_skills_for_prompt
 
@@ -28,9 +28,6 @@ PROJECTS_FILE = DATA_DIR / "chat_projects.json"
 LOCAL_BIN = HOME / ".local" / "bin"
 
 DEFAULT_CHAT_PROJECTS: list[dict[str, Any]] = [
-    {"id": "ha", "name": "Home Assistant", "icon": "🏠", "color": "#38bdf8", "cwd": str(HOME / "projects" / "Home Assistant"), "instructions": ""},
-    {"id": "server", "name": "Server & Docker", "icon": "🖥️", "color": "#a78bfa", "cwd": str(HOME / "projects" / "Server"), "instructions": ""},
-    {"id": "apps", "name": "Apps & Udvikling", "icon": "🚀", "color": "#34d399", "cwd": str(HOME / "work"), "instructions": ""},
     {"id": "general", "name": "Generelt", "icon": "💬", "color": "#94a3b8", "cwd": str(HOME / "projects"), "instructions": ""},
 ]
 
@@ -672,7 +669,7 @@ def _build_catalog(found: dict[str, Any]) -> dict[str, Any]:
             },
             {
                 "id": "claude-primary",
-                "name": "Claude (Primary)",
+                "name": account_names.full("Claude", "claude-primary"),
                 "vendor": "Anthropic",
                 "color": "#d97757",
                 "default_model": _first(claude_models["claude-primary"], "sonnet"),
@@ -682,7 +679,7 @@ def _build_catalog(found: dict[str, Any]) -> dict[str, Any]:
             },
             {
                 "id": "claude-secondary",
-                "name": "Claude (Secondary)",
+                "name": account_names.full("Claude", "claude-secondary"),
                 "vendor": "Anthropic",
                 "color": "#c084fc",
                 "default_model": _first(claude_models["claude-secondary"], "sonnet"),
@@ -692,7 +689,7 @@ def _build_catalog(found: dict[str, Any]) -> dict[str, Any]:
             },
             {
                 "id": "codex",
-                "name": "Codex / GPT (Primary)",
+                "name": account_names.full("Codex / GPT", "codex"),
                 "vendor": "OpenAI",
                 "color": "#10a37f",
                 "default_model": codex_models[0]["id"] if codex_models else "gpt-6.3-astra",
@@ -702,7 +699,7 @@ def _build_catalog(found: dict[str, Any]) -> dict[str, Any]:
             },
             {
                 "id": "codex-2",
-                "name": "Codex / GPT (Secondary)",
+                "name": account_names.full("Codex / GPT", "codex-2"),
                 "vendor": "OpenAI",
                 "color": "#14b8a6",
                 "default_model": codex2_models[0]["id"] if codex2_models else "gpt-6.3-astra",
@@ -724,7 +721,7 @@ def _build_catalog(found: dict[str, Any]) -> dict[str, Any]:
     }
     for prov in catalog["providers"]:
         prov["connected"] = prov["id"] == "auto" or provider_connected(prov["id"])
-        prov["chat_name"] = {"claude-primary": "Claude", "claude-secondary": "Claude (Secondary)", "codex": "ChatGPT", "codex-2": "ChatGPT (Secondary)", "agy": "Gemini"}.get(prov["id"], prov["name"])
+        prov["chat_name"] = {"claude-primary": "Claude", "claude-secondary": account_names.full("Claude", "claude-secondary"), "codex": "ChatGPT", "codex-2": account_names.full("ChatGPT", "codex-2"), "agy": "Gemini"}.get(prov["id"], prov["name"])
         # Antigravity har også agent-modeller og Claude. De hører ikke til i Gemini-chatten.
         prov["chat_models"] = [m["id"] for m in prov["models"] if prov["id"] != "agy" or (m["id"].startswith("gemini") and "orchestrator" not in m["id"])]
     local = ollama_manager.catalog_entry()
@@ -802,7 +799,10 @@ def _save_draft(chat_id: str) -> None:
         have = {m.get("id") for m in (chat or {}).get("messages", [])}
         if chat and asked in have and msg["id"] not in have:
             msg.update(parts=flow.stopped(msg["parts"], CUT_OFF), content=f"{msg['content']}\n\n{CUT_OFF}".strip(), interrupted=True, created_at=int(time.time()))
-            changes = {"messages": [*chat["messages"], msg], "last_provider": msg["provider"], "last_surface": msg["surface"], "updated_at": msg["created_at"]}
+            branch.place(chat["messages"], msg)
+            changes = {"messages": chat["messages"], "updated_at": msg["created_at"], **branch.pick(chat, msg)}
+            if not msg.get("aside"):
+                changes.update(last_provider=msg["provider"], last_surface=msg["surface"])
             if chat.get("app"):
                 changes["app_offset"] = claude_live.file_end({**chat, **changes})
             save_changes(chat_id, changes)
@@ -1097,7 +1097,16 @@ def get_upload_path(chat_id: str, saved_name: str) -> Path:
 
 
 def _build_handover_context(chat: dict[str, Any], max_turns: int = 8) -> str:
-    msgs = chat.get("messages", [])[-max_turns:]
+    msgs = chat.get("messages", [])
+    if chat.get("whole"):
+        # Samtalen fortsætter fra et bestemt sted, og agenten har ikke selv set noget af det.
+        limit, room, start = 8000, 60_000, len(msgs)
+        while start and room > 0:
+            start -= 1
+            room -= min(limit, len(str(msgs[start].get("content") or "")))
+        msgs = msgs[start:]
+    else:
+        limit, msgs = 1600, msgs[-max_turns:]
     if not msgs:
         return ""
     lines = [
@@ -1108,8 +1117,8 @@ def _build_handover_context(chat: dict[str, Any], max_turns: int = 8) -> str:
     for m in msgs:
         role = "Bruger" if m["role"] == "user" else f"Assistent ({m.get('provider')}/{m.get('model') or 'default'})"
         text = (m.get("content") or "").strip()
-        if len(text) > 1600:
-            text = text[:1600] + "\n...[forkortet]"
+        if len(text) > limit:
+            text = text[:limit] + "\n...[forkortet]"
         lines.append(f"### {role}:\n{text}\n")
     lines.append("[SLUT PÅ TIDLIGERE KONTEKST — fortsæt opgaven direkte ud fra brugerens nye besked]\n")
     return "\n".join(lines)
@@ -1121,8 +1130,9 @@ def _compose_final_prompt(
     applied_skills: list[dict[str, Any]],
     attachments: list[dict[str, Any]],
     switched_provider: bool,
+    extra_note: str = "",
 ) -> str:
-    notes: list[str] = []
+    notes: list[str] = [extra_note]
     if switched_provider:
         notes.append(_build_handover_context(chat))
     if applied_skills:
@@ -1173,6 +1183,7 @@ async def stream_chat_turn(
     attachments: list[dict[str, Any]] | None = None,
     surface: str | None = None,
     message_id: str | None = None,
+    variant: dict[str, Any] | None = None,
     from_queue: bool = False,
 ) -> AsyncGenerator[str, None]:
     """Kører én tur mod valgt CLI+model+mode, streamer SSE-events og gemmer historik + resume-ID."""
@@ -1210,6 +1221,16 @@ async def stream_chat_turn(
         return
 
     active_provider = provider or chat.get("provider", "claude-primary")
+    alt: dict[str, Any] | None = None  # et ekstra svar på et spørgsmål, der allerede er svaret på
+    if variant:
+        try:
+            alt = branch.begin(chat, variant, active_provider)
+        except ValueError as exc:
+            yield f"data: {json.dumps({'type': 'error', 'code': 'refused', 'message': str(exc)})}\n\n"
+            return
+        if alt["kind"] != "edit":
+            raw_prompt, attachments, skill_ids = alt["prompt"], alt["attachments"], alt["skill_ids"]
+    past = {**chat, "messages": alt["base"] if alt else branch.visible(chat), "whole": bool(alt or chat.get("picks") or chat.get("branch_of"))}
     active_model = model if model is not None else chat.get("model", "")
     active_effort = effort or chat.get("effort", "medium")
     active_mode = mode or chat.get("mode", "auto")
@@ -1268,10 +1289,14 @@ async def stream_chat_turn(
     existing_session_id = chat.get(sessions_key, {}).get(active_provider)
     switched_surface = chat.get("last_surface", "agent") != active_surface
     switched_provider = bool(chat["messages"]) and (prev_provider != active_provider or switched_surface or not existing_session_id)
+    if alt:
+        existing_session_id, switched_provider = alt["sid"] or None, bool(alt["base"]) and not alt["sid"]
+    else:
+        existing_session_id, switched_provider = branch.session(chat, past["messages"], active_provider, active_surface, existing_session_id, switched_provider)
     if active_provider == "ollama" and is_chat:
         switched_provider = False  # hele samtalen sendes med hver gang
 
-    final_prompt = _compose_final_prompt(chat, cleaned_text, applied_skills, atts, switched_provider)
+    final_prompt = _compose_final_prompt(past, cleaned_text, applied_skills, atts, switched_provider, alt["note"] if alt else "")
     # Claude og ChatGPT får hubbens egne oplysninger ved siden af beskeden, så de ikke står i samtalen i apperne.
     beside = active_provider in claude_live.ACCOUNTS or (active_provider in ("codex", "codex-2") and not is_chat)
     spoken = speech.hint(raw_prompt)
@@ -1286,7 +1311,7 @@ async def stream_chat_turn(
     stdin_data: bytes | None = None
     if active_provider == "ollama" and is_chat:
         try:
-            stdin_data = ollama_manager.chat_request(chat, final_prompt, active_model, active_effort, atts, UPLOADS_DIR / chat_id)
+            stdin_data = ollama_manager.chat_request(past, final_prompt, active_model, active_effort, atts, UPLOADS_DIR / chat_id)
         except OllamaError as exc:
             yield f"data: {json.dumps({'type': 'error', 'code': 'refused', 'message': str(exc)})}\n\n"
             return
@@ -1306,12 +1331,15 @@ async def stream_chat_turn(
         "mode": active_mode,
         "surface": active_surface,
         "created_at": now,
+        **branch.marks(alt),
     }
     answer_id = secrets.token_hex(4)
-    changes: dict[str, Any] = {
-        "provider": active_provider, "model": active_model, "effort": active_effort, "mode": active_mode,
-        "surface": active_surface, "cwd": active_cwd, "updated_at": now, **({"title": short} if short else {}),
-    }
+    aside = bool(alt and alt["aside"])
+    changes: dict[str, Any] = {"updated_at": now, **({"title": short} if short else {})}
+    if not aside:
+        changes.update(provider=active_provider, model=active_model, effort=active_effort, mode=active_mode, surface=active_surface, cwd=active_cwd)
+    # Et ekstra svar har ikke altid sit eget spørgsmål med. Så hører det til det spørgsmål, der allerede står der.
+    asked = user_msg["id"] if not alt or alt["own"] else alt["of"]
     gone = ""
     with CHAT_LOCK:
         # Læses igen: der kan være lagt en besked i kø eller taget en ud, siden samtalen blev hentet ovenfor.
@@ -1326,11 +1354,15 @@ async def stream_chat_turn(
                 changes["received_ids"] = [*(fresh.get("received_ids") or []), message_id][-50:]
             if from_queue:
                 changes["queue"] = [q for q in queue if q["id"] != message_id]
-            _write_draft(chat_id, user_msg["id"], {
+            if alt and not aside:
+                branch.name_session(fresh)
+            if asked == user_msg["id"]:
+                branch.place(fresh["messages"], user_msg)
+            _write_draft(chat_id, asked, {
                 "id": answer_id, "role": "assistant", "content": "", "provider": active_provider, "model": active_model,
-                "effort": active_effort, "surface": active_surface, "parts": [], "created_at": now,
+                "effort": active_effort, "surface": active_surface, "parts": [], "created_at": now, **branch.marks(alt),
             })
-            chat = save_changes(chat_id, {**changes, "messages": [*fresh["messages"], user_msg]}) or fresh
+            chat = save_changes(chat_id, {**changes, "messages": fresh["messages"]}) or fresh
     if gone:
         yield f"data: {json.dumps({'type': 'error', 'code': 'gone', 'message': gone})}\n\n"
         return
@@ -1471,7 +1503,7 @@ async def stream_chat_turn(
     else:
         run_cwd = active_cwd
 
-    in_app = active_provider in claude_live.ACCOUNTS and claude_live.enabled() and not chat.get("no_app")
+    in_app = active_provider in claude_live.ACCOUNTS and claude_live.enabled() and not chat.get("no_app") and not aside
     # Linux tager højst 128 KB i ét argument. Længere beskeder går en anden vej ind.
     if in_app:
         pass  # beskeden sendes for sig
@@ -1518,6 +1550,7 @@ async def stream_chat_turn(
         }],
         "partial_text": "",
         "parts": [],
+        "variant": alt and {k: alt[k] for k in ("of", "alt", "kind", "aside")},
     }
     story = flow.Flow()
     touched = file_changes.Recorder(active_provider, run_cwd)
@@ -1610,6 +1643,10 @@ async def stream_chat_turn(
         uid = f"{active_provider}:{sid}"
         if uid not in chat.setdefault("owned_uids", []):
             chat["owned_uids"].append(uid)
+            if aside:
+                save_changes(chat_id, {"owned_uids": chat["owned_uids"]})
+        if aside:
+            return  # samtalen fortsætter i den session, den har i forvejen
         ps = chat.setdefault(sessions_key, {})
         if ps.get(active_provider) != sid:
             ps[active_provider] = sid
@@ -1646,7 +1683,9 @@ async def stream_chat_turn(
                 "duration_ms": int((time.time() - t0) * 1000),
                 "usage": usage_info,
                 "created_at": int(time.time()),
+                "sid": new_session_id or "",
                 **touched.saved(),
+                **branch.marks(alt),
             }
 
         async def _keep_draft() -> None:
@@ -1657,7 +1696,7 @@ async def stream_chat_turn(
                 state = (len(full_text), len(story.parts), len(run_state["tasks"]), run_state["status"], sum(len(p.get("steps", ())) for p in story.parts))
                 if state != before:
                     try:
-                        size, before = _write_draft(chat_id, user_msg["id"], _answer(story.parts)), state
+                        size, before = _write_draft(chat_id, asked, _answer(story.parts)), state
                     except OSError as exc:
                         print(f"[AI-CLI-Hub] Det halve svar kunne ikke gemmes: {exc}", flush=True)
 
@@ -1667,16 +1706,19 @@ async def stream_chat_turn(
             made = media.generated(active_provider, new_session_id, t0)
             if made:
                 asst_msg["media"] = made
-            chat["last_provider"] = active_provider
-            chat["last_surface"] = active_surface
-            if new_session_id:
-                chat.setdefault(sessions_key, {})[active_provider] = new_session_id
+            if not aside:
+                chat["last_provider"] = active_provider
+                chat["last_surface"] = active_surface
+                if new_session_id:
+                    chat.setdefault(sessions_key, {})[active_provider] = new_session_id
             chat["updated_at"] = int(time.time())
             keys = ("messages", "last_provider", "last_surface", "updated_at", "owned_uids", sessions_key)
             with CHAT_LOCK:
                 # Beskeder, der er kommet til imens (fx fra Claude-appen), skal blive stående.
-                chat["messages"] = [*(m for m in (load_chat(chat_id) or chat)["messages"] if m.get("id") != answer_id), asst_msg]
-                saved = save_changes(chat_id, {k: chat[k] for k in keys if k in chat}) or chat
+                latest = load_chat(chat_id) or chat
+                chat["messages"] = [m for m in latest["messages"] if m.get("id") != answer_id]
+                branch.place(chat["messages"], asst_msg)
+                saved = save_changes(chat_id, {**{k: chat[k] for k in keys if k in chat}, **branch.pick(latest, asst_msg)}) or chat
                 _draft_path(chat_id).unlink(missing_ok=True)
                 return asst_msg, saved
 
@@ -1954,7 +1996,8 @@ async def stream_chat_turn(
 
             asst_msg, saved = _save_answer()
             _broadcast({"type": "done", "message": asst_msg, "title": saved["title"]})
-            push.answer_done(chat_id, saved["title"], asst_msg, failed=rc > 0)
+            if not chat.get("sync_hidden"):
+                push.answer_done(chat_id, saved["title"], asst_msg, failed=rc > 0)
         except asyncio.CancelledError:
             if proc and proc.returncode is None:
                 try:
@@ -1979,7 +2022,8 @@ async def stream_chat_turn(
             try:
                 asst_msg, saved = _save_answer()
                 _broadcast({"type": "done", "message": asst_msg, "title": saved["title"]})
-                push.answer_done(chat_id, saved["title"], {"content": message}, failed=True)
+                if not saved.get("sync_hidden"):
+                    push.answer_done(chat_id, saved["title"], {"content": message}, failed=True)
             except OSError as err:  # kladden bliver liggende og lægges ind i samtalen senere
                 print(f"[AI-CLI-Hub] Svaret kunne ikke gemmes: {err}", flush=True)
         finally:

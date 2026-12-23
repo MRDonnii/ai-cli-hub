@@ -39,7 +39,7 @@
 .sh-more-box.open .nav-item { animation:sh-in .2s ease-out; }
 @keyframes sh-in { from { opacity:0; transform:translateY(-4px); } }
 
-.shell .chat-thread-list { padding:10px 10px 16px; gap:1px; scrollbar-width:thin; scrollbar-color:transparent transparent; }
+.shell .chat-thread-list { padding:10px 10px 30px; -webkit-mask:linear-gradient(#000 calc(100% - 34px), transparent); mask:linear-gradient(#000 calc(100% - 34px), transparent); gap:1px; scrollbar-width:thin; scrollbar-color:transparent transparent; }
 .shell .chat-thread-list:hover { scrollbar-color:var(--border) transparent; }
 .sh-sec { flex:none; display:flex; align-items:center; min-height:28px; padding:0 10px; font-size:12.5px; color:var(--faint); }
 .sh-sec > span { flex:1; }
@@ -126,13 +126,14 @@
 .shell .topbar-title { font-size:17px; font-weight:600; }
 .shell #open-menu-btn, .shell #quick-new-btn, .shell .topbar-usage { display:none; }
 .shell .main:has(#view-chat.active) .topbar { display:none; }
-.shell .view:not(.view-chat):not(#view-terminal) { width:100%; max-width:1120px; margin:0 auto; }
+.shell .view:not(.view-chat, .v-page):not(#view-terminal) { width:100%; max-width:1120px; margin:0 auto; }
 .shell .panel { background:var(--panel); border-color:var(--border); box-shadow:none; }
 .shell .card { background:var(--hover); border-color:var(--border); }
 
 /* Samtale */
 .shell .view-chat, .shell .chat-main { background:var(--bg); }
 .shell .chat-controls { flex-wrap:nowrap; height:52px; padding:0 14px 0 20px; gap:4px; background:var(--bg); border:0; backdrop-filter:none; -webkit-app-region:drag; position:relative; z-index:20; }
+.shell .chat-controls::after { content:""; position:absolute; inset:100% 0 auto; height:26px; background:linear-gradient(var(--soft)); pointer-events:none; }
 .shell .chat-controls button { -webkit-app-region:no-drag; }
 
 .sh-title { flex:1; min-width:0; display:flex; align-items:center; font-size:14.5px; }
@@ -146,9 +147,9 @@
 .sh-title .sh-name { flex:0 1 auto; font-weight:600; }
 .sh-title .sh-rename { flex:0 1 auto; min-width:180px; max-width:100%; height:32px; margin:0; padding:0 8px; border:0; border-radius:8px; outline:0; box-shadow:inset 0 0 0 1.5px var(--focus); background:var(--field); color:var(--text); font-size:inherit; font-weight:600; field-sizing:content; }
 .chat-controls .sh-menu { right:0; top:calc(100% + 4px); }
-.shell .chat-messages { padding:16px 24px 28px; gap:22px; }
+.shell .chat-messages { padding:20px 24px 28px; gap:24px; }
 .shell .chat-composer-wrap { padding:0 24px 10px; background:var(--bg); }
-.shell .composer-shell { position:relative; max-width:760px; background:var(--panel); border:1px solid var(--border); border-radius:22px; padding:12px 10px 10px; box-shadow:0 4px 18px var(--shadow-c); }
+.shell .composer-shell { position:relative; max-width:760px; background:var(--panel); border:1px solid var(--border); border-radius:22px; padding:12px 10px 10px; box-shadow:var(--lift-shadow); }
 .shell .composer-shell:focus-within { border-color:var(--border-2); }
 .shell .chat-textarea { max-height:40vh; padding:4px 8px 10px; font-size:16px; line-height:1.5; min-height:38px; field-sizing:content; scrollbar-width:thin; scrollbar-color:var(--border) transparent; }
 .shell .chat-skill-bar { margin:0; }
@@ -264,11 +265,11 @@
   .shell .chat-controls { height:calc(54px + env(safe-area-inset-top)); padding:env(safe-area-inset-top) 6px 0; }
   .shell .chat-messages { padding:10px 16px 20px; }
   /* Skrivefeltet ligger fast i bunden, oven på samtalen */
-  .shell .chat-main:not(:has(.chat-empty)) .chat-messages { padding-bottom:calc(var(--composer-h, 70px) + 14px); }
+  .shell .chat-main:not(:has(.chat-empty)) .chat-messages { padding-bottom:calc(var(--composer-h, 70px) + 26px); }
   .shell .chat-composer-wrap { padding:0 8px max(8px,calc(env(safe-area-inset-bottom) - var(--short, 0px))); }
   .shell .chat-main:not(:has(.chat-empty)) .chat-composer-wrap { position:absolute; inset:auto 0 0; z-index:15; background:none; }
   .shell .chat-main:not(:has(.chat-empty)) .chat-composer-wrap:has(.sh-menu:not(.hidden), .sh-choices:not(.hidden), .slash-menu:not(.hidden)) { z-index:25; } /* over toplinjen */
-  .shell .chat-main:not(:has(.chat-empty)) .chat-composer-wrap::before { content:""; position:absolute; inset:-18px 0 0; z-index:-1; background:linear-gradient(transparent, var(--bg) 26px); pointer-events:none; }
+  .shell .chat-main:not(:has(.chat-empty)) .chat-composer-wrap::before { content:""; position:absolute; inset:-30px 0 0; z-index:-1; background:linear-gradient(0deg, var(--soft)) top / 100% 40px no-repeat, linear-gradient(var(--bg), var(--bg)) 0 40px no-repeat; pointer-events:none; }
   .shell .composer-shell { padding:8px 8px 6px; }
   .sh-chip { height:42px; }
   .sh-pick, .sh-edge, .sh-place, .composer-send > .sh-ic, .sh-chip > .sh-ic { display:none; } /* mobile.js har sine egne ikoner */

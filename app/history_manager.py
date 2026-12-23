@@ -14,7 +14,7 @@ from typing import Any
 from urllib.parse import unquote
 
 from app import changes as file_changes
-from app import flow, handover, media, plain_text, sources
+from app import account_names, branch, flow, handover, media, plain_text, sources
 from app.chat_manager import CHATS_DIR, _save_chat, load_chat
 
 HOME = Path(os.environ.get("HOME", "/home/aihub"))
@@ -293,10 +293,10 @@ def get_history_index(force_refresh: bool = False) -> list[dict[str, Any]]:
 
     all_items: list[dict[str, Any]] = []
     all_items.extend(_scan_agy_conversations())
-    all_items.extend(_scan_claude_dir(HOME / ".claude", "claude-primary", "Claude (Primary)", "#d97757"))
-    all_items.extend(_scan_claude_dir(HOME / ".claude-secondary", "claude-secondary", "Claude (Secondary)", "#c084fc", max_files=150))
-    all_items.extend(_scan_codex_dir(HOME / ".codex", "codex", "Codex / GPT (Primary)", "#10a37f"))
-    all_items.extend(_scan_codex_dir(HOME / ".codex-secondary", "codex-2", "Codex / GPT (Secondary)", "#14b8a6", max_files=100))
+    all_items.extend(_scan_claude_dir(HOME / ".claude", "claude-primary", account_names.full("Claude", "claude-primary"), "#d97757"))
+    all_items.extend(_scan_claude_dir(HOME / ".claude-secondary", "claude-secondary", account_names.full("Claude", "claude-secondary"), "#c084fc", max_files=150))
+    all_items.extend(_scan_codex_dir(HOME / ".codex", "codex", account_names.full("Codex / GPT", "codex"), "#10a37f"))
+    all_items.extend(_scan_codex_dir(HOME / ".codex-secondary", "codex-2", account_names.full("Codex / GPT", "codex-2"), "#14b8a6", max_files=100))
 
     projects = sources.source_projects()
     for it in all_items:
@@ -635,8 +635,9 @@ def _source_changes(chat: dict[str, Any]) -> dict[str, Any]:
     fresh_msgs = _load_messages_from_source(fake_item, max_messages=_MSG_KEEP)
     if not fresh_msgs:
         return {}
-    # Svar fra et hold af agenter findes kun i hubben, så dem skal kilden ikke erstatte.
-    team = [m for m in chat.get("messages", []) if m.get("provider") == "team" or m.get("agent_role")]
+    # Svar fra et hold af agenter og ekstra svar findes kun i hubben, så dem skal kilden ikke erstatte.
+    team = [m for m in chat.get("messages", []) if m.get("provider") == "team" or m.get("agent_role") or m.get("alt_of")]
+    branch.keep_ids(chat.get("messages", []), fresh_msgs)
     # Et halvt svar findes også kun i hubben. Det bliver stående, til kilden har mere at vise eller samtalen er gået videre.
     cut = next((m for m in chat.get("messages", [])[-1:] if (m.get("interrupted") or m.get("stopped")) and m not in team), None)
     question = next((m for m in reversed(chat.get("messages", [])) if m["role"] == "user"), None) if cut else None
@@ -751,7 +752,8 @@ def auto_sync_latest_to_chats(limit: int = 300) -> dict[str, int]:
             else:
                 if uid in hidden_uids or not it.get("visible", True) or not it.get("auto_import", True):
                     continue
-                if count[provider] > limit:
+                # Den anden Claude-konto er kun historik, så herfra hentes ikke mere end de nyeste.
+                if count[provider] > (20 if provider == "claude-secondary" else limit):
                     continue
                 if provider in active and (now - int(it.get("updated_at") or 0)) < 30:
                     continue
