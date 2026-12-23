@@ -1,3 +1,4 @@
+mod panel;
 mod quick;
 mod update;
 
@@ -52,6 +53,7 @@ fn set_server_url(app: AppHandle, url: String) -> Result<(), String> {
         let _ = win.navigate(parsed);
     }
     quick::load(&app);
+    panel::load(&app);
     Ok(())
 }
 
@@ -80,6 +82,7 @@ pub fn run() {
         .plugin(update::plugin())
         .manage(update::Updates::default())
         .manage(quick::Quick::default())
+        .manage(panel::Panel::default())
         .invoke_handler(tauri::generate_handler![get_server_url, set_server_url])
         .setup(|app| {
             let handle = app.handle();
@@ -93,6 +96,7 @@ pub fn run() {
                 .on_page_load(|win, load| {
                     if load.event() == PageLoadEvent::Finished {
                         quick::main_loaded(win.app_handle(), load.url());
+                        panel::main_loaded(win.app_handle(), load.url());
                         update::page_loaded(win.app_handle());
                     }
                 })

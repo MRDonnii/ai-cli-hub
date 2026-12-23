@@ -53,6 +53,12 @@ struct Inner {
     failed: u32,
     /// What the box shows now. Drawn again when the page is reloaded.
     view: Option<Value>,
+    /// The check was asked for in the panel at the icon, which shows the answer itself.
+    panel: bool,
+    /// The version being put in place right now.
+    installing: Option<String>,
+    /// How the last check ended, and the version it found.
+    last: Option<(&'static str, Option<String>)>,
 }
 
 enum Outcome {
@@ -110,14 +116,47 @@ pub fn allow_navigation(app: &AppHandle, url: &Url) -> bool {
         "/check" => check(&app, true),
         "/restart" => install_now(&app),
         "/later" => show(&app, None),
-        "/download" => {
-            let page = state(&app).page.clone().unwrap_or_else(|| format!("{RELEASES}/latest"));
-            let _ = tauri_plugin_opener::open_url(page, None::<&str>);
-            show(&app, None);
-        }
+        "/download" => download(&app),
         _ => {}
     });
     false
+}
+
+pub fn download(app: &AppHandle) {
+    let page = state(app).page.clone().unwrap_or_else(|| format!("{RELEASES}/latest"));
+    let _ = tauri_plugin_opener::open_url(page, None::<&str>);
+    show(app, None);
+}
+
+/// The state of the app's own update, as the panel at the icon shows it.
+pub fn app_state(app: &AppHandle) -> Value {
+    let (name, version) = {
+        let s = state(app);
+        if let Some(version) = &s.installing {
+            ("installing", Some(version.clone()))
+        } else if let Some((update, _)) = &s.ready {
+            ("ready", Some(update.version.clone()))
+        } else if s.busy {
+            ("checking", None)
+        } else {
+            s.last.clone().unwrap_or(("idle", None))
+        }
+    };
+    json!({ "version": app.package_info().version.to_string(), "platform": PLATFORM, "state": name, "new_version": version })
+}
+
+/// A check whose answer only the panel shows.
+pub fn check_for_panel(app: &AppHandle) {
+    state(app).panel = true;
+    check(app, false);
+}
+
+pub fn install_for_panel(app: &AppHandle) {
+    install_now(app);
+    // Still here with the update waiting: it failed, and the box in the main window tells what to do.
+    if state(app).ready.is_some() {
+        crate::quick::show_main(app);
+    }
 }
 
 pub fn page_loaded(app: &AppHandle) {
@@ -174,10 +213,11 @@ pub fn check(app: &AppHandle, asked: bool) {
         }
         s.busy = true;
     }
+    crate::panel::app_changed(app);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let result = look(&app).await;
-        let (asked, told, failed) = {
+        let (asked, panel, told, failed) = {
             let mut s = state(&app);
             s.busy = false;
             match &result {
@@ -190,9 +230,22 @@ pub fn check(app: &AppHandle, asked: bool) {
             if let Ok(Outcome::Ready(v) | Outcome::Stuck(v)) = &result {
                 s.told = Some(v.clone());
             }
-            (std::mem::take(&mut s.asked), told, s.failed)
+            let (asked, panel) = (std::mem::take(&mut s.asked), std::mem::take(&mut s.panel));
+            match &result {
+                Ok(Outcome::Newest) => s.last = Some(("newest", None)),
+                Ok(Outcome::Ready(v)) => s.last = Some(("ready", Some(v.clone()))),
+                Ok(Outcome::Stuck(v)) => s.last = Some(("stuck", Some(v.clone()))),
+                Ok(Outcome::NotFetched(v)) => s.last = Some(("not_fetched", Some(v.clone()))),
+                Ok(Outcome::Rejected(v)) => s.last = Some(("rejected", Some(v.clone()))),
+                Err(_) if asked || panel => s.last = Some(("offline", None)),
+                // Nobody asked, so what was known before still stands.
+                Err(_) => {}
+            }
+            (asked, panel, told, s.failed)
         };
+        crate::panel::app_changed(&app);
         let view = match result {
+            _ if panel && !asked => return,
             Ok(Outcome::Ready(v)) if asked || told.as_ref() != Some(&v) => ready_message(&app, &v),
             Ok(Outcome::Stuck(v)) if asked || told.as_ref() != Some(&v) => message(
                 &format!("Der er en ny udgave af appen ({v})"),
@@ -259,15 +312,26 @@ async fn look(app: &AppHandle) -> tauri_plugin_updater::Result<Outcome> {
 }
 
 fn install_now(app: &AppHandle) {
-    let Some((update, bytes)) = state(app).ready.take() else {
-        return;
+    let (update, bytes) = {
+        let mut s = state(app);
+        let Some(ready) = s.ready.take() else {
+            return;
+        };
+        s.installing = Some(ready.0.version.clone());
+        ready
     };
+    crate::panel::app_changed(app);
     show(app, message("Lægger den nye udgave på", "Appen åbner igen om et øjeblik.", &[]));
     // On Windows this ends the app, and the installer starts it again.
     match update.install(&bytes) {
         Ok(()) => app.restart(),
         Err(_) => {
-            state(app).ready = Some((update, bytes));
+            {
+                let mut s = state(app);
+                s.ready = Some((update, bytes));
+                s.installing = None;
+            }
+            crate::panel::app_changed(app);
             show(
                 app,
                 message(

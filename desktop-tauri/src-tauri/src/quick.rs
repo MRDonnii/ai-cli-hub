@@ -18,15 +18,16 @@ use tauri::LogicalPosition;
 use tauri::PhysicalPosition;
 use tauri::{AppHandle, LogicalSize, Manager, Url, WebviewUrl, WebviewWindow, WindowEvent};
 
-use crate::update;
+use crate::{panel, update};
 
+pub const TRAY: &str = "main";
 const LABEL: &str = "quick";
 const WIDTH: f64 = 800.0;
 const HEIGHT: f64 = 420.0;
 /// A click on the icon first takes the focus from the bar, which closes it. The same click must not open it again.
-const SAME_CLICK: Duration = Duration::from_millis(400);
+pub const SAME_CLICK: Duration = Duration::from_millis(400);
 /// Windows reports a double click as two clicks. The second must not close what the first opened.
-const DOUBLE_CLICK: Duration = Duration::from_millis(500);
+pub const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 #[cfg(target_os = "macos")]
 const MENU_BAR_ICON: Image<'_> = tauri::include_image!("./tray/mac.png");
 
@@ -57,12 +58,17 @@ pub fn start(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "quick_main", "Åbn AI CLI Hub", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quick_quit", "Afslut", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&ask, &open, &PredefinedMenuItem::separator(app)?, &quit])?;
-    let mut tray = TrayIconBuilder::with_id("main")
+    let mut tray = TrayIconBuilder::with_id(TRAY)
         .tooltip("AI CLI Hub")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+            let TrayIconEvent::Click { button, button_state, rect, .. } = event else {
+                return;
+            };
+            if !panel::click(tray.app_handle(), button, button_state, &rect)
+                && (button, button_state) == (MouseButton::Left, MouseButtonState::Up)
+            {
                 toggle(tray.app_handle());
             }
         });
@@ -83,6 +89,7 @@ pub fn start(app: &AppHandle) -> tauri::Result<()> {
             if !state(&app).ready {
                 make(&app);
             }
+            panel::keep_trying(&app);
             std::thread::sleep(Duration::from_secs(pause));
             pause = (pause * 2).min(60);
         }
@@ -133,8 +140,13 @@ pub fn may_install(app: &AppHandle) -> bool {
 }
 
 fn address(app: &AppHandle) -> Option<Url> {
+    page(app, "hurtig")
+}
+
+/// A page on the chosen hub.
+pub fn page(app: &AppHandle, name: &str) -> Option<Url> {
     let server = crate::load_config(app).server_url;
-    Url::parse(&format!("{}/hurtig", server.trim_end_matches('/'))).ok()
+    Url::parse(&format!("{}/{name}", server.trim_end_matches('/'))).ok()
 }
 
 /// Loads the page out of sight, so the bar is there at the first click. Also used when the address of the hub changes.
@@ -226,6 +238,7 @@ fn show(app: &AppHandle) {
         show_main(app);
         return;
     };
+    panel::hide(app);
     place(app, &win);
     let _ = win.show();
     let _ = win.set_focus();
@@ -239,8 +252,15 @@ fn hide(app: &AppHandle) {
     }
 }
 
+/// The panel takes its place.
+pub fn close(app: &AppHandle) {
+    if app.get_webview_window(LABEL).is_some_and(|w| w.is_visible().unwrap_or(false)) {
+        hide(app);
+    }
+}
+
 /// Where the mouse is, in the units `monitor_from_point` wants: points on macOS, pixels elsewhere.
-fn mouse(app: &AppHandle) -> Option<(f64, f64)> {
+pub fn mouse(app: &AppHandle) -> Option<(f64, f64)> {
     let at = app.cursor_position().ok()?;
     let scale = if cfg!(target_os = "macos") { app.primary_monitor().ok()??.scale_factor() } else { 1.0 };
     Some((at.x / scale, at.y / scale))
