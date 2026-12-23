@@ -14,7 +14,7 @@ use tauri::plugin::TauriPlugin;
 use tauri::{AppHandle, Manager, Url, Wry};
 use tauri_plugin_updater::{Error, Update, UpdaterExt};
 
-const HOST: &str = "aihub-app.invalid";
+pub const HOST: &str = "aihub-app.invalid";
 const RELEASES: &str = "https://github.com/MRDonnii/ai-cli-hub/releases";
 const BOX_JS: &str = include_str!("update_box.js");
 const FIRST_CHECK: Duration = Duration::from_secs(10);

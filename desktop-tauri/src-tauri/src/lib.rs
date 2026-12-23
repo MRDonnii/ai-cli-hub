@@ -1,3 +1,4 @@
+mod quick;
 mod update;
 
 use serde::{Deserialize, Serialize};
@@ -5,7 +6,7 @@ use std::fs;
 use std::path::PathBuf;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::webview::{PageLoadEvent, WebviewWindowBuilder};
-use tauri::{AppHandle, Manager, RunEvent, Url};
+use tauri::{AppHandle, Manager, RunEvent, Url, WebviewWindow, WindowEvent};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 struct HubConfig {
@@ -50,14 +51,35 @@ fn set_server_url(app: AppHandle, url: String) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.navigate(parsed);
     }
+    quick::load(&app);
     Ok(())
+}
+
+/// Closing the window leaves the app in the menu bar or by the clock, so the quick question bar is still there.
+fn put_away(win: &WebviewWindow) {
+    if !win.is_fullscreen().unwrap_or(false) {
+        let _ = win.hide();
+        return;
+    }
+    // macOS shows an empty black screen when a full-screen window is hidden, so it leaves full screen first.
+    let win = win.clone();
+    std::thread::spawn(move || {
+        let _ = win.set_fullscreen(false);
+        std::thread::sleep(std::time::Duration::from_millis(900));
+        let _ = win.hide();
+    });
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Started again while it waits by the clock: show the one that runs. macOS does this by itself.
+    #[cfg(windows)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| quick::show_main(app)));
+    builder
         .plugin(update::plugin())
         .manage(update::Updates::default())
+        .manage(quick::Quick::default())
         .invoke_handler(tauri::generate_handler![get_server_url, set_server_url])
         .setup(|app| {
             let handle = app.handle();
@@ -65,7 +87,7 @@ pub fn run() {
             // Vinduet laves her og ikke fra tauri.conf.json, så appen kan høre svarene fra opdateringsboksen.
             let conf = app.config().app.windows[0].clone();
             let nav_app = handle.clone();
-            WebviewWindowBuilder::from_config(handle, &conf)?
+            let main = WebviewWindowBuilder::from_config(handle, &conf)?
                 .initialization_script(update::page_script(handle))
                 .on_navigation(move |url| update::allow_navigation(&nav_app, url))
                 .on_page_load(|win, load| {
@@ -74,6 +96,13 @@ pub fn run() {
                     }
                 })
                 .build()?;
+            let closing = main.clone();
+            main.on_window_event(move |event| {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    put_away(&closing);
+                }
+            });
 
             // Native menu med Skift Server (Cmd+,) og Genindlæs (Cmd+R)
             let change_srv = MenuItem::with_id(handle, "change_server", "Skift server-URL…", true, Some("CmdOrCtrl+,"))?;
@@ -132,6 +161,9 @@ pub fn run() {
                     update::check(app_h, true);
                     return;
                 }
+                if quick::menu(app_h, ev.id().as_ref()) {
+                    return;
+                }
                 if let Some(win) = app_h.get_webview_window("main") {
                     match ev.id().as_ref() {
                         "change_server" => {
@@ -155,14 +187,19 @@ pub fn run() {
                 }
             }
 
+            // The app works without its icon, so a failure here must not stop it.
+            if let Err(e) = quick::start(handle) {
+                eprintln!("Ikonet kunne ikke laves: {e}");
+            }
             update::start(handle);
             Ok(())
         })
         .build(tauri::generate_context!())
         .expect("Fejl ved opstart af AI CLI Hub Desktop")
-        .run(|app, event| {
-            if let RunEvent::Exit = event {
-                update::install_on_exit(app);
-            }
+        .run(|app, event| match event {
+            RunEvent::Exit => update::install_on_exit(app),
+            #[cfg(target_os = "macos")]
+            RunEvent::Reopen { .. } => quick::show_main(app),
+            _ => {}
         });
 }
