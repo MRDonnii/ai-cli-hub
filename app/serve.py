@@ -114,6 +114,7 @@ class Hub:
     async def watch_old(self) -> None:
         await handover.watch()
         await asyncio.to_thread(self.main.save_interrupted)  # hvis den gik ned midt i et svar
+        await asyncio.to_thread(self.main.raad.tidy)
 
     async def retire(self) -> None:
         busy = await asyncio.to_thread(self.main.busy_with)

@@ -15,7 +15,7 @@ import termios
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import psutil
 from urllib.parse import quote
@@ -40,6 +40,7 @@ from app.auth import (
     verify_credentials,
 )
 from app.chat_manager import (
+    CHAT_LOCK,
     cancel_and_wait,
     cancel_chat,
     create_chat,
@@ -209,6 +210,7 @@ async def stop_everything() -> None:
 async def lifespan(_app: FastAPI):
     prepare()
     await asyncio.to_thread(save_interrupted)
+    await asyncio.to_thread(raad.tidy)
     task = asyncio.create_task(start_background())
     yield
     task.cancel()
@@ -360,6 +362,8 @@ class TeamRunBody(BaseModel):
     strategy: str = "pipeline"
     cwd: str | None = None
     agents: list[TeamAgentSpec]
+    attachments: list[dict[str, Any]] = []
+    pick: dict[str, Any] | None = None
 
 
 class GitCommitBody(BaseModel):
@@ -391,6 +395,8 @@ class ScheduledTaskBody(BaseModel):
     same_chat: bool = False
     only_news: bool = False
     chat_id: str = ""
+    mode: Literal["auto", "accept-edits", "plan", "manual"] | None = None
+    surface: Literal["agent", "chat"] | None = None
 
 
 class CompanionExecBody(BaseModel):
@@ -740,9 +746,14 @@ async def api_chats_stream(chat_id: str, _user: str = Depends(get_current_user))
 async def api_chats_queue_add(chat_id: str, body: ChatMessageBody, first: bool = False, _user: str = Depends(get_current_user)):
     if not body.prompt.strip():
         raise HTTPException(status_code=400, detail="Besked må ikke være tom")
-    await asyncio.to_thread(putaway.wake, chat_id)
+
+    def add() -> list[dict[str, Any]] | None:
+        with CHAT_LOCK:  # samtalen må ikke blive slettet imellem de to
+            putaway.wake(chat_id)
+            return waiting.add(chat_id, body.model_dump(), first)
+
     try:
-        line = await asyncio.to_thread(waiting.add, chat_id, body.model_dump(), first)
+        line = await asyncio.to_thread(add)
         await asyncio.to_thread(prefs.count_pick, body.provider, body.model, body.effort)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
@@ -822,6 +833,7 @@ async def api_chats_get(chat_id: str, have: str = "", following: bool = False, _
     sig = "-".join(str(x) for x in (
         chat.get("updated_at"), len(msgs), last.get("id"), len(str(last.get("content") or "")), len(last.get("work") or []),
         sum(1 for w in last.get("work") or [] if w.get("done")), "/".join(q["id"] + str(bool(q.get("error"))) for q in chat.get("queue") or []), chat.get("title"), chat.get("rev"),
+        chat.get("deleted") or 0, chat.get("archived") or 0,
     ))
     # Har siden allerede samtalen, sendes den ikke igen. Der spørges hvert halvandet sekund.
     return {"chat": None if have and have == sig else chat, "sig": sig, "active_run": active}
@@ -848,7 +860,7 @@ async def api_chats_patch(chat_id: str, body: UpdateChatBody, _user: str = Depen
 
 
 @app.delete("/api/chats/{chat_id}")
-async def api_chats_delete(chat_id: str, now: bool = False, _user: str = Depends(get_current_user)):
+async def api_chats_delete(chat_id: str, now: int = 0, _user: str = Depends(get_current_user)):
     try:
         return await putaway.delete(chat_id, now)
     except ValueError as exc:
@@ -1101,12 +1113,16 @@ async def api_chat_projects_delete(project_id: str, _user: str = Depends(get_cur
 async def api_chat_team(chat_id: str, body: TeamRunBody, _user: str = Depends(get_current_user)):
     if not body.prompt.strip() or not body.agents:
         raise HTTPException(status_code=400, detail="Angiv opgave og mindst én agent")
+    if chat := load_chat(chat_id):
+        raad.settle(chat)
     gen = stream_team_turn(
         chat_id=chat_id,
         task_prompt=body.prompt,
         agents=[a.model_dump() for a in body.agents],
         strategy=body.strategy,
         cwd=body.cwd,
+        attachments=body.attachments,
+        pick=body.pick,
     )
     return StreamingResponse(
         gen,

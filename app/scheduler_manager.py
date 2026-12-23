@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from app import handover, push
-from app.chat_manager import create_chat, is_running, load_chat, stream_chat_turn
+from app.chat_manager import create_chat, is_running, load_chat, save_changes, stream_chat_turn
 from app.cli_manager import start_cli_update
 
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
@@ -69,10 +69,11 @@ def _save(data: dict[str, Any]) -> None:
 def get_schedules() -> dict[str, Any]:
     data, now = _load(), time.time()
     for t in data["tasks"]:
-        t.update({k: t.get(k, v) for k, v in NEW_FIELDS.items()})
+        t.update({k: t.get(k, v) for k, v in NEW_FIELDS.items()}, **_rights(t))
         t["running"] = _at_work(t)
-        t["next_at"] = next_after(t, max(_slot(t, now), now)) if t.get("enabled") else None
-    return data
+        t["next_at"] = next_after(t, _slot(t, now)) if t.get("enabled") else None
+        t["due"] = bool(t["next_at"] and t["next_at"] <= now)  # tidspunktet er passeret, men den er ikke kommet i gang endnu
+    return {**data, "offset": (time.localtime(now).tm_gmtoff or 0) // 60}
 
 
 # --- Hvornår ---
@@ -137,7 +138,10 @@ def upsert_task(
     same_chat: bool = False,
     only_news: bool = False,
     chat_id: str = "",
+    mode: str | None = None,
+    surface: str | None = None,
 ) -> dict[str, Any]:
+    """mode og surface er det, agenten må. Mangler de, bliver de, som de var."""
     now = int(time.time())
     when = {
         "hour": max(0, min(23, int(hour))), "minute": max(0, min(59, int(minute))), "repeat": repeat if repeat in REPEATS else "daily",
@@ -156,6 +160,8 @@ def upsert_task(
     data = _load()
     t = next((t for t in data["tasks"] if t["id"] == task_id), None) if task_id else None
     if t is None:
+        if task_id:
+            raise ValueError("Opgaven er slettet i mellemtiden.")
         t = {
             "id": secrets.token_hex(4), "name": "Planlagt opgave", "slot": now,
             "last_run_date": "", "last_run_at": None, "last_chat_id": chat_id if same_chat and chat_id else None, "last_status": "Ikke kørt endnu",
@@ -163,6 +169,8 @@ def upsert_task(
         data["tasks"].append(t)
     elif any(t.get(k, NEW_FIELDS.get(k)) != v for k, v in {**when, "enabled": bool(enabled)}.items()):
         t["slot"] = now  # et nyt tidspunkt tæller herfra, så noget, der allerede er passeret, ikke går i gang
+    rights = _rights({**t, "same_chat": same_chat or t.get("same_chat")})
+    what.update(mode=mode or rights["mode"], surface=surface or rights["surface"])
     t.update(what, **when, name=name.strip() or t["name"], enabled=bool(enabled))
     _save(data)
     return t
@@ -189,17 +197,28 @@ def _change(task_id: str, **fields: Any) -> None:
             _save(data)
 
 
+def _rights(t: dict[str, Any]) -> dict[str, str]:
+    """Hvad agenten må. Ældre opgaver har det ikke gemt: de følger den samtale, de fortsætter i."""
+    chat = {} if t.get("mode") or not (t.get("same_chat") and t.get("last_chat_id")) else load_chat(t["last_chat_id"]) or {}
+    return {"mode": t.get("mode") or chat.get("mode") or "auto", "surface": t.get("surface") or chat.get("surface") or "agent"}
+
+
+def _taken(t: dict[str, Any]) -> bool:
+    """Er samtalen, den skal fortsætte i, optaget? Også af en anden opgave, der lige er sat i gang."""
+    chat_id = t.get("same_chat") and t.get("last_chat_id")
+    return bool(chat_id) and (is_running(chat_id) or chat_id in push.planned_chats)
+
+
 def _at_work(t: dict[str, Any]) -> bool:
     """Også når det er den forrige udgave af hubben, der er ved at gøre opgaven færdig."""
     return t["id"] in _running or (t.get("last_status") == WORKING and bool(t.get("last_chat_id")) and is_running(t["last_chat_id"]))
 
 
 async def _run(t: dict[str, Any], chat_id: str) -> None:
-    status = ""
-    planned = push.planned_chats[chat_id] = {"only_news": bool(t.get("only_news")), "failed": False}
+    status, planned = "", push.planned_chats[chat_id]
     try:
         async for chunk in stream_chat_turn(
-            chat_id=chat_id, raw_prompt=t["prompt"], provider=t.get("provider"), model=t.get("model") or None, cwd=t.get("cwd"),
+            chat_id=chat_id, raw_prompt=t["prompt"], provider=t.get("provider"), model=t.get("model") or None, cwd=t.get("cwd"), **_rights(t),
             note=ONLY_NEWS if t.get("only_news") else "",
         ):
             if chunk.startswith("data: ") and (event := json.loads(chunk[6:])).get("type") == "error":
@@ -224,9 +243,13 @@ async def _run(t: dict[str, Any], chat_id: str) -> None:
 def _start(t: dict[str, Any], **reached: Any) -> str:
     """Sætter opgaven i gang. Hvor langt den er nået, gemmes først, så en genstart midt i det hele ikke giver to kørsler."""
     chat_id = t.get("last_chat_id") if t.get("same_chat") else None
-    if not chat_id or not load_chat(chat_id):
-        chat_id = create_chat(title=t["name"], cwd=t.get("cwd"), provider=t.get("provider", "claude-primary"), model=t.get("model", ""))["id"]
+    chat = load_chat(chat_id) if chat_id else None
+    if not chat or chat.get("deleted"):
+        chat_id = create_chat(title=t["name"], cwd=t.get("cwd"), provider=t.get("provider", "claude-primary"), model=t.get("model", ""), **_rights(t))["id"]
+    if t.get("cwd"):  # findes mappen ikke, skal opgaven melde fejl og ikke arbejde i en anden
+        save_changes(chat_id, {"cwd": t["cwd"]})
     _change(t["id"], last_chat_id=chat_id, last_status=WORKING, **reached)
+    push.planned_chats[chat_id] = {"only_news": bool(t.get("only_news")), "failed": False}  # samtalen er optaget herfra
     _running[t["id"]] = asyncio.create_task(_run(t, chat_id))
     return chat_id
 
@@ -235,7 +258,7 @@ async def run_task_now(task_id: str) -> dict[str, Any]:
     t = next((t for t in _load()["tasks"] if t["id"] == task_id), None)
     if not t:
         raise ValueError("Opgave ikke fundet")
-    if _at_work(t) or (t.get("same_chat") and is_running(t.get("last_chat_id") or "")):
+    if _at_work(t) or _taken(t):
         return {"started": False, "chat_id": t["last_chat_id"]}  # den er i gang: vis den
     return {"started": True, "chat_id": _start(t)}
 
@@ -267,7 +290,7 @@ async def tick(now: float | None = None) -> None:
                 continue
             if _at_work(t) and t.get("repeat") != "once":
                 _change(t["id"], slot=int(now))  # den forrige er ikke færdig: vent til næste gang
-            elif not _at_work(t) and not (t.get("same_chat") and is_running(t.get("last_chat_id") or "")):
+            elif not _at_work(t) and not _taken(t):
                 today = datetime.fromtimestamp(now).strftime("%Y-%m-%d")
                 _start(t, slot=int(now), last_run_date=today, enabled=t.get("repeat") != "once")
         except Exception as exc:

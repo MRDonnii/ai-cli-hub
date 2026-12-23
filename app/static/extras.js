@@ -161,9 +161,12 @@
     const msgs = window.__chatState?.activeChat?.messages || [], box = $('chat-messages');
     let i = msgs.findIndex((m) => m.id && m.id === hit.message_id);
     if (i < 0) i = Math.min(hit.message_index, msgs.length - 1);
-    let row = null;
+    const rowAt = (n) => msgs[n] && box.querySelector(`[data-key="${CSS.escape(window.__story.keyOf(msgs[n], n))}"]`);
+    let row = rowAt(i);
+    // Er beskeden i et forsøg, der ikke er valgt, vises spørgsmålet, det hører til.
+    if (!row && msgs[i]?.alt_of) row = rowAt(msgs.findIndex((m) => m.id === msgs[i].alt_of));
     // Flere svar i træk vises som ét, og det har den første beskeds navn.
-    for (; i >= 0 && !row; i -= 1) row = box.querySelector(`[data-key="${CSS.escape(`${msgs[i].role === 'user' ? 'u' : 'a'}${msgs[i].id || i}`)}"]`);
+    while (!row && msgs[i]?.role === 'assistant') row = rowAt(i -= 1);
     if (!row) return;
     const words = fold(query).split(/\s+/).filter(Boolean);
     // Det afsnit, hvor flest af ordene står.

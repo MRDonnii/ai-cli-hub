@@ -19,6 +19,7 @@ from app import chat_manager as chats
 
 Row = dict[str, Any]
 MAX_AGENTS = 6
+_BORN = int(time.time())
 _REASONS = (
     (r"usage limit|rate.?limit|quota|hit your|too many requests|\b429\b", "Forbruget er brugt op"),
     (r"overload|capacity|\b(?:503|529)\b", "Har for travlt lige nu"),
@@ -29,6 +30,8 @@ _REASONS = (
 
 def turn(chat_id: str, prompt: str, panel: list[str] | None = None, **rest: Any) -> AsyncGenerator[str, None]:
     """Et almindeligt svar, eller et fra hver, når der er valgt flere."""
+    if chat := chats.load_chat(chat_id):
+        settle(chat)  # ellers mangler de svar, der nåede at komme før en genstart
     if panel and not rest.get("variant"):
         rest.pop("variant", None)
         return stream(chat_id, prompt, panel, **rest)
@@ -99,16 +102,18 @@ async def stream(
         fresh["messages"].append(question)
         changes["panels"] = {**(fresh.get("panels") or {}), question["id"]: {"state": "running", "own": rows[0]["provider"], "started_at": now, "agents": [dict(r) for r in rows]}}
 
-    saved, gone = chats.receive(chat_id, message_id, from_queue, changes, place)
+    run: dict[str, Any] = {
+        "provider": own, "model": model or "", "effort": effort or "", "mode": "plan", "surface": "chat", "started_at": time.time(), "status": _status(rows),
+        "thinking": "", "phases": [], "tasks": [], "partial_text": "", "parts": [], "panel": {"of": question["id"], "agents": rows},
+    }
+    with chats.CHAT_LOCK:  # under ét, så settle aldrig ser spørgsmålet, før det er i gang
+        saved, gone = chats.receive(chat_id, message_id, from_queue, changes, place)
+        if not gone:
+            chats._ACTIVE_RUNS[chat_id] = run
     if gone:
         _forget(rows)
         yield _error("gone", gone)
         return
-
-    run = chats._ACTIVE_RUNS[chat_id] = {
-        "provider": own, "model": model or "", "effort": effort or "", "mode": "plan", "surface": "chat", "started_at": time.time(), "status": _status(rows),
-        "thinking": "", "phases": [], "tasks": [], "partial_text": "", "parts": [], "panel": {"of": question["id"], "agents": rows},
-    }
     sub_q: asyncio.Queue[str | None] = asyncio.Queue()
     chats._RUN_SUBSCRIBERS.setdefault(chat_id, []).append(sub_q)
 
@@ -175,24 +180,32 @@ async def _one(chat_id: str, question: dict[str, Any], row: Row, run: dict[str, 
     chats.tell_panel(chat_id)
 
 
+def _cut(msg: dict[str, Any]) -> Row | None:
+    """Er svaret kun halvt, står det på linjen, men teksten kan stadig læses."""
+    return {"state": "failed", "error": "Blev afbrudt"} if msg.get("interrupted") else {"state": "stopped", "error": "Stoppet"} if msg.get("stopped") else None
+
+
 def _collect(chat_id: str, of: str, row: Row, problem: str = "", cut: bool = False) -> None:
     """Henter svaret fra den skjulte samtale og lægger det ved spørgsmålet. Ellers får linjen at vide, hvorfor der ikke kom noget."""
     tmp = chats.load_chat(row.get("run") or "0") or {}
     msg = next((m for m in reversed((tmp.get("messages") or [])[tmp.get("panel_from", 0):]) if m["role"] == "assistant"), {})
     text = str(msg.get("content") or "")
-    said, _, bad = text.partition("⚠️ ")
-    said = said.replace("*Stoppet.*", "").replace(chats.CUT_OFF, "").strip()
+    said = text.replace("*Stoppet.*", "").replace(chats.CUT_OFF, "").strip()
+    whole = said and not msg.get("failed") and not said.startswith("Der kom intet svar.")
+    half = _cut(msg)
     row.pop("now", None)
     row.pop("step", None)
-    if said and not bad and not said.startswith("Der kom intet svar."):
-        row.update(state="done", text=said)
+    if whole:
+        row.update(half or {"state": "done", "text": said})
         _put(chat_id, of, {**branch.plain([msg])[0], "sid": "", "alt_of": of, "alt": row["alt"]})
-    elif cut or msg.get("interrupted"):
+    elif half:
+        row.update(half)
+    elif cut:
         row.update(state="failed", error="Blev afbrudt")
-    elif problem == "stop" or msg.get("stopped"):
+    elif problem == "stop":
         row.update(state="stopped", error="Stoppet")
     else:
-        why = re.sub(r"```", "", bad or problem).strip()
+        why = re.sub(r"```", "", text.partition("⚠️ ")[2] or problem).strip()
         found = next((words for pattern, words in _REASONS if re.search(pattern, why, re.I)), "Kunne ikke svare" if why else "Gav intet svar")
         row.update(state="failed", error=found, detail=why[-300:])
 
@@ -204,22 +217,23 @@ def _put(chat_id: str, of: str, msg: dict[str, Any]) -> None:
         if not chat:
             return
         order = [a["alt"] for a in chat["panels"][of]["agents"]]
-        mine = sorted([*(m for m in chat["messages"] if m.get("alt") in order), msg], key=lambda m: order.index(m["alt"]))
+        mine = sorted([*(m for m in chat["messages"] if m.get("alt") in order and m["alt"] != msg["alt"]), msg], key=lambda m: order.index(m["alt"]))
         rest = [m for m in chat["messages"] if m.get("alt") not in order]
         at = next((i for i, m in enumerate(rest) if m.get("id") == of), len(rest) - 1) + 1
         chats.save_changes(chat_id, {"messages": [*rest[:at], *mine, *rest[at:]]})
 
 
 def _finish(chat_id: str, of: str, rows: list[Row], stopped: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Det første færdige svar bliver det, der vises, og samtalen fortsætter fra."""
+    """Det første færdige svar bliver det, der vises, og samtalen fortsætter fra. Er ingen blevet færdige, så det første halve."""
     for row in rows:
         if row["state"] == "run":
             row.update(state="stopped", error="Stoppet")
-    first = next((r for r in rows if r["state"] == "done"), None)
+    have = {m.get("alt") for m in (chats.load_chat(chat_id) or {}).get("messages", [])}
+    first = next((r for r in rows if r["state"] == "done"), None) or next((r for r in rows if r["alt"] in have), None)
     if not first:
         _put(chat_id, of, {
             "id": secrets.token_hex(4), "role": "assistant", "provider": rows[0]["provider"], "model": rows[0]["model"], "surface": "chat", "sid": "", "alt_of": of, "alt": rows[0]["alt"],
-            "content": "*Stoppet.*" if stopped else "⚠️ Ingen af agenterne kunne svare.", "created_at": int(time.time()), **({"stopped": True} if stopped else {}),
+            "content": "*Stoppet.*" if stopped else "⚠️ Ingen af agenterne kunne svare.", "created_at": int(time.time()), **({"stopped": True} if stopped else {"failed": True}),
         })
     shown = first or rows[0]
     with chats.CHAT_LOCK:
@@ -241,18 +255,51 @@ def _forget(rows: list[Row]) -> None:
             branch.forget(row["run"])
 
 
+def forget(chat: dict[str, Any]) -> None:
+    """Samtalen slettes helt, og så skal de skjulte samtaler fra et afbrudt spørgsmål også væk."""
+    for panel in (chat.get("panels") or {}).values():
+        _forget(panel["agents"])
+
+
 def settle(chat: dict[str, Any]) -> dict[str, Any]:
     """Genstartede hubben midt i det hele, samles det, der nåede at komme."""
-    left = {of: p for of, p in (chat.get("panels") or {}).items() if p.get("state") == "running"}
-    if not left or chats.is_running(chat["id"]) or not handover.is_active():
+    def left(c: dict[str, Any]) -> dict[str, Any]:
+        return {of: p for of, p in (c.get("panels") or {}).items() if p.get("state") == "running"}
+
+    if not left(chat) or not handover.is_active():
         return chat
-    for of, p in left.items():
-        have = {m.get("alt") for m in chat["messages"]}
-        for row in p["agents"]:
-            if row["alt"] in have:
-                row["state"] = "done"
-            elif row["state"] == "run":
-                chats._save_draft(row["run"])
-                _collect(chat["id"], of, row, cut=True)
-        _finish(chat["id"], of, p["agents"])
-    return chats.load_chat(chat["id"]) or chat
+    with chats.CHAT_LOCK:  # to enheder kan spørge på samme tid
+        chat = chats.load_chat(chat["id"]) or chat
+        if chats.is_running(chat["id"]):
+            return chat
+        for of, p in left(chat).items():
+            have = {m.get("alt"): m for m in chat["messages"]}
+            for row in p["agents"]:
+                if row["alt"] in have:
+                    row.update(_cut(have[row["alt"]]) or {"state": "done"})
+                elif row["state"] == "run":
+                    chats._save_draft(row["run"])
+                    _collect(chat["id"], of, row, cut=True)
+            _finish(chat["id"], of, p["agents"])
+        return chats.load_chat(chat["id"]) or chat
+
+
+def tidy() -> None:
+    """Samler det, en genstart afbrød, og fjerner skjulte samtaler, som ingen skal bruge mere."""
+    if not handover.is_active():
+        return
+    for path in list(chats.CHATS_DIR.glob("*.json")):
+        try:
+            text = path.read_text(encoding="utf-8")
+            tmp = json.loads(text) if '"panel_of": "' in text or '"part_of": "' in text else {}
+            parent = tmp.get("panel_of") or tmp.get("part_of")
+            if not parent or tmp["created_at"] >= _BORN:  # de nyeste er denne udgaves egne
+                continue
+            if chat := chats.load_chat(parent):
+                settle(chat)
+            if not chats.is_running(parent) and not chats.is_running(tmp["id"]):
+                branch.forget(tmp["id"])
+        except FileNotFoundError:  # samlet sammen med de andre
+            pass
+        except Exception as exc:  # en ødelagt fil må aldrig holde hubben fra at starte
+            print(f"[AI-CLI-Hub] En skjult samtale kunne ikke ryddes op: {exc!r}", flush=True)

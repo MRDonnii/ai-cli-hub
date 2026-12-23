@@ -474,7 +474,7 @@
 
   function plan(row) {
     const { msg } = row.__row, c = S.activeChat || {}, first = msg.content.trim().split('\n')[0];
-    window.__plan({ name: first.length > 40 ? `${first.slice(0, 39).trimEnd()}…` : first, prompt: msg.content.trim(), provider: msg.provider || c.provider, model: msg.model || c.model, cwd: c.cwd, chat_id: c.id });
+    window.__plan({ name: first.length > 40 ? `${first.slice(0, 39).trimEnd()}…` : first, prompt: msg.content.trim(), provider: msg.provider || c.provider, model: msg.model || c.model, mode: msg.mode || c.mode, surface: isChat(msg) ? 'chat' : 'agent', cwd: c.cwd, chat_id: c.id });
   }
 
   // ==================== Spørg en anden ====================

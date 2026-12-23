@@ -703,7 +703,7 @@ def _chat_metas() -> list[dict[str, Any]]:
             hit = _chat_meta.get(key)
             if not hit or hit[0] != st.st_mtime_ns or hit[1] != st.st_size:
                 c = json.loads(f.read_text(encoding="utf-8"))
-                meta = {k: c.get(k) for k in ("id", "title", "custom_title", "project_id", "project_manual", "imported_uid", "source_path", "source_mtime", "sync_hidden", "text_version", "deleted")}
+                meta = {k: c.get(k) for k in ("id", "title", "custom_title", "project_id", "project_manual", "imported_uid", "source_path", "source_mtime", "sync_hidden", "text_version", "deleted", "brought_back")}
                 meta["uids"] = _chat_owned_uids(c)
                 # Gemt, før de interne tekster blev sorteret fra, eller af en ældre udgave, der skar lange svar over.
                 meta["cut"] = c.get("text_version") != plain_text.VERSION or any(len(str(m.get("content") or "")) == 8000 for m in c.get("messages") or [])
@@ -747,7 +747,7 @@ def auto_sync_latest_to_chats(limit: int = 300) -> dict[str, int]:
                     title = c.get("title") if c.get("custom_title") else it["title"]
                     current = c.get("project_id") or ""
                     project = current if c.get("project_manual") else _pick_project(it, project_ids, hub_projects, current)
-                    return {"title": title, "project_id": project or "", "sync_hidden": not it.get("visible", True)}
+                    return {"title": title, "project_id": project or "", "sync_hidden": not it.get("visible", True) and not c.get("brought_back")}
 
                 same_file = meta["source_path"] == it["source_path"] and abs(float(meta["source_mtime"] or 0) - mtime) < 0.01
                 if meta["cut"] and uid not in _recut:
@@ -777,8 +777,7 @@ def auto_sync_latest_to_chats(limit: int = 300) -> dict[str, int]:
                 if provider in active and (now - int(it.get("updated_at") or 0)) < 30:
                     continue
                 try:
-                    _import_item(it, _pick_project(it, project_ids, hub_projects))
-                    imported += 1
+                    imported += bool(_import_item(it, _pick_project(it, project_ids, hub_projects), auto=True))
                 except Exception:
                     continue
         sources.drop_unused_defaults({str(m["project_id"]) for m in _chat_metas() if m["project_id"]})
@@ -815,11 +814,12 @@ def start_history_sync_loop() -> None:
 
 def import_history_item(uid: str) -> dict[str, Any]:
     existing = _find_existing_imported_chat(uid)
-    if existing:
-        if existing.get("deleted"):  # bedt om fra historikken: hent den frem
-            from app.chat_manager import save_changes
+    if existing and existing.get("deleted"):  # bedt om fra historikken: hent den frem
+        from app.chat_manager import save_changes
 
-            existing = save_changes(existing["id"], {"deleted": 0}) or {**existing, "deleted": 0}
+        shown = {"sync_hidden": False, "brought_back": True} if existing.get("sync_hidden") else {}
+        existing = save_changes(existing["id"], {"deleted": 0, **shown})  # None: slettet helt imens, og så hentes den forfra
+    if existing:
         return sync_chat_from_disk(existing)
 
     items = {it["uid"]: it for it in get_history_index(force_refresh=False)}
@@ -836,7 +836,10 @@ def import_history_item(uid: str) -> dict[str, Any]:
     return _import_item(item, _pick_project(item, mapped, list_chat_projects()))
 
 
-def _import_item(item: dict[str, Any], project_id: str) -> dict[str, Any]:
+def _import_item(item: dict[str, Any], project_id: str, auto: bool = False) -> dict[str, Any]:
+    """auto: hentet af synkroniseringen. Så kommer den ikke ind, hvis brugeren har slettet den imens, eller den er her allerede."""
+    from app.chat_manager import CHAT_LOCK
+
     uid = item["uid"]
     messages = _load_messages_from_source(item, max_messages=_MSG_KEEP)
     if not messages:
@@ -873,7 +876,10 @@ def _import_item(item: dict[str, Any], project_id: str) -> dict[str, Any]:
         "provider_sessions": {item["provider"]: item["external_id"]},
         "messages": messages,
     }
-    _save_chat(chat)
+    with CHAT_LOCK:
+        if auto and (uid in sources.hidden()["uids"] or any(uid in m["uids"] for m in _chat_metas())):
+            return {}
+        _save_chat(chat)
     return chat
 
 
@@ -881,9 +887,8 @@ def import_recent_bulk(source: str = "all", limit: int = 15) -> dict[str, Any]:
     data = query_history(source=source, q="", limit=limit, refresh=False)
     imported = 0
     skipped = 0
-    hidden = set(sources.hidden()["uids"])  # samtaler, brugeren har slettet
     for it in data["items"]:
-        if it["uid"] in hidden or not it.get("visible", True) or not it.get("auto_import", True) or _find_existing_imported_chat(it["uid"]):
+        if it["uid"] in sources.hidden()["uids"] or not it.get("visible", True) or not it.get("auto_import", True) or _find_existing_imported_chat(it["uid"]):
             skipped += 1
             continue
         try:

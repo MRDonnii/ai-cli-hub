@@ -192,6 +192,9 @@
   }
   const headHtml = (w) => `<div class="msg-head"><span style="--agent:${esc(w.color)}">${esc([w.name, w.model].filter(Boolean).join(' · '))}</span></div>`;
 
+  // Rækkens navn. Flere svar i træk vises som ét og har det første svars navn.
+  const keyOf = (m, i) => (m.role === 'user' ? `u${m.mid || m.id || i}` : `a${m.id || i}`);
+
   // Samtalen som rækker. Kun de rækker, der er ændret, tegnes igen, så åbne trin, billeder og markeret tekst får lov at blive.
   function rows(all, { run, queue, info, cwd, surface }) {
     const acts = window.__actions;
@@ -213,7 +216,7 @@
       if (m.role === 'live') { live(m.alts); continue; }
       if (m.role === 'user') {
         question = m; current = i === newestAsk;
-        out.push({ key: `u${m.mid || m.id || i}`, cls: 'user', copy: m.content, msg: m, question, current, html: userHtml(m, acts?.userFoot(m, current)) });
+        out.push({ key: keyOf(m, i), cls: 'user', copy: m.content, msg: m, question, current, html: userHtml(m, acts?.userFoot(m, current)) });
         continue;
       }
       let end = i;
@@ -230,7 +233,7 @@
         if (part.t === 'work' && prev?.t === 'work') items[items.length - 1] = { ...prev, steps: [...prev.steps, ...part.steps] };
         else items.push(part);
       }
-      const key = `a${m.id || i}`;
+      const key = keyOf(m, i);
       const model = [...turn].reverse().find((x) => x.model)?.model || '';
       const by = who({ ...m, model }, info, surface);
       const changed = !last.alts && (m.agent_role || (shown && (shown.name !== by.name || (shown.model && by.model && shown.model !== by.model))));
@@ -688,5 +691,5 @@
     }
   });
 
-  window.__story = { copyText, rows, paint, paintLive: syncLive, finish, follow, steady, fit, toEnd, letGo: () => { stick = false; }, spark, time, svg, ICON, COPY, doing, now, past, summary };
+  window.__story = { copyText, keyOf, rows, paint, paintLive: syncLive, finish, follow, steady, fit, toEnd, letGo: () => { stick = false; }, spark, time, svg, ICON, COPY, doing, now, past, summary };
 })();

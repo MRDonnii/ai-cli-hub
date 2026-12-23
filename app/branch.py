@@ -100,7 +100,7 @@ def begin(chat: dict[str, Any], want: dict[str, Any], provider: str, surface: st
             "Er opgaven allerede udført, så gør den ikke om. Se i stedet efter, om den er løst rigtigt."
         )
     elif kind == "merge":
-        said = _answers(chat, of)
+        said = _answers(chat, of, question)
         if len(said) < 2:
             raise ValueError("Der er ikke flere svar at samle")
         note = _MERGE.format(answers="\n\n".join(f"### {name}\n{text[:_ANSWER_ROOM]}" for name, text in said))
@@ -124,17 +124,23 @@ Begynd direkte med svaret. Skriv det, som om det var dit eget, og lad være med 
 Slut med en kort linje eller højst tre punkter under overskriften "Her var de uenige": hvem mente hvad, og hvad du har valgt og hvorfor. Var de enige om det vigtige, så skriv det i én sætning uden overskrift."""
 
 
-def _answers(chat: dict[str, Any], of: str) -> list[tuple[str, str]]:
-    """De svar, der kan samles til ét: hver agents navn og tekst. Fejl og tidligere samlede svar er ikke med."""
-    msgs, tries = chat["messages"], {}
+def _answers(chat: dict[str, Any], of: str, question: Message) -> list[tuple[str, str]]:
+    """De svar på netop det spørgsmål, der kan samles til ét: hver agents navn og tekst. Fejl og tidligere samlede svar er ikke med."""
+    def wording(q: Message) -> tuple[str, list[Any]]:
+        return str(q.get("content") or "").strip(), [a.get("path") for a in q.get("attachments") or []]
+
+    msgs, tries, asked = chat["messages"], {}, {}
     at = next((i for i, m in enumerate(msgs) if m.get("id") == of), len(msgs))
     for m in msgs[at + 1:]:
         if m["role"] == "user" and not m.get("alt_of"):
             break
+        if m["role"] == "user" and m["alt_of"] == of:
+            asked[m["alt"]] = m
         if m["role"] == "assistant" and not m.get("merged") and m.get("alt_of") in (None, of):
             tries.setdefault(m.get("alt") or "", []).append(m)
-    said = [(_name(t[-1].get("provider")), _said(t).replace("*Stoppet.*", "").strip()) for t in tries.values()]
-    return [(name, text) for name, text in said if text and not text.startswith("⚠️")]
+    said = [(_name(t[-1].get("provider")), _said(t).replace("*Stoppet.*", "").strip()) for alt, t in tries.items()
+            if not t[-1].get("failed") and wording(asked.get(alt) or msgs[at]) == wording(question)]
+    return [(name, text) for name, text in said if text]
 
 
 def marks(variant: dict[str, Any] | None) -> dict[str, Any]:
@@ -194,8 +200,14 @@ def name_session(chat: dict[str, Any]) -> None:
         last["sid"] = (chat.get(key) or {}).get(last["provider"]) or ""
 
 
+def of_team(m: Message) -> bool:
+    return bool(m.get("agent_role")) or m.get("provider") == "team"
+
+
 def session(chat: dict[str, Any], view: list[Message], provider: str, surface: str, saved: str | None, switched: bool) -> tuple[str | None, bool]:
     """Den session, der husker netop det svar, samtalen fortsætter fra, og om agenten skal have samtalen fortalt forfra."""
+    if of_team(next((m for m in reversed(view) if m["role"] == "assistant" or of_team(m)), {})):
+        return None, True  # holdet arbejdede i sine egne sessioner
     if not any(m.get("alt_of") and not m.get("aside") for m in chat["messages"]):
         return saved, switched
     last = next((m for m in reversed(view) if m["role"] == "assistant"), {})

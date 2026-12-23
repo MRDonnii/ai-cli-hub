@@ -134,52 +134,70 @@ def seen(device: str, chat_id: str, visible: bool) -> int:
     """Siden melder, hvad der er fremme. Svarer med antal ulæste samtaler."""
     now = time.time()
     with _state() as data:
-        screens = {d: s for d, s in data["seen"].items() if now - s["at"] < SEEN_FOR and d != device}
+        screens = _watched(data)
+        before = screens.pop(device, None)
+        # Den samtale, enheden lige har forladt, nåede også at være fremme, hvis den har meldt sig hele tiden.
+        shown = {before["chat"]} if before and now - before["at"] < 20 else set()
         if visible:
             screens[device] = {"chat": chat_id, "at": int(now)}
-            data["unread"] = [c for c in data["unread"] if c != chat_id]
+            shown.add(chat_id)
+        data["unread"] = [c for c in data["unread"] if c not in shown]
         data["seen"] = screens
-        return _tidy(data)
+        _tidy(data)
+        return len(_unseen(data))
 
 
-def _tidy(data: dict[str, Any]) -> int:
+def _tidy(data: dict[str, Any]) -> None:
     data["unread"] = [c for c in data["unread"] if (DATA_DIR / "chats" / f"{c}.json").exists()]
     data["news"] = {c: n for c, n in data.get("news", {}).items() if c in data["unread"]}
-    return len(data["unread"])
 
 
 def _watched(data: dict[str, Any]) -> dict[str, Any]:
-    return {d: s for d, s in data["seen"].items() if time.time() - s["at"] < SEEN_FOR}
+    return {d: s for d, s in data.get("seen", {}).items() if time.time() - s["at"] < SEEN_FOR}
+
+
+def _unseen(data: dict[str, Any]) -> list[str]:
+    """De ulæste, bortset fra dem, der står fremme på en skærm. Siger skærmen ikke til, at svaret er set, kommer de med."""
+    watched = {s["chat"] for s in _watched(data).values()}
+    return [c for c in data.get("unread") or [] if c not in watched]
 
 
 def _add(data: dict[str, Any], chat_id: str, failed: bool, asks: bool, at: int) -> None:
     data["unread"] = [*(c for c in data["unread"] if c != chat_id), chat_id]
     first = data.setdefault("news", {}).get(chat_id, {}).get("at", at)
-    data["news"][chat_id] = {"at": first, "failed": failed, "asks": asks}
+    data["news"][chat_id] = {"at": first, "last": at, "failed": failed, "asks": asks}
 
 
 def mark(chat_id: str, failed: bool = False) -> None:
     """Der er noget nyt i samtalen, men det er ikke en besked på telefonen værd."""
     with _state() as data:
-        if all(s["chat"] != chat_id for s in _watched(data).values()):
-            _add(data, chat_id, failed, False, int(time.time()))
+        _add(data, chat_id, failed, False, int(time.time()))
 
 
 def news() -> dict[str, dict[str, Any]]:
-    """Samtaler med noget, brugeren ikke har set: siden hvornår, og om det gik galt eller venter på svar.
+    """Samtaler med noget, brugeren ikke har set: siden hvornår, til hvornår, og om det gik galt eller venter på svar.
     Det er her, alle enheder får deres blå prikker fra."""
     try:
         data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
     known = data.get("news") or {}
-    return {c: known.get(c) or {"at": 0, "failed": False, "asks": False} for c in data.get("unread") or []}
+    return {c: {"at": 0, "last": 0, "failed": False, "asks": False, **known.get(c, {})} for c in _unseen(data)}
 
 
-def all_seen(chat_ids: list[str]) -> int:
+def all_seen(upto: dict[str, int]) -> None:
+    """Set til og med det tidspunkt, der stod på skærmen. Er der kommet et svar mere siden, er samtalen stadig ulæst."""
     with _state() as data:
-        data["unread"] = [c for c in data["unread"] if c not in chat_ids]
-        return _tidy(data)
+        news = data.get("news", {})
+        data["unread"] = [c for c in data["unread"] if c not in upto or news.get(c, {}).get("last", 0) > upto[c]]
+        _tidy(data)
+
+
+def forget(chat_id: str) -> None:
+    """Samtalen er lagt væk og tæller ikke med mere."""
+    with _state() as data:
+        data["unread"] = [c for c in data["unread"] if c != chat_id]
+        _tidy(data)
 
 
 # --- Afsendelse ---
@@ -214,13 +232,20 @@ def first_line(content: str, limit: int = 140) -> str:
 async def notify(chat_id: str, title: str, answer: dict[str, Any], failed: bool = False, planned: bool = False) -> None:
     steps = [s for p in answer.get("parts") or [] for s in p.get("steps") or []]
     asks = bool(steps) and steps[-1].get("kind") == "ask"
+    at = int(answer.get("created_at") or time.time())
     with _state() as data:
-        screens = _watched(data)
-        if any(s["chat"] == chat_id for s in screens.values()):
-            return
-        _add(data, chat_id, failed, asks, int(answer.get("created_at") or time.time()))
-        badge = len(data["unread"])
-        subs = [s for s in data["subs"].values() if s["device"] not in screens]
+        _add(data, chat_id, failed, asks, at)
+    # Står samtalen fremme på en skærm, siger den til, når svaret er set. Er den faldet ud, kommer beskeden lidt senere.
+    while True:
+        with _state() as data:
+            screens, unseen = _watched(data), _unseen(data)
+            if data["news"].get(chat_id, {}).get("last") != at:  # set, eller der er kommet et nyere svar
+                return
+            badge = len(unseen)
+            subs = [s for s in data["subs"].values() if s["device"] not in screens]
+        if chat_id in unseen:
+            break
+        await asyncio.sleep(2)
     long_enough = planned or (answer.get("duration_ms") or 0) >= LONG_ENOUGH * 1000
     if not subs or not (failed or asks or long_enough) or not available():
         return
@@ -241,7 +266,8 @@ NOTHING = "Intet at melde"
 
 
 def is_nothing(content: str) -> bool:
-    return first_line(content).lower().startswith(NOTHING.lower()) and len(content) < 60
+    """Kun når det er hele svaret. "Intet at melde på server 1. Server 2 er nede." er en besked værd."""
+    return " ".join(re.findall(r"\w+", content)).lower() == NOTHING.lower()
 
 
 def answer_done(chat_id: str, title: str, answer: dict[str, Any], failed: bool = False) -> None:
@@ -252,6 +278,9 @@ def answer_done(chat_id: str, title: str, answer: dict[str, Any], failed: bool =
     if planned:
         planned["failed"] = failed
     if planned and planned["only_news"] and not failed and is_nothing(answer.get("content", "")):
+        return
+    from app.chat_manager import is_archived, load_chat
+    if is_archived(load_chat(chat_id) or {}):  # lagt i arkivet, mens der blev svaret
         return
 
     async def run() -> None:

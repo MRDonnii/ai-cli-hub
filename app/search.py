@@ -71,7 +71,7 @@ def _read(path: Path) -> dict[str, Any]:
 
 
 def refresh() -> list[dict[str, Any]]:
-    """Læser kun de filer, der er ændret siden sidst."""
+    """Læser kun de filer, der er ændret siden sidst. De skjulte er kun med, når de er slettet."""
     with _lock:
         files: set[str] = set()
         for path in chat_manager.CHATS_DIR.glob("*.json"):
@@ -85,7 +85,7 @@ def refresh() -> list[dict[str, Any]]:
                 continue
         for gone in _index.keys() - files:
             del _index[gone]
-        return [chat for _, chat in _index.values() if not chat["hidden"]]
+        return [chat for _, chat in _index.values() if not chat["hidden"] or chat["deleted"]]
 
 
 def search(query: str) -> list[dict[str, Any]]:

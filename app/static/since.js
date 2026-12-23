@@ -42,8 +42,8 @@
     const body = ui.el('div', 'since', ui.loading());
     let rows = [];
     const all = ui.button('Markér alt som set', async () => {
-      await ui.api('/api/since/seen', { ids: rows.map((r) => r.id) });
-      for (const r of rows) S.unreadChatIds.delete(r.id);
+      const { left } = await ui.api('/api/since/seen', { seen: Object.fromEntries(rows.map((r) => [r.id, r.upto])) });
+      for (const r of rows) if (!left.includes(r.id)) S.unreadChatIds.delete(r.id);
       me.close();
       relist();
     }, { cls: 'full' });

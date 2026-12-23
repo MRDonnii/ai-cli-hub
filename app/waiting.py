@@ -70,8 +70,8 @@ async def _send(chat_id: str, item: dict[str, Any]) -> None:
         if started:
             continue  # svaret laves færdigt af sig selv, og siden følger det direkte
         event = json.loads(chunk.strip()[5:])
-        if event.get("type") == "error" and event.get("code") == "busy":
-            return
+        if event.get("type") == "error" and event.get("code") in ("busy", "gone"):
+            return  # den bliver i køen. Er samtalen slettet, sendes den først, hvis den hentes frem
         if event.get("type") == "error" and event.get("code") == "refused":
             refused = str(event.get("message") or "Den blev afvist")
             break
@@ -82,7 +82,7 @@ async def _send(chat_id: str, item: dict[str, Any]) -> None:
 
 
 def _ready(chat_id: str, busy: dict[str, Any]) -> dict[str, Any] | None:
-    if is_running(chat_id) or not (chat := load_chat(chat_id)) or not (line := chat.get("queue")):
+    if is_running(chat_id) or not (chat := load_chat(chat_id)) or chat.get("deleted") or not (line := chat.get("queue")):
         return None
     item = line[0]
     if item.get("error"):
@@ -108,7 +108,7 @@ async def _loop() -> None:
         if not handover.is_active():
             continue
         try:
-            waiting = [c["id"] for c in await asyncio.to_thread(list_chats) if c.get("queued") and c["id"] not in _sending]
+            waiting = [c["id"] for c in await asyncio.to_thread(list_chats, archived=True) if c.get("queued") and c["id"] not in _sending]
             busy = await asyncio.to_thread(claude_live.working_elsewhere) if waiting else {}
             for chat_id in waiting:
                 item = await asyncio.to_thread(_ready, chat_id, busy)

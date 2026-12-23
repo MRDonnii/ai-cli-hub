@@ -156,7 +156,7 @@
 
   // ==================== 4. PLANLAGT ====================
   const planList = el('div', '');
-  let tasks = [], night = {}, planFind = '';
+  let tasks = [], night = {}, hubOffset = null, planFind = '';
   const planSearch = ui.search('Søg i planlagt', (q) => { planFind = q; paintPlan(); });
   $('schedules-box').append(note('Agenten arbejder selv på det tidspunkt, du vælger. Svaret ligger bagefter som en samtale.', 'soft'), planSearch, planList);
   planList.append(ui.loading());
@@ -180,7 +180,7 @@
     const when = day(new Date(t.last_run_at * 1000));
     return /^Intet/.test(st) ? `Intet at melde ${when}` : `Sidst ${when}`;
   }
-  const next = (t) => (t.next_at ? `Næste gang: ${day(new Date(t.next_at * 1000))}` : t.repeat === 'once' && t.last_run_at ? 'Er kørt' : 'Slået fra');
+  const next = (t) => (t.due ? 'Venter på at gå i gang' : t.next_at ? `Næste gang: ${day(new Date(t.next_at * 1000))}` : t.repeat === 'once' && t.last_run_at ? 'Er kørt' : 'Slået fra');
   const IDEAS = [
     { name: 'Morgentjek af serverne', repeat: 'daily', hour: 6, minute: 45, only_news: true, prompt: 'Se, om serverne og programmerne på dem kører, som de skal: plads på diskene, hukommelse, og om noget er gået i stå. Ret ikke noget selv. Skriv kort, hvad der skal ordnes.' },
     { name: 'Ugens ændringer', repeat: 'weekly', days: [4], hour: 14, minute: 45, prompt: 'Gennemgå, hvad der er ændret i projektet den seneste uge. Skriv det vigtigste i højst ti linjer, og nævn, hvad der stadig mangler.' },
@@ -206,12 +206,13 @@
     const d = await api('/api/schedules');
     tasks = d.tasks || [];
     night = d.auto_update_clis || {};
+    hubOffset = d.offset;
     paintPlan();
   }
   async function saveTask(t) {
     const { task } = await api('/api/schedules/tasks', {
       id: t.id || null, name: t.name, prompt: t.prompt, provider: t.provider, model: t.model || '', cwd: t.cwd, hour: t.hour, minute: t.minute, enabled: t.enabled !== false,
-      repeat: t.repeat || 'daily', days: t.days || [], every: t.every || 1, date: t.date || '', same_chat: Boolean(t.same_chat), only_news: Boolean(t.only_news), chat_id: t.chat_id || '',
+      repeat: t.repeat || 'daily', days: t.days || [], every: t.every || 1, date: t.date || '', same_chat: Boolean(t.same_chat), only_news: Boolean(t.only_news), chat_id: t.chat_id || '', mode: t.mode || null, surface: t.surface || null,
     });
     await loadPlan();
     return tasks.find((x) => x.id === task?.id);
@@ -234,6 +235,14 @@
     })));
     return { box, get value() { return [...picked].sort((a, b) => a - b); } };
   }
+  // Der er ingen at spørge, når en opgave går i gang, så her står, hvad agenten gør uden et ja.
+  const MAY = {
+    auto: ['Arbejde selv', 'Går i gang uden at spørge, også med at rette og slette.'],
+    'accept-edits': ['Rette filer', 'Det, den ellers skulle spørge om, bliver ikke gjort.'],
+    plan: ['Kun se efter', 'Læser og foreslår, men ændrer ingenting.'],
+    manual: ['Spørge først', 'Det, den skulle spørge om, bliver ikke gjort.'],
+    chat: ['Kun svare', 'Har ikke adgang til filer og programmer.'],
+  };
   const isoDay = (d) => `${d.getFullYear()}-${ui.two(d.getMonth() + 1)}-${ui.two(d.getDate())}`;
   // t: en gemt opgave. draft: et forslag eller et spørgsmål fra en samtale, som felterne udfyldes med.
   function editTask(t, draft) {
@@ -248,6 +257,9 @@
     const time = ui.field('Tidspunkt', { type: 'time', value: `${ui.two(v.hour ?? 7)}:${ui.two(v.minute ?? 30)}` }, ' ');
     const who = ui.select('Agent', ui.agents(), v.provider || window.__agentFor('claude-primary'));
     const cwd = ui.select('Mappe', [...$('ql-project').options].map((o) => [o.value, o.textContent.replace(/^\[[^\]]*\]\s*/, '')]), v.cwd || '/home/aihub/projects');
+    const had = v.surface === 'chat' ? 'chat' : v.mode || 'auto';
+    const may = ui.select('Agenten må', Object.entries(MAY).filter(([k]) => k !== 'manual' || had === k).map(([k, [text]]) => [k, text]), had);
+    may.box.append(ui.el('small'));
     const same = ui.check('Fortsæt i samme samtale hver gang', v.same_chat);
     const quiet = ui.check('Giv kun besked, hvis der er noget at sige', v.only_news);
     const clock = () => (time.value || '07:30').split(':').map(Number);
@@ -260,9 +272,14 @@
       time.box.firstChild.textContent = mode === 'hourly' ? 'Regnet fra' : 'Tidspunkt';
       const hours = Array.from({ length: 24 }, (_, i) => i).filter((i) => i % n === h % n).map((i) => `${ui.two(i)}.${ui.two(m)}`);
       hint.textContent = mode !== 'hourly' ? '' : n > 1 ? `Kl. ${joined(hours)}` : m ? `${m} minutter over hver hele time` : 'Hver hele time';
-      hint.hidden = mode !== 'hourly';
+      // Står telefonen i et andet land end hubben, er det hubbens ur, der gælder.
+      const off = hubOffset === null ? 0 : hubOffset + new Date().getTimezoneOffset();
+      if (off) hint.textContent += `${hint.textContent && '. '}Efter hubbens ur, som nu er ${ui.clock(new Date(Date.now() + off * 60000))}.`;
+      hint.hidden = !hint.textContent;
+      may.box.querySelector('small').textContent = MAY[may.value][1];
+      cwd.box.hidden = may.value === 'chat';
     }
-    for (const f of [often, every, time]) f.addEventListener('input', fit);
+    for (const f of [often, every, time, may]) f.addEventListener('input', fit);
     fit();
     const me = ui.form({
       title: t ? t.name : 'Planlæg noget', submitText: t ? 'Gem' : 'Planlæg', fields: [
@@ -270,13 +287,14 @@
           row({ icon: 'play', title: 'Kør nu', arrow: false, run: async () => { const { chat_id: id } = await api(`/api/schedules/tasks/${t.id}/run`, {}); me.close(); window.__openChatFromSched(id); } }),
           t.last_chat_id && t.last_run_at && row({ icon: 'chat', title: 'Se seneste svar', run: () => { me.close(); window.__openChatFromSched(t.last_chat_id); } }),
         ].filter(Boolean), /^Fejl/.test(t.last_status || '') ? t.last_status : `${lastRun(t)}.`),
-        name.box, prompt.box, often.box, days.box, every.box, date.box, time.box, ui.el('div', 'plan-checks', same.box, quiet.box), who.box, cwd.box].filter(Boolean),
+        name.box, prompt.box, may.box, often.box, days.box, every.box, date.box, time.box, ui.el('div', 'plan-checks', same.box, quiet.box), who.box, cwd.box].filter(Boolean),
       submit: async () => {
         if (!name.value.trim() || !prompt.value.trim()) throw new Error('Skriv både et navn og det, agenten skal gøre.');
         const [hour, minute] = clock();
         const saved = await saveTask({
           ...v, name: name.value.trim(), prompt: prompt.value.trim(), provider: who.value, model: v.provider === who.value ? v.model : '', cwd: cwd.value, hour, minute,
           repeat: often.value, days: days.value, every: Number(every.value), date: date.value, same_chat: same.checked && often.value !== 'once', only_news: quiet.checked,
+          surface: may.value === 'chat' ? 'chat' : 'agent', mode: may.value === 'chat' ? v.mode : may.value,
           enabled: !t || t.enabled || (often.value === 'once' && (date.value !== t.date || hour !== t.hour || minute !== t.minute)),
         });
         if (saved?.next_at) ui.toast(next(saved));
@@ -287,7 +305,8 @@
       if (await ui.ask({ title: `Slet ${t.name}?`, text: 'Den bliver ikke kørt mere. De svar, du har fået, bliver liggende.', yes: 'Slet', danger: true, submit: () => api(`/api/schedules/tasks/${t.id}`, null, 'DELETE') })) await loadPlan();
     }, { cls: 'danger full' }));
   }
-  window.__plan = (draft) => editTask(null, draft);
+  // Fra en samtale er Planlagt måske ikke hentet endnu, og så kendes hubbens ur ikke.
+  window.__plan = async (draft) => { if (hubOffset === null) await loadPlan().catch(() => {}); editTask(null, draft); };
   ui.head('schedules', () => ({ actions: [ui.round('Planlæg noget', 'plus', () => editTask())] }));
   ui.onView('schedules', () => loadPlan().catch((e) => ui.toast(e.message, true)));
 })();

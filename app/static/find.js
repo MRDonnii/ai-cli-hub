@@ -114,7 +114,8 @@
     at = i;
     paint();
   }
-  const soon = () => { clearTimeout(timer); timer = setTimeout(again, 200); };
+  // Skrives der hele tiden, tælles der stadig med faste mellemrum.
+  const soon = () => { timer ||= setTimeout(() => { timer = 0; again(); }, 300); };
   function step(by) {
     if (!found.length) return;
     at = (at + by + found.length) % found.length;
@@ -177,6 +178,7 @@
   function close() {
     if (!bar) return;
     clearTimeout(timer);
+    timer = 0;
     clearInterval(tick);
     watch.disconnect();
     window.removeEventListener('resize', place);

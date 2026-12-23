@@ -139,7 +139,7 @@
     btn.disabled = true;
     try {
       const res = await api('/api/companions/auto/screenshot', { chat_id: cid });
-      if (window.__pushChatAttachment) window.__pushChatAttachment(res.attachment);
+      if (window.__pushChatAttachment) window.__pushChatAttachment(res.attachment, cid);
     } catch (err) {
       ui.toast(`Der kunne ikke tages et billede. ${err.message}`, true);
     } finally {

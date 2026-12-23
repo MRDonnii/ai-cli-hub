@@ -58,7 +58,10 @@
   }
 
   async function remove(c) {
-    if (busy(c) && !await ui.ask({ title: 'Slet samtalen?', text: 'Der svares stadig. Svaret stoppes, hvis du sletter.', yes: 'Slet', danger: true })) return;
+    const row = S.chats.find((x) => x.id === c.id), run = S.activeRuns[c.id];
+    const outside = row?.outside || (run?.external && !row?.running); // startet uden for hubben, så hubben kan ikke stoppe det
+    const text = outside ? 'Der arbejdes stadig i den i et andet program. Det fortsætter, selv om du sletter samtalen her.' : 'Der svares stadig. Svaret stoppes, hvis du sletter.';
+    if (busy(c) && !await ui.ask({ title: 'Slet samtalen?', text, yes: 'Slet', danger: true })) return;
     const kept = Boolean(c.message_count || c.queued || c.messages?.length || busy(c));
     try {
       const open = takeAway(c);
@@ -91,7 +94,7 @@
     async function draw() {
       try { data = await api('/api/away'); } catch (err) { body.replaceChildren(ui.note(err.message)); return; }
       const row = (c, gone) => {
-        const act = (run) => async () => { try { await run(); await window.__reloadChats(); await draw(); } catch { stuck(); } };
+        const act = (run) => async () => { try { await run(); await window.__reloadChats(); } catch (err) { ui.toast(err.message, true); } await draw(); };
         const title = c.title && c.title !== 'Ny opgave' ? c.title : 'Ny samtale';
         const main = button('ar-open', '', () => { me.close(); window.__openChat(c.id); });
         main.append(el('span', 'ar-title', title), el('small', '', gone ? left(c.deleted) : `Arkiveret ${day(c.archived)}`));
@@ -100,7 +103,7 @@
         back.setAttribute('aria-label', `Hent frem: ${title}`);
         const end = gone && button('ar-act danger', 'Slet helt', (b) => {
           if (!b.dataset.sure) { b.dataset.sure = '1'; b.textContent = 'Tryk igen'; return; }
-          act(() => api(`/api/chats/${c.id}?now=1`, null, 'DELETE'))();
+          act(() => api(`/api/chats/${c.id}?now=${c.deleted}`, null, 'DELETE'))();
         });
         return el('div', 'ar-row', main, el('span', 'ar-acts', back, end || ''));
       };

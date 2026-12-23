@@ -27,6 +27,8 @@ def _row(meta: dict[str, Any], new: dict[str, Any]) -> dict[str, Any] | None:
     answers = [m for m in branch.visible(chat or {"messages": []}) if m.get("role") == "assistant"]
     if not answers:
         return None
+    # Svar efter det, der blev givet besked om, er planlagte opgaver uden noget at melde. De må ikke skygge for det.
+    answers = [m for m in answers if not new["last"] or (m.get("created_at") or 0) <= new["last"]] or answers
     since = [m for m in answers if new["at"] and (m.get("created_at") or 0) >= new["at"]] or answers[-1:]
     last = since[-1]
     state = "failed" if new["failed"] else "asks" if new["asks"] or meta.get("question") else "done"
@@ -37,7 +39,7 @@ def _row(meta: dict[str, Any], new: dict[str, Any]) -> dict[str, Any] | None:
         line = meta.get("question") or line
     return {
         "id": meta["id"], "title": meta["title"], "provider": last.get("provider") or meta["provider"], "state": state,
-        "line": line, "files": _files(since), "at": last.get("created_at") or meta["updated_at"],
+        "line": line, "files": _files(since), "at": last.get("created_at") or meta["updated_at"], "upto": new["last"],
     }
 
 
@@ -49,7 +51,7 @@ def rows() -> list[dict[str, Any]]:
 
 
 class SeenBody(BaseModel):
-    ids: list[str]
+    seen: dict[str, int]  # samtale: hvor langt listen på skærmen nåede (upto)
 
 
 @router.get("/api/since")
@@ -59,4 +61,5 @@ def api_since(_user: str = Depends(get_current_user)):
 
 @router.post("/api/since/seen")
 def api_since_seen(body: SeenBody, _user: str = Depends(get_current_user)):
-    return {"unread": push.all_seen(body.ids)}
+    push.all_seen(body.seen)
+    return {"left": list(push.news())}
