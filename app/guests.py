@@ -128,8 +128,8 @@ def created(request: Request, chat_id: str) -> None:
 
 _CHAT = r"/api/chats/(?P<chat>[0-9a-f]{4,32})"
 _ALWAYS = [
-    ("GET", r"/|/static/[^\\]*|/gaest|/favicon\.ico|/apple-touch-icon[\w-]*\.png|/api/health|/api/auth/me"),
-    ("GET|POST", r"/api/gaest/(request|status|extend|leave)"),
+    ("GET", r"/|/sw\.js|/static/[^\\]*|/gaest|/favicon\.ico|/apple-touch-icon[\w-]*\.png|/api/health|/api/auth/me"),
+    ("GET|POST", r"/api/gaest/(ping|request|status|extend|leave)"),
     ("GET", r"/api/(chats|chat/models)"),
     ("POST", r"/api/chats|/api/voice/transcribe"),
     ("GET", _CHAT + r"(/stream|/queue|/files/[\w.-]+)?"),
@@ -349,6 +349,13 @@ def _guest(request: Request) -> dict[str, Any]:
 @router.get("/gaest", include_in_schema=False)
 def page():
     return FileResponse(Path(__file__).parent / "static" / "gaest.html", headers={"Cache-Control": "no-store"})
+
+
+@router.get("/api/gaest/ping")
+def ping(response: Response):
+    """Må læses fra en anden hub, så den kan sige, hvorfor man ikke kan komme ind. Røber kun, om der tages imod."""
+    response.headers["Access-Control-Allow-Origin"] = "*"
+    return {"hub": True, "open": bool(_read()["open"])}
 
 
 @router.post("/api/gaest/request")

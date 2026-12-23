@@ -4,8 +4,12 @@
   const set = (k, v) => { try { v ? localStorage.setItem(k, v) : localStorage.removeItem(k); } catch {} };
   const from = new URLSearchParams(location.search).get('fra');
   if (from && /^https?:\/\/[^/\s]+$/.test(from)) set('aihub_gaest_fra', from);
+  const query = new URLSearchParams(location.search);
+  if (query.get('som')) set('aihub_gaest_som', query.get('som').slice(0, 16));
   const home = get('aihub_gaest_fra');
-  if (home) { $('home').href = home; $('home').hidden = false; }
+  // Vejen hjem fortæller, hvor længe adgangen gælder, så skifteren derhjemme kan vise det.
+  const back = (until) => { if (home) $('home').href = `${home}/#${new URLSearchParams({ gaest: location.origin, til: String(until) })}`; };
+  if (home) { back(0); $('home').hidden = false; }
   let timer;
   const show = (title, text, code, form) => {
     $('title').textContent = title;
@@ -20,9 +24,10 @@
     if (!key) return;
     let res;
     try { res = await fetch('/api/gaest/status', { headers: { 'X-Gaest-Key': key } }); } catch { return; }
-    if (res.status === 401) { start(); return show('Bed om adgang', 'Der kom intet svar i tide. Send gerne forespørgslen igen.', '', true); }
+    if (res.status === 401) { start(); back(-1); return show('Bed om adgang', 'Der kom intet svar i tide. Send gerne forespørgslen igen.', '', true); }
     if (!res.ok) return;
     const s = await res.json();
+    back(s.status === 'pending' ? 0 : s.status === 'active' ? s.expires : -1);
     if (s.status === 'pending') return show('Venter på svar', 'Sig koden til ejeren, så de kan se, at det er dig.', s.code);
     clearInterval(timer);
     if (s.status === 'active') {
@@ -48,5 +53,7 @@
     } catch { show('Bed om adgang', 'Hubben svarer ikke. Prøv igen.', '', true); }
   });
   $('name').value = get('aihub_gaest_name');
-  if (get('aihub_gaest_key')) { check(false); watch(); }
+  // retur=1: man har skiftet hertil fra sin egen hub og skal direkte ind, hvis adgangen stadig gælder.
+  if (get('aihub_gaest_key')) { check(query.has('retur')); watch(); }
+  else if (query.has('retur')) { back(-1); show('Gæsteadgangen er slut', 'Du kan sende en ny forespørgsel.', '', true); }
 })();

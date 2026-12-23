@@ -11,24 +11,89 @@
     return m < 60 ? `${m} min` : m < 1440 ? `${Math.floor(m / 60)} t ${m % 60} min` : `${Math.floor(m / 1440)} d ${Math.floor((m % 1440) / 60)} t`;
   };
 
+  // --- Skifteren øverst: min egen hub <-> den, jeg besøger ---
+  // Hubbene huskes i denne browser. Kun adresser, man selv har forbundet til, kan komme på listen.
+  const hubs = () => { try { return JSON.parse(keep('aihub_hubs')) || {}; } catch { return {}; } };
+  const saveHubs = (all) => keep('aihub_hubs', JSON.stringify(all));
+  const usable = (h) => h.until > Date.now() / 1000 || (!h.until && Date.now() / 1000 - h.asked < 3600);
+
+  // Kommer man hjem fra den anden hub, står der i adressen, hvor længe adgangen gælder (-1: den er slut).
+  (() => {
+    const back = new URLSearchParams(location.hash.slice(1));
+    const from = back.get('gaest');
+    if (!from) return;
+    const all = hubs();
+    const until = Number(back.get('til'));
+    if (all[from]) {
+      if (until < 0) delete all[from]; else all[from].until = until;
+      saveHubs(all);
+    }
+    history.replaceState(history.state, '', location.pathname + location.search);
+  })();
+
+  function switcher(parts, more) {
+    document.querySelector('.g-bar')?.remove();
+    const bar = el('nav', 'g-bar', el('div', 'g-seg', ...parts.map(({ text, on, run }) => {
+      const b = el('button', on ? 'on' : '', el('span', '', text));
+      b.type = 'button';
+      if (on) b.setAttribute('aria-current', 'page');
+      if (run) b.onclick = run;
+      return b;
+    })), more);
+    bar.setAttribute('aria-label', 'Skift hub');
+    document.body.append(bar);
+    document.body.classList.add('has-switch');
+  }
+
+  // Hjemme: vises, så længe der er en anden hub at skifte til.
+  function ownSwitcher() {
+    const list = Object.entries(hubs()).filter(([, h]) => usable(h));
+    if (!list.length) { document.querySelector('.g-bar')?.remove(); document.body.classList.remove('has-switch'); return; }
+    switcher([{ text: 'Min hub', on: true }, ...list.map(([origin, h]) => ({
+      text: h.until ? `${h.name} · ${left(h.until)}` : h.name,
+      run: () => location.assign(`${origin}/gaest?${new URLSearchParams({ fra: location.origin, som: h.name, retur: '1' })}`),
+    }))]);
+  }
+
+  // Kan den anden hub nås herfra, og tager den imod? Svarer med en forklaring, hvis ikke.
+  async function reach(origin) {
+    // En https-side må ikke spørge en http-adresse, så der går vi bare derover.
+    if (location.protocol === 'https:' && origin.startsWith('http:')) return '';
+    const ask = (path, more) => fetch(origin + path, { cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(8000), ...more });
+    try {
+      const res = await ask('/api/gaest/ping');
+      const d = await res.json();
+      if (d.hub) return d.open ? '' : 'Hubben svarer, men tager ikke imod gæster. Den anden skal slå "Tag imod forespørgsler" til under Indstillinger → Gæsteadgang.';
+    } catch {}
+    try { await ask('/api/health', { mode: 'no-cors' }); } catch {
+      const tail = origin.endsWith('.ts.net') ? ' Det er en Tailscale-adresse: den anden skal dele selve hubben med dig i Tailscale (ikke kun serveren), og Tailscale skal være slået til på din enhed.' : '';
+      return `Kan ikke få forbindelse til ${new URL(origin).hostname} fra denne enhed.${tail}`;
+    }
+    // Der svarer noget, men det kender ikke spørgsmålet: en ældre udgave.
+    return 'Hubben svarer, men er ikke opdateret. Den anden skal trykke opdater, og så prøver du igen.';
+  }
+
   // --- Hos en anden ---
   function asGuest(guest) {
     let now = { ...guest, status: 'active' };
     const home = keep('aihub_gaest_fra');
+    const name = keep('aihub_gaest_som') || 'Gæst her';
+    let drawn = '';
     document.body.classList.add('is-guest', `guest-${guest.level}`);
-    const text = el('span', 'g-text');
-    const more = button('Forlæng', () => extend(), { cls: 'g-btn' });
-    const bar = el('div', 'g-bar', text, more, button(home ? 'Forlad' : 'Slut', () => leave(), { cls: 'g-btn' }));
-    document.body.append(bar);
+    const goHome = (until) => location.assign(home ? `${home}/#${new URLSearchParams({ gaest: location.origin, til: String(until) })}` : '/gaest');
     const paint = () => {
-      text.textContent = `Gæst på ${location.hostname} · ${left(now.expires)} tilbage${now.extend ? ' · venter på svar' : ''}`;
-      more.disabled = Boolean(now.extend);
+      const text = `${name} · ${left(now.expires)}${now.extend ? ' · venter' : ''}`;
+      if (text === drawn) return;
+      drawn = text;
+      const dots = ui.round('Forlæng eller forlad', 'more', () => menu());
+      dots.classList.add('g-more');
+      switcher([...(home ? [{ text: 'Min hub', run: () => goHome(now.expires) }] : []), { text, on: true, run: () => menu() }], dots);
     };
     const over = () => {
       if (document.querySelector('.g-over')) return;
       const back = el('button', 'u-btn lead full', el('span', '', home ? 'Tilbage til min hub' : 'Bed om adgang igen'));
       back.type = 'button';
-      back.onclick = () => location.assign(home || '/gaest');
+      back.onclick = () => goHome(-1);
       document.body.append(el('div', 'g-over', el('div', 'g-card', el('h2', '', 'Gæsteadgangen er slut'), back)));
     };
     async function check() {
@@ -46,10 +111,18 @@
       ui.form({ title: 'Søg om forlængelse', fields: [hours.box], submitText: 'Send', submit: async () => { await api('/api/gaest/extend', { hours: Number(hours.value) }); await check(); } });
     }
     async function leave() {
-      if (!(await ui.ask({ title: 'Forlad hubben', text: 'Din adgang slutter med det samme.', yes: 'Forlad' }))) return;
+      if (!(await ui.ask({ title: 'Forlad hubben', text: 'Din adgang slutter med det samme. Vil du bare hjem et øjeblik, så tryk "Min hub" øverst.', yes: 'Forlad helt', danger: true }))) return;
       await api('/api/gaest/leave', {});
-      location.assign(home || '/gaest');
+      goHome(-1);
     }
+    function menu() {
+      const sheet = ui.sheet({ title: name, body: el('div', 'u-fields',
+        group('', [row({ title: `${left(now.expires)} tilbage`, sub: `${location.hostname} · ${now.level === 'help' ? 'Hjælp' : 'Kun egne samtaler'}`, wrap: true })]),
+        now.extend ? note('Du har søgt om forlængelse og venter på svar.', 'soft') : button('Søg om forlængelse', () => { sheet.close(); extend(); }, { cls: 'lead full' }),
+        button('Forlad helt', () => { sheet.close(); leave(); }, { cls: 'danger full' })) });
+    }
+    // Gæster med kun egne samtaler har kun almindelig chat, så siden skal også se sådan ud.
+    if (guest.level === 'own') setTimeout(() => document.querySelector('#chat-surface button[data-surface="chat"]')?.click(), 800);
     paint();
     check();
     setInterval(check, 10000);
@@ -101,14 +174,25 @@
     function paint() {
       drawn = JSON.stringify([data.open, data.guests.map((g) => [g.id, g.status, g.extend, g.expires, g.log.length])]);
       const address = ui.field('Den andens adresse', { value: keep('aihub_gaest_til'), placeholder: 'fx hub.eksempel.dk', inputMode: 'url' });
-      const visit = () => {
+      const label = ui.field('Kald den', { value: keep('aihub_gaest_navn'), placeholder: 'fx Bror', maxLength: 16, autocapitalize: 'words' });
+      const said = note('', 'bad');
+      said.setAttribute('role', 'status');
+      const visit = async () => {
+        const stop = (text) => { said.textContent = text; };
+        stop('');
         let to = address.value.trim().replace(/\/+$/, '');
-        if (!to) return ui.toast('Skriv adressen først', true);
+        if (!to) return stop('Skriv adressen først.');
         if (!/^https?:\/\//i.test(to)) to = `https://${to}`;
         let url;
-        try { url = new URL('/gaest', to); } catch { return ui.toast('Adressen kan ikke læses', true); }
+        try { url = new URL('/gaest', to); } catch { return stop('Adressen kan ikke læses. Tjek stavningen.'); }
         keep('aihub_gaest_til', address.value.trim());
-        url.search = new URLSearchParams({ fra: location.origin }).toString();
+        if (url.origin === location.origin) return stop('Det er adressen på din egen hub.');
+        const problem = await reach(url.origin);
+        if (problem) return stop(problem);
+        const name = label.value.trim().slice(0, 16) || 'Anden hub';
+        keep('aihub_gaest_navn', label.value.trim());
+        saveHubs({ ...hubs(), [url.origin]: { name, until: 0, asked: Math.floor(Date.now() / 1000) } });
+        url.search = new URLSearchParams({ fra: location.origin, som: name }).toString();
         location.assign(url.href);
       };
       const past = data.guests.filter((g) => g.status === 'ended' || g.status === 'denied').slice(0, 5);
@@ -125,7 +209,7 @@
         ].filter(Boolean))),
         group('Lån din hub ud', [row({ title: 'Tag imod forespørgsler', on: data.open, onToggle: act('/api/guests/settings', { open: !data.open }) })],
           data.open ? `Den anden skal skrive din hubs adresse ind og bede om adgang. Du siger ja eller nej hver gang.` : 'Lukket: ingen kan bede om adgang.'),
-        group('Besøg en anden hub', [el('div', 'g-ask', address.box, button('Forbind', visit, { cls: 'lead full' }))], 'Du kommer over på den andens side og beder om lov. Knappen øverst fører dig tilbage.'),
+        group('Besøg en anden hub', [el('div', 'g-ask', address.box, label.box, button('Forbind', visit, { cls: 'lead full' }), said)], 'Du kommer over på den andens side og beder om lov. Øverst kan du skifte frem og tilbage mellem jeres hubbe.'),
         ...(past.length ? [group('Tidligere gæster', past.map((g) => row({ title: g.name, value: g.status === 'denied' ? 'Afvist' : 'Slut', run: log(g) })))] : []),
       ));
     }
@@ -157,7 +241,7 @@
     if (started || !me) return;
     started = true;
     if (me.guest) asGuest(me.guest);
-    else asOwner();
+    else { ownSwitcher(); setInterval(ownSwitcher, 30000); asOwner(); }
   };
   addEventListener('aihub-login', (e) => start(e.detail));
   start(window.__me);
