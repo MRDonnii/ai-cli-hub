@@ -11,15 +11,15 @@ use std::thread;
 use std::time::Duration;
 
 use serde_json::Value;
-use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent, WebviewWindowBuilder};
-use tauri::{AppHandle, Manager, Url, Webview, WebviewUrl, Wry};
+use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, Url, Webview, WebviewUrl, WindowEvent, Wry};
 
 use crate::update;
 
-/// A download that takes longer than this is mentioned while it runs.
+/// What takes longer than this is mentioned while it runs.
 const SLOW: Duration = Duration::from_secs(1);
-/// The webview gives up after a minute without an answer, and on macOS it does not say so.
-const NO_ANSWER: Duration = Duration::from_secs(90);
+/// The webview itself gives up after a minute. This is for when it does not say so.
+const NO_ANSWER: u32 = 90;
 const NOTE_STAYS: Duration = Duration::from_secs(12);
 
 #[derive(Default)]
@@ -28,7 +28,8 @@ pub struct Links(Mutex<Inner>);
 #[derive(Default)]
 struct Inner {
     windows: u32,
-    /// Windows that are still out of sight, because nobody knows yet if there is anything to show.
+    /// Windows that are out of sight: nobody knows yet if there is anything to show, or the user
+    /// has closed them while they were downloading.
     waiting: Vec<String>,
     running: Vec<Download>,
     /// What "Vis i mappen" shows.
@@ -108,17 +109,63 @@ fn show(app: &AppHandle, link: Url) -> tauri::Result<()> {
         stop_waiting(app, &label);
         return Err(e);
     }
+    let Some(win) = app.get_webview_window(&label) else {
+        return Ok(());
+    };
     #[cfg(windows)]
-    if let Some(win) = app.get_webview_window(&label) {
-        let _ = win.remove_menu();
-    }
-    thread::sleep(NO_ANSWER);
-    let loading = state(app).running.iter().any(|d| d.window == label);
-    if !loading && stop_waiting(app, &label) {
-        close(app, &label);
-        note(app, update::message("Filen kunne ikke hentes", "Der kom ikke noget svar. Prøv igen om lidt.", &[("file-ok", "OK")]));
-    }
+    let _ = win.remove_menu();
+    let (closing, closing_app) = (win.clone(), app.clone());
+    win.on_window_event(move |event| {
+        // A download stops without a word when its window goes away, so the window waits out of sight.
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            let label = closing.label();
+            let mut s = state(&closing_app);
+            if is_loading(&s, label) {
+                s.waiting.push(label.into());
+                drop(s);
+                api.prevent_close();
+                crate::put_away(&closing);
+            }
+        }
+    });
+    wait(app, &win);
     Ok(())
+}
+
+/// Until there is a page to show or a download has begun. Tells the user when neither comes.
+fn wait(app: &AppHandle, win: &WebviewWindow) {
+    let label = win.label();
+    let undecided = || {
+        let s = state(app);
+        s.waiting.iter().any(|l| l == label) && !is_loading(&s, label)
+    };
+    let mut told = None;
+    let mut gave_up = 0;
+    for _ in 0..NO_ANSWER {
+        thread::sleep(SLOW);
+        if !undecided() {
+            break;
+        }
+        if told.is_none() {
+            told = Some(post(app, update::message("Åbner filen", "Venter på svar.", &[("file-ok", "Skjul")])));
+        }
+        // macOS does not tell that the hub could not be reached, but then the window has no address any more.
+        // Twice, because that is also so for a moment when the page turns out to be a download.
+        gave_up = if win.url().is_err() { gave_up + 1 } else { 0 };
+        if gave_up == 2 {
+            break;
+        }
+    }
+    if undecided() && stop_waiting(app, label) {
+        close(app, label);
+        note(app, update::message("Filen kunne ikke hentes", "Der kom ikke noget svar. Prøv igen om lidt.", &[("file-ok", "OK")]));
+    } else if told.is_some_and(|number| state(app).notes == number) {
+        draw(app, None);
+    }
+}
+
+fn is_loading(s: &Inner, label: &str) -> bool {
+    s.running.iter().any(|d| d.window == label)
 }
 
 /// True for the one that ended the wait.
@@ -165,18 +212,21 @@ fn download(view: Webview, event: DownloadEvent<'_>) -> bool {
                 let at = s.running.iter().position(|d| d.window == window && d.url == url);
                 at.map(|at| s.running.remove(at))
             };
-            let Some(Download { path, .. }) = done else {
+            // macOS gives up without having asked for a name when the hub cannot be reached.
+            let path = done.map(|d| d.path);
+            if path.is_none() && success {
                 return true;
-            };
+            }
             // Not here: the window that is closed is the one that is calling.
             thread::spawn(move || {
-                // Its only purpose was this file
-                if stop_waiting(&app, &window) {
+                // Nobody is looking at it, and this was its last file.
+                let last = !is_loading(&state(&app), &window);
+                if last && stop_waiting(&app, &window) {
                     close(&app, &window);
                 }
-                let name = name_of(&path);
+                let name = path.as_deref().map_or("Filen".into(), name_of);
                 let text = if success {
-                    state(&app).last = Some(path);
+                    state(&app).last = path;
                     update::message(&format!("Hentet: {name}"), "Ligger i Overførsler.", &[("file-show", "Vis i mappen"), ("file-ok", "OK")])
                 } else {
                     update::message("Filen kunne ikke hentes", &format!("{name} blev ikke hentet. Prøv igen om lidt."), &[("file-ok", "OK")])
@@ -205,13 +255,19 @@ pub fn answer(app: &AppHandle, show: bool) {
     draw(app, None);
 }
 
-fn note(app: &AppHandle, view: Option<Value>) {
+/// Stays until something else is shown. The number tells if it is still the newest.
+fn post(app: &AppHandle, view: Option<Value>) -> u32 {
     let number = {
         let mut s = state(app);
         s.notes += 1;
         s.notes
     };
     draw(app, view);
+    number
+}
+
+fn note(app: &AppHandle, view: Option<Value>) {
+    let number = post(app, view);
     let app = app.clone();
     thread::spawn(move || {
         thread::sleep(NOTE_STAYS);
@@ -221,12 +277,13 @@ fn note(app: &AppHandle, view: Option<Value>) {
     });
 }
 
-/// In all windows, because the user may be looking at any of them. An offer of an update comes back afterwards.
+/// In all visible windows, because the user may be looking at any of them. An offer of an update comes back afterwards.
 fn draw(app: &AppHandle, view: Option<Value>) {
+    let hidden = state(app).waiting.clone();
     for (label, win) in app.webview_windows() {
         if label == "main" && view.is_none() {
             update::redraw(app);
-        } else if label == "main" || label.starts_with("file-") {
+        } else if label == "main" || (label.starts_with("file-") && !hidden.contains(&label)) {
             update::draw_in(&win, &view);
         }
     }
