@@ -154,7 +154,7 @@ fn make(app: &AppHandle) {
         return;
     }
     let nav_app = app.clone();
-    let built = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External(url))
+    let built = crate::links::attach(WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External(url)), app, LABEL)
         .title("Hurtigt spørgsmål")
         .inner_size(WIDTH, HEIGHT)
         .visible(false)

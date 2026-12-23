@@ -4,6 +4,8 @@
 <dict>
   <key>NSMicrophoneUsageDescription</key>
   <string>AI CLI Hub bruger mikrofonen til dansk stemme-diktering i chatten.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>AI CLI Hub lægger de filer, du henter, i mappen Overførsler.</string>
   <key>NSSpeechRecognitionUsageDescription</key>
   <string>AI CLI Hub bruger talegenkendelse til dansk diktering i chatten.</string>
 </dict>

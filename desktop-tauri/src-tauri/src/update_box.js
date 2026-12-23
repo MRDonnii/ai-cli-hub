@@ -13,7 +13,7 @@
   };
   const host = make('div', 'all:initial;position:fixed;right:20px;bottom:20px;z-index:2147483647;');
   host.id = ID;
-  const card = make('div', 'box-sizing:border-box;width:min(380px,calc(100vw - 40px));padding:18px 20px;border-radius:16px;background:#30302e;color:#faf9f5;border:1px solid rgba(222,220,209,.18);box-shadow:0 12px 40px rgba(0,0,0,.4);font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;');
+  const card = make('div', 'box-sizing:border-box;width:min(380px,calc(100vw - 40px));padding:18px 20px;overflow-wrap:anywhere;border-radius:16px;background:#30302e;color:#faf9f5;border:1px solid rgba(222,220,209,.18);box-shadow:0 12px 40px rgba(0,0,0,.4);font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;');
   card.setAttribute('role', 'status');
   card.lang = 'da';
   card.append(make('div', 'font-weight:600;', view.title), make('div', 'margin-top:4px;color:#b9b6ab;font-size:14px;', view.text));
