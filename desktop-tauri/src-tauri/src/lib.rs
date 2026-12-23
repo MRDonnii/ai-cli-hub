@@ -1,8 +1,11 @@
+mod update;
+
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
-use tauri::{AppHandle, Manager, Url};
+use tauri::webview::{PageLoadEvent, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, RunEvent, Url};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 struct HubConfig {
@@ -53,9 +56,24 @@ fn set_server_url(app: AppHandle, url: String) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(update::plugin())
+        .manage(update::Updates::default())
         .invoke_handler(tauri::generate_handler![get_server_url, set_server_url])
         .setup(|app| {
             let handle = app.handle();
+
+            // Vinduet laves her og ikke fra tauri.conf.json, så appen kan høre svarene fra opdateringsboksen.
+            let conf = app.config().app.windows[0].clone();
+            let nav_app = handle.clone();
+            WebviewWindowBuilder::from_config(handle, &conf)?
+                .initialization_script(update::page_script(handle))
+                .on_navigation(move |url| update::allow_navigation(&nav_app, url))
+                .on_page_load(|win, load| {
+                    if load.event() == PageLoadEvent::Finished {
+                        update::page_loaded(win.app_handle());
+                    }
+                })
+                .build()?;
 
             // Native menu med Skift Server (Cmd+,) og Genindlæs (Cmd+R)
             let change_srv = MenuItem::with_id(handle, "change_server", "Skift server-URL…", true, Some("CmdOrCtrl+,"))?;
@@ -77,12 +95,14 @@ pub fn run() {
                 ],
             )?;
 
+            let search = MenuItem::with_id(handle, "check_update", "Søg efter opdatering…", true, None::<&str>)?;
             let app_menu = Submenu::with_items(
                 handle,
                 "AI CLI Hub",
                 true,
                 &[
                     &PredefinedMenuItem::about(handle, Some("Om AI CLI Hub"), None)?,
+                    &search,
                     &PredefinedMenuItem::separator(handle)?,
                     &PredefinedMenuItem::hide(handle, None)?,
                     &PredefinedMenuItem::hide_others(handle, None)?,
@@ -108,6 +128,10 @@ pub fn run() {
             app.set_menu(menu)?;
 
             app.on_menu_event(|app_h, ev| {
+                if ev.id().as_ref() == "check_update" {
+                    update::check(app_h, true);
+                    return;
+                }
                 if let Some(win) = app_h.get_webview_window("main") {
                     match ev.id().as_ref() {
                         "change_server" => {
@@ -131,8 +155,14 @@ pub fn run() {
                 }
             }
 
+            update::start(handle);
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("Fejl ved opstart af AI CLI Hub Desktop");
+        .build(tauri::generate_context!())
+        .expect("Fejl ved opstart af AI CLI Hub Desktop")
+        .run(|app, event| {
+            if let RunEvent::Exit = event {
+                update::install_on_exit(app);
+            }
+        });
 }

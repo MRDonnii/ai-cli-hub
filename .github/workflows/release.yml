@@ -9,6 +9,10 @@ permissions:
   contents: write
   packages: write
 
+env:
+  # Pinned, because this program is trusted with the signing key.
+  TAURI_CLI: "@tauri-apps/cli@2.13.1"
+
 jobs:
   docker:
     runs-on: ubuntu-latest
@@ -41,34 +45,58 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
+      # macOS ties the microphone permission to the signature. An ad hoc signature is new in every build, so
+      # the permission would be lost at every update. Our own certificate gives all versions the same identity.
+      # It is not trusted by Apple and need not be: codesign only has to find it in a keychain.
+      # Without the secrets, or if it cannot be used here, the app is signed ad hoc.
+      - name: Load the code signing certificate
+        id: cert
+        env:
+          MAC_CERT_P12: ${{ secrets.MAC_CERT_P12 }}
+          MAC_CERT_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
+        run: .github/scripts/mac_cert.sh
       - name: Build Native Tauri v2 macOS Apps (Apple Silicon & Intel)
         working-directory: desktop-tauri
         env:
-          # Sign the whole bundle ad hoc. Without this macOS calls the app damaged and offers no "Open Anyway".
-          APPLE_SIGNING_IDENTITY: "-"
+          # "-" signs the whole bundle ad hoc. With no signature at all macOS calls the app damaged and offers no "Open Anyway".
+          APPLE_SIGNING_IDENTITY: ${{ steps.cert.outputs.identity || '-' }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           VER="${GITHUB_REF_NAME#v}"
           BASE_VER="${VER%%-*}"
           sed -i '' "s/\"version\": \"[^\"]*\"/\"version\": \"$BASE_VER\"/" src-tauri/tauri.conf.json
           sed -i '' "s/^version = \"[^\"]*\"/version = \"$BASE_VER\"/" src-tauri/Cargo.toml
-          npx --yes @tauri-apps/cli@2 icon app-icon.png
+          npx --yes "$TAURI_CLI" icon app-icon.png
+          # Without the key the app is built as usual, just with no update package
+          extra=()
+          [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] || extra=(--config '{"bundle":{"createUpdaterArtifacts":false}}')
           # hdiutil on the build machine is sometimes busy, so try again
           for target in aarch64-apple-darwin x86_64-apple-darwin; do
             for try in 1 2 3; do
-              npx --yes @tauri-apps/cli@2 build --target "$target" --bundles dmg && break
+              npx --yes "$TAURI_CLI" build --target "$target" --bundles app,dmg ${extra[@]+"${extra[@]}"} && break
               [ "$try" = 3 ] && exit 1
               sleep 15
             done
           done
-          mkdir -p dist-upload
+          mkdir -p dist-upload signatures
           for f in src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg; do
             cp "$f" "dist-upload/AI.CLI.Hub-${VER}-arm64-mac.dmg"
           done
           for f in src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg; do
             cp "$f" "dist-upload/AI.CLI.Hub-${VER}-intel-mac.dmg"
           done
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            for pair in aarch64:arm64 x86_64:intel; do
+              app="src-tauri/target/${pair%%:*}-apple-darwin/release/bundle/macos/AI CLI Hub.app.tar.gz"
+              cp "$app" "dist-upload/AI.CLI.Hub-${VER}-${pair##*:}-mac.app.tar.gz"
+              cp "$app.sig" "signatures/AI.CLI.Hub-${VER}-${pair##*:}-mac.app.tar.gz.sig"
+            done
+          fi
       - name: Check that the apps are signed correctly
         working-directory: desktop-tauri
+        env:
+          IDENTITY: ${{ steps.cert.outputs.identity }}
         run: |
           for f in dist-upload/*.dmg; do
             mnt="$(mktemp -d)"
@@ -76,13 +104,25 @@ jobs:
             codesign --verify --deep --strict --verbose=2 "$mnt/AI CLI Hub.app"
             # Mikrofonen skal med i signaturen, ellers kan man ikke diktere.
             codesign -d --entitlements - "$mnt/AI CLI Hub.app" | grep -q com.apple.security.device.audio-input
+            # With our certificate the identity must point at that certificate, not at this one build.
+            if [ -n "$IDENTITY" ]; then
+              codesign -d -r- "$mnt/AI CLI Hub.app" 2>/dev/null | grep -i "certificate .* = H\"$IDENTITY\""
+            fi
             hdiutil detach "$mnt" || hdiutil detach "$mnt" -force
           done
       - name: Upload macOS Tauri DMGs to Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            desktop-tauri/dist-upload/*.dmg
+            desktop-tauri/dist-upload/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signatures-mac
+          path: desktop-tauri/signatures
+          if-no-files-found: ignore
+      - name: Remove the certificate again
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/aihub.keychain-db" 2>/dev/null || true
 
   desktop-tauri-win:
     runs-on: windows-latest
@@ -95,19 +135,59 @@ jobs:
       - name: Build Native Tauri v2 Windows Installer
         working-directory: desktop-tauri
         shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           VER="${GITHUB_REF_NAME#v}"
           BASE_VER="${VER%%-*}"
           sed -i "s/\"version\": \"[^\"]*\"/\"version\": \"$BASE_VER\"/" src-tauri/tauri.conf.json
           sed -i "s/^version = \"[^\"]*\"/version = \"$BASE_VER\"/" src-tauri/Cargo.toml
-          npx --yes @tauri-apps/cli@2 icon app-icon.png
-          npx --yes @tauri-apps/cli@2 build --bundles nsis
-          mkdir -p dist-upload
+          npx --yes "$TAURI_CLI" icon app-icon.png
+          # Without the key the app is built as usual, just with no update package
+          extra=()
+          [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] || extra=(--config '{"bundle":{"createUpdaterArtifacts":false}}')
+          npx --yes "$TAURI_CLI" build --bundles nsis ${extra[@]+"${extra[@]}"}
+          mkdir -p dist-upload signatures
           for f in src-tauri/target/release/bundle/nsis/*.exe; do
             cp "$f" "dist-upload/AI.CLI.Hub-${VER}-win-setup.exe"
+            # The installer is also the update package on Windows
+            if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+              cp "$f.sig" "signatures/AI.CLI.Hub-${VER}-win-setup.exe.sig"
+            fi
           done
       - name: Upload Windows Tauri Installer to Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
             desktop-tauri/dist-upload/*.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signatures-win
+          path: desktop-tauri/signatures
+          if-no-files-found: ignore
+
+  # Installed apps look for latest.json. It is added last, so it never points at something that is not there yet.
+  desktop-update-feed:
+    needs: [desktop-tauri-mac, desktop-tauri-win]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: signatures-*
+          path: signatures
+          merge-multiple: true
+      - name: Publish latest.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [ -z "$(ls signatures 2>/dev/null)" ]; then
+            echo "::warning::TAURI_SIGNING_PRIVATE_KEY is not set, so installed apps are not told about this version."
+            exit 0
+          fi
+          gh release view "$TAG" --json assets > assets.json
+          python3 .github/scripts/latest_json.py --repo "$GH_REPO" --tag "$TAG" --signatures signatures --assets assets.json --out latest.json
+          gh release upload "$TAG" latest.json --clobber

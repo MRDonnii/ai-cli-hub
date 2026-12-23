@@ -9,3 +9,6 @@ desktop/dist/
 desktop/node_modules/
 app/static/vendor/
 .DS_Store
+desktop-tauri/src-tauri/target/
+desktop-tauri/src-tauri/gen/
+desktop-tauri/src-tauri/icons/

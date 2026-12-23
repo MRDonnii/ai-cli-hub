@@ -11,6 +11,7 @@
     "windows": [
       {
         "label": "main",
+        "create": false,
         "title": "AI CLI Hub",
         "width": 1400,
         "height": 900,
@@ -24,8 +25,21 @@
       "csp": null
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDgyQ0FGOTg0RkE2OEQ5NkYKUldSdjJXajZoUG5LZ3E0RXpuSnBvQVZ4YkJGeDdwUDJKQmEyc1RzMzhhS3JuZitUUHErNk1lelkK",
+      "endpoints": [
+        "https://github.com/MRDonnii/ai-cli-hub/releases/latest/download/latest.json"
+      ],
+      "requireSignedVersion": true,
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": true,
     "targets": [
       "dmg",
       "app",

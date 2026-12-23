@@ -23,6 +23,7 @@ A self-hosted Docker workstation and web/desktop UI for running **Claude Code**,
 - **1-Click CLI Updates & Remote Control Manager:**
   - Keep `claude`, `codex`, and `agy` updated on persistent storage and manage background remote-control processes with live logs.
 - **Desktop App (macOS & Windows) + PWA:**
+  - The native app (`desktop-tauri/`) keeps itself up to date: it fetches new versions in the background and asks before it restarts. Version 4.22.0 and older must be replaced by hand once.
   - Includes an Electron wrapper in `desktop/` for macOS (`arm64` + `x64`) and Windows (`x64`), plus PWA support for iOS/Android.
 
 ## Quick Start (Docker Compose)
@@ -113,6 +114,17 @@ npm run build:all
 ```
 
 Packaged `.zip` builds appear in `desktop/dist/`.
+
+### Self-updating app (`desktop-tauri/`)
+
+`.github/workflows/release.yml` builds the native app for every `v*` tag. When all packages are on the release it adds `latest.json`, which installed apps read shortly after start and every four hours. An update is only installed if it is signed with the key whose public half is in `tauri.conf.json`. Versions are compared as `X.Y.Z`, so raise that number for every release: `4.23.0-beta.2` is not offered to someone who has `4.23.0-beta.1`.
+
+| Repository secret | Used for |
+| --- | --- |
+| `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Signing updates. Without them the app is built, but no `latest.json` is published. **If the key is lost, installed apps can never update themselves again.** |
+| `MAC_CERT_P12` (base64), `MAC_CERT_PASSWORD` | Self-signed macOS code signing certificate. Gives every version the same identity, so macOS keeps the microphone permission. Without them the app is signed ad hoc. |
+
+If you fork this, make your own key with `npx @tauri-apps/cli signer generate` and change `pubkey` and `endpoints`.
 
 ## License
 
