@@ -43,6 +43,8 @@ Then open **Accounts & Login** to sign in to the CLIs you use. If a CLI is missi
 
 A few releases also change the container itself. The hub tells you when that is the case, and you then run `git pull && docker compose up -d --build` on the server. The same command is needed once when you come from a version before 4.11.
 
+If you run a version before 4.11 without Compose, or have your own changes in the image, `bash install/opgrader.sh [container]` on the server moves it to the new container. It keeps your folders, ports, settings and own tools, takes a backup and goes back by itself if the new version does not answer.
+
 ### Without Compose (e.g. Unraid)
 
 ```bash
