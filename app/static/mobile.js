@@ -74,11 +74,11 @@
     if (run) b.addEventListener('click', run);
     return b;
   }
-  // Vores eget mærke som i samtalerne, men med stråler helt ind til midten, der ånder på skift.
-  const RAYS = Array.from({ length: 12 }, (_, i) => `<g transform="rotate(${i * 30} 12 12)"><line x1="12" y1="${i % 2 ? 3.4 : 1.8}" x2="12" y2="10.400" style="--n:${i}"/></g>`).join('');
+  // Vores eget mærke som i samtalerne, i to lag, der ånder på skift.
+  const rays = (from, y) => `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.700" stroke-linecap="round">${Array.from({ length: 6 }, (_, i) => `<line x1="12" y1="${y}" x2="12" y2="10.400" transform="rotate(${from + i * 60} 12 12)"/>`).join('')}</svg>`;
   const star = () => {
     const s = el('span', 'mb-star');
-    s.innerHTML = `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.700" stroke-linecap="round">${RAYS}</svg>`;
+    s.innerHTML = rays(0, 1.8) + rays(30, 3.4);
     return s;
   };
   const move = (node, frames, ms = 280, easing = EASE) => (calm.matches ? null : node.animate(frames, { duration: ms, easing, fill: 'both' }));

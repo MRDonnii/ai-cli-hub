@@ -117,7 +117,7 @@ a.msg-att-file:hover { background:var(--hover); }
 /* Under svaret */
 .msg-foot { display:flex; flex-wrap:wrap; align-items:center; gap:0 4px; min-height:36px; margin:8px 0 0 -9px; font-size:13px; color:var(--faint); }
 .msg-foot button { height:36px; padding:0 12px; border:0; border-radius:10px; background:none; color:var(--muted); font-size:14px; cursor:pointer; }
-.msg-foot > span { flex:1 1 0; min-width:0; line-height:18px; }
+.msg-foot > span:not(.spark) { flex:1 1 0; min-width:0; line-height:18px; }
 /* Stjernen står for sig selv under knapperne, så den ikke ligner en af dem */
 .msg-foot .spark { display:none; order:1; width:20px; height:20px; margin:6px calc(100% - 34px) 6px 10px; }
 .last .msg-foot .spark { display:block; }
@@ -167,12 +167,13 @@ details[open] > summary > .chev { transform:rotate(90deg); }
 .live-foot { display:flex; align-items:center; gap:10px; min-height:36px; margin-top:4px; font-size:15px; color:var(--muted); }
 #live-status { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 #live-timer { flex:none; font-size:13px; font-variant-numeric:tabular-nums; color:var(--faint); }
-.spark { flex:none; width:22px; height:22px; color:var(--accent); }
-.spark line { transform-origin:12px 12px; }
-.spark.on .rays { transform-origin:12px 12px; animation:spark-turn 4.8s steps(24) infinite; }
-.spark.on line { animation:spark-ray 1.5s ease-in-out infinite alternate; animation-delay:calc(var(--n) * -.37s); }
+.spark { position:relative; display:inline-block; flex:none; width:22px; height:22px; color:var(--accent); }
+.spark svg { position:absolute; inset:0; width:100%; height:100%; }
+.spark.on { animation:spark-turn 10s linear infinite; will-change:transform; }
+.spark.on svg { animation:spark-breathe 1.4s ease-in-out infinite alternate; will-change:transform; }
+.spark.on svg + svg { animation-delay:-1.4s; }
 @keyframes spark-turn { to { transform:rotate(360deg); } }
-@keyframes spark-ray { from { transform:scaleY(1); } to { transform:scaleY(.74); } }
+@keyframes spark-breathe { to { transform:scale(.7); } }
 .shine { background:linear-gradient(100deg, var(--muted) 40%, var(--text) 50%, var(--muted) 60%) 100% 0 / 260% 100%; -webkit-background-clip:text; background-clip:text; color:transparent; animation:shine 2.2s linear infinite; }
 @keyframes shine { to { background-position:-30% 0; } }
 .fresh { animation:fresh .42s ease-out both; }

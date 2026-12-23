@@ -20,11 +20,11 @@
   .shell .mb-round { width:44px; height:44px; flex:none; padding:0; display:inline-flex; align-items:center; justify-content:center; border:0; border-radius:50%; background:var(--panel); color:var(--text); cursor:pointer; transition:transform .15s, background .15s; }
   .shell .mb-round:active { transform:scale(.93); background:var(--panel-2); }
   .mb-dot { width:8px; height:8px; flex:none; border-radius:50%; background:var(--blue); }
-  .mb-star { display:inline-flex; flex:none; color:var(--accent); }
-  .mb-star svg { width:18px; height:18px; overflow:visible; animation:mb-spin 40s linear infinite; }
-  .mb-star line { transform-box:view-box; transform-origin:12px 12px; animation:mb-ray 2.4s ease-in-out infinite; animation-delay:calc(var(--n) * -.42s); }
+  .mb-star { display:inline-grid; flex:none; color:var(--accent); animation:mb-spin 40s linear infinite; will-change:rotate; }
+  .mb-star svg { grid-area:1/1; width:18px; height:18px; overflow:visible; animation:mb-ray 1.8s ease-in-out infinite alternate; will-change:scale; }
+  .mb-star svg + svg { animation-delay:-1.8s; }
   @keyframes mb-spin { to { rotate:360deg; } }
-  @keyframes mb-ray { 50% { scale:.8; opacity:.75; } }
+  @keyframes mb-ray { to { scale:.78; } }
 
   /* Siden er ét lag, der kan skubbes til højre af menuen */
   .shell .main { position:relative; background:var(--bg); z-index:1; }

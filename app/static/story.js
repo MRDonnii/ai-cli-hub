@@ -17,9 +17,11 @@
   const COPY = svg('<rect x="8.500" y="8.500" width="11" height="11" rx="2.500"/><path d="M15.500 8.500V7a2.500 2.500 0 0 0-2.500-2.500H7A2.500 2.500 0 0 0 4.500 7v6A2.500 2.500 0 0 0 7 15.500h1.500"/>');
   const DONE = svg('<path d="m5 12.500 4.500 4.500L19 7.500"/>');
   const WARN = svg('<circle cx="12" cy="12" r="8.500"/><path d="M12 7.800v5M12 16.200v.1"/>');
-  // Vores eget mærke: tolv stråler, der ånder, mens der arbejdes.
-  const RAYS = Array.from({ length: 12 }, (_, i) => `<g transform="rotate(${i * 30} 12 12)"><line x1="12" y1="${i % 2 ? 3.6 : 2.2}" x2="12" y2="11" style="--n:${i % 6}"/></g>`).join('');
-  const spark = (on) => `<svg class="spark${on ? ' on' : ''}" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><g class="rays">${RAYS}</g></svg>`;
+  // Vores eget mærke: seks lange og seks korte stråler i hver sit lag, der ånder på skift. Kun hele lag bevæger sig,
+  // så grafikdelen klarer det alene, og det glider også, mens siden har travlt med at skrive svaret.
+  const rays = (from, y) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">${Array.from({ length: 6 }, (_, i) => `<line x1="12" y1="${y}" x2="12" y2="11" transform="rotate(${from + i * 60} 12 12)"/>`).join('')}</svg>`;
+  const RAYS = rays(0, 2.2) + rays(30, 3.6);
+  const spark = (on) => `<span class="spark${on ? ' on' : ''}" aria-hidden="true">${RAYS}</span>`;
 
   function time(ms) {
     const s = Math.round(Number(ms || 0) / 1000);
