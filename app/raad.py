@@ -68,6 +68,9 @@ async def stream(
     if message_id and message_id in (chat.get("received_ids") or []):
         yield f"data: {json.dumps({'type': 'received'})}\n\n"
         return
+    if handover.resting():
+        yield _error("busy", "Hubben er ved at genstarte")
+        return
     if chats.is_running(chat_id):
         yield _error("busy", "Der kører allerede et svar i denne chat")
         return

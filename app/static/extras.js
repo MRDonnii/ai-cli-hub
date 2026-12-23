@@ -287,11 +287,14 @@
   function report() {
     const visible = document.visibilityState === 'visible';
     const chat = visible && $('view-chat').classList.contains('active') ? window.__chatState?.activeChatId || '' : '';
-    const now = `${visible} ${chat}`;
+    // Svares der stadig, siges det, hvor langt skærmen er nået. Ellers kan et svar, der bliver færdigt, idet man går, gå tabt.
+    const st = window.__chatState, busy = chat && (st.activeRuns[chat] || st.streamingChats.has(chat));
+    const upto = busy ? Math.max(0, ...(st.activeChat?.messages || []).map((m) => (m.role === 'assistant' && m.created_at) || 0)) : null;
+    const now = `${visible} ${chat} ${upto}`;
     if (!loggedIn() || (now === told && (!visible || Date.now() - toldAt < 15000))) return;
     told = now;
     toldAt = Date.now();
-    api('/api/push/seen', { device, chat_id: chat, visible }, { keepalive: true })
+    api('/api/push/seen', { device, chat_id: chat, visible, upto }, { keepalive: true })
       .then(({ unread }) => { if (on) (unread ? navigator.setAppBadge?.(unread) : navigator.clearAppBadge?.())?.catch(() => {}); })
       .catch(() => { told = ''; });
   }
@@ -301,12 +304,15 @@
 
   // ==================== Tryk på en besked ====================
   const typed = new WeakSet();
-  document.addEventListener('input', (e) => typed.add(e.target), true);
+  // I et vindue med en Gem-knap tæller alt, der er valgt, også lister og kontakter.
+  const FORM = 'form:has([type=submit])';
+  const changed = (e) => { typed.add(e.target); const f = e.target.closest?.(FORM); if (f) typed.add(f); };
+  for (const ev of ['input', 'change']) document.addEventListener(ev, changed, true);
   const TEXT = 'textarea, input:not([type=search], [type=checkbox], [type=radio], [type=range])';
-  // Lukker ark og vinduer, så samtalen kan ses. Har man skrevet noget i et af dem, bliver de stående.
+  // Lukker ark og vinduer, så samtalen kan ses. Har man skrevet eller ændret noget i et af dem, bliver de stående.
   function clearWindows() {
-    const fields = document.querySelectorAll(`:is(dialog[open], .mb-sheet) :is(${TEXT})`);
-    if ([...fields].some((f) => typed.has(f) && f.value.trim())) return false;
+    const fields = document.querySelectorAll(`:is(dialog[open], .mb-sheet) :is(${TEXT}, ${FORM})`);
+    if ([...fields].some((f) => typed.has(f) && (f.matches('form') || f.value.trim()))) return false;
     window.__mobile?.closeAll();
     document.querySelectorAll('dialog[open]').forEach((d) => d.close());
     return true;

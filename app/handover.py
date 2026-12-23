@@ -20,6 +20,7 @@ RUN_DIR = os.environ.get("AI_HUB_RUN_DIR", "/run/ai-hub")
 RELAY_FLAG = "aihub_relay"  # sættes kun af den private socket, aldrig ud fra noget i selve kaldet
 
 _active = True  # uden vagten (f.eks. i en prøve) er der kun én udgave, og den er altid aktiv
+_resting = False  # containeren genstartes om lidt, så der begyndes ikke på noget nyt
 _old = ""
 _client: httpx.AsyncClient | None = None
 _elsewhere: dict[str, dict[str, Any]] = {}  # samtaler, den gamle udgave stadig svarer i
@@ -33,6 +34,15 @@ def is_active() -> bool:
 def set_active(on: bool) -> None:
     global _active
     _active = on
+
+
+def rest(on: bool) -> None:
+    global _resting
+    _resting = on
+
+
+def resting() -> bool:
+    return _resting
 
 
 def runs_elsewhere() -> dict[str, dict[str, Any]]:

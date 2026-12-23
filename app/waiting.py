@@ -105,7 +105,7 @@ async def _loop() -> None:
         except asyncio.TimeoutError:
             pass
         _wake.clear()
-        if not handover.is_active():
+        if not handover.is_active() or handover.resting():
             continue
         try:
             waiting = [c["id"] for c in await asyncio.to_thread(list_chats, archived=True) if c.get("queued") and c["id"] not in _sending]

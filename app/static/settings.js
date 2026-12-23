@@ -200,19 +200,28 @@
   save.type = 'submit';
   const loginForm = el('form', 'u-form u-card', el('div', 'u-fields', loginUser.box, now.box, fresh.box), said, save);
   $('login-box').append(loginForm);
-  ui.onView('login', () => { if (!loginUser.value) loginUser.value = user.textContent.trim(); });
+  // Hubbens eget brugernavn. Kommer man ind gennem Tailscale eller en proxy, kan man hedde noget andet der.
+  let ownName = '';
+  ui.onView('login', async () => {
+    const { local_username: name } = await api('/api/auth/me').catch(() => ({}));
+    if (!name) return;
+    if (loginUser.value === ownName) loginUser.value = name;
+    ownName = name;
+  });
   loginForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     said.className = 'u-msg';
     said.textContent = 'Gemmer …';
     try {
       const name = loginUser.value.trim();
-      await api('/api/auth/password', { current_password: now.value, new_password: fresh.value || null, new_username: name || null });
+      await api('/api/auth/password', { current_password: now.value, new_password: fresh.value || null, new_username: name !== ownName ? name : null });
+      ownName = name;
       try { localStorage.setItem('aihub_user', name); } catch {}
-      said.textContent = 'Gemt. Log ind igen med dine nye oplysninger.';
       $('login-user').value = name;
       now.value = fresh.value = '';
-      setTimeout(window.__showLogin, 1200);
+      const inside = (await api('/api/auth/me').catch(() => ({}))).authenticated;
+      said.textContent = inside ? 'Gemt.' : 'Gemt. Log ind igen med dine nye oplysninger.';
+      if (!inside) setTimeout(window.__showLogin, 1200);
     } catch (err) {
       said.className = 'u-msg bad';
       said.textContent = err.message;
@@ -376,6 +385,16 @@
           ui.toast('Hubben er klar igen. Siden bliver hentet på ny.');
           setTimeout(() => location.reload(), 900);
           return;
+        }
+        if (h && !away) {
+          const st = await api('/api/hub/update/status');
+          if (st.job?.status === 'error') { // den kom aldrig i gang, så der er ikke noget at vente på
+            clearInterval(backTimer);
+            backTimer = null;
+            Object.assign(hub, { job: st.job, active_agents: st.active_agents || [] });
+            paintHub();
+            return;
+          }
         }
       } catch { away = true; }
       if (tries > 60) { clearInterval(backTimer); backTimer = null; }

@@ -1291,6 +1291,9 @@ async def stream_chat_turn(
         # Browseren mistede forbindelsen og sendte igen. Beskeden er modtaget, og svaret kommer med synkroniseringen.
         yield f"data: {json.dumps({'type': 'received'})}\n\n"
         return
+    if handover.resting():  # siden lægger selv beskeden i kø, og den sendes, når hubben er oppe igen
+        yield f"data: {json.dumps({'type': 'error', 'code': 'busy', 'message': 'Hubben er ved at genstarte'})}\n\n"
+        return
     if is_running(chat_id):
         yield f"data: {json.dumps({'type': 'error', 'code': 'busy', 'message': 'Der kører allerede et svar i denne chat'})}\n\n"
         return
@@ -2188,8 +2191,8 @@ async def stream_team_turn(
 ) -> AsyncGenerator[str, None]:
     """Kører 2-3 agenter i samme opgave (pipeline eller parallelt) og samler alt i chatten."""
     chat = load_chat(chat_id)
-    if not chat or is_running(chat_id):
-        message = "Der kører allerede et svar i denne chat" if chat else "Chat findes ikke"
+    if not chat or handover.resting() or is_running(chat_id):
+        message = "Chat findes ikke" if not chat else "Hubben er ved at genstarte" if handover.resting() else "Der kører allerede et svar i denne chat"
         yield f"data: {json.dumps({'type': 'error', 'code': 'busy' if chat else 'gone', 'message': message})}\n\n"
         return
 

@@ -5,13 +5,15 @@ Hver opgave husker, hvor langt den er nået ("slot"). Er næste tidspunkt dereft
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import fcntl
 import json
 import os
 import secrets
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from app import handover, push
 from app.chat_manager import create_chat, is_running, load_chat, save_changes, stream_chat_turn
@@ -43,6 +45,11 @@ def _default_data() -> dict[str, Any]:
     }
 
 
+def busy() -> bool:
+    """Også mens en opgave gøres klar, og svaret endnu ikke er begyndt."""
+    return bool(_running)
+
+
 def _load() -> dict[str, Any]:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     if SCHED_FILE.exists():
@@ -54,14 +61,23 @@ def _load() -> dict[str, Any]:
                 return data
         except Exception:
             pass
-    d = _default_data()
-    _save(d)
-    return d
+    return _default_data()
+
+
+@contextlib.contextmanager
+def _edit() -> Iterator[dict[str, Any]]:
+    """Læs, ret og gem under lås. Under en opdatering kører to udgaver af hubben side om side."""
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    with open(f"{SCHED_FILE}.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        data = _load()
+        yield data
+        _save(data)
 
 
 def _save(data: dict[str, Any]) -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = SCHED_FILE.with_suffix(".tmp")
+    tmp = SCHED_FILE.with_suffix(f".{os.getpid()}.tmp")  # udgaver til og med 4.18.2 bruger schedules.tmp uden lås
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
     tmp.replace(SCHED_FILE)
 
@@ -113,11 +129,8 @@ def _slot(t: dict[str, Any], now: float) -> float:
 
 
 def set_auto_update(enabled: bool, hour: int = 4, minute: int = 0) -> dict[str, Any]:
-    data = _load()
-    data["auto_update_clis"]["enabled"] = bool(enabled)
-    data["auto_update_clis"]["hour"] = max(0, min(23, int(hour)))
-    data["auto_update_clis"]["minute"] = max(0, min(59, int(minute)))
-    _save(data)
+    with _edit() as data:
+        data["auto_update_clis"].update(enabled=bool(enabled), hour=max(0, min(23, int(hour))), minute=max(0, min(59, int(minute))))
     return data["auto_update_clis"]
 
 
@@ -157,22 +170,21 @@ def upsert_task(
         if enabled and not ahead:
             raise ValueError("Tidspunktet er allerede passeret. Vælg et senere.")
     what = {"prompt": prompt.strip(), "provider": provider, "model": model, "cwd": cwd, "same_chat": bool(same_chat), "only_news": bool(only_news)}
-    data = _load()
-    t = next((t for t in data["tasks"] if t["id"] == task_id), None) if task_id else None
-    if t is None:
-        if task_id:
-            raise ValueError("Opgaven er slettet i mellemtiden.")
-        t = {
-            "id": secrets.token_hex(4), "name": "Planlagt opgave", "slot": now,
-            "last_run_date": "", "last_run_at": None, "last_chat_id": chat_id if same_chat and chat_id else None, "last_status": "Ikke kørt endnu",
-        }
-        data["tasks"].append(t)
-    elif any(t.get(k, NEW_FIELDS.get(k)) != v for k, v in {**when, "enabled": bool(enabled)}.items()):
-        t["slot"] = now  # et nyt tidspunkt tæller herfra, så noget, der allerede er passeret, ikke går i gang
-    rights = _rights({**t, "same_chat": same_chat or t.get("same_chat")})
-    what.update(mode=mode or rights["mode"], surface=surface or rights["surface"])
-    t.update(what, **when, name=name.strip() or t["name"], enabled=bool(enabled))
-    _save(data)
+    with _edit() as data:
+        t = next((t for t in data["tasks"] if t["id"] == task_id), None) if task_id else None
+        if t is None:
+            if task_id:
+                raise ValueError("Opgaven er slettet i mellemtiden.")
+            t = {
+                "id": secrets.token_hex(4), "name": "Planlagt opgave", "slot": now,
+                "last_run_date": "", "last_run_at": None, "last_chat_id": chat_id if same_chat and chat_id else None, "last_status": "Ikke kørt endnu",
+            }
+            data["tasks"].append(t)
+        elif any(t.get(k, NEW_FIELDS.get(k)) != v for k, v in {**when, "enabled": bool(enabled)}.items()):
+            t["slot"] = now  # et nyt tidspunkt tæller herfra, så noget, der allerede er passeret, ikke går i gang
+        rights = _rights({**t, "same_chat": same_chat or t.get("same_chat")})
+        what.update(mode=mode or rights["mode"], surface=surface or rights["surface"])
+        t.update(what, **when, name=name.strip() or t["name"], enabled=bool(enabled))
     return t
 
 
@@ -186,24 +198,20 @@ def set_enabled(task_id: str, enabled: bool) -> dict[str, Any]:
 
 
 def delete_task(task_id: str) -> bool:
-    data = _load()
-    before = len(data["tasks"])
-    data["tasks"] = [t for t in data["tasks"] if t["id"] != task_id]
-    if len(data["tasks"]) == before:
-        return False
-    _save(data)
-    return True
+    with _edit() as data:
+        before = len(data["tasks"])
+        data["tasks"] = [t for t in data["tasks"] if t["id"] != task_id]
+    return len(data["tasks"]) < before
 
 
 # --- Kørsel ---
 
 def _change(task_id: str, **fields: Any) -> None:
     """Filen læses igen hver gang, for brugeren kan have rettet i opgaverne imens."""
-    data = _load()
-    for t in data["tasks"]:
-        if t["id"] == task_id:
-            t.update(fields)
-            _save(data)
+    with _edit() as data:
+        for t in data["tasks"]:
+            if t["id"] == task_id:
+                t.update(fields)
 
 
 def _rights(t: dict[str, Any]) -> dict[str, str]:
@@ -251,6 +259,8 @@ async def _run(t: dict[str, Any], chat_id: str) -> None:
 
 def _start(t: dict[str, Any], **reached: Any) -> str:
     """Sætter opgaven i gang. Hvor langt den er nået, gemmes først, så en genstart midt i det hele ikke giver to kørsler."""
+    if handover.resting():
+        raise ValueError("Hubben er ved at genstarte. Prøv igen om lidt.")
     chat_id = t.get("last_chat_id") if t.get("same_chat") else None
     chat = load_chat(chat_id) if chat_id else None
     if not chat or chat.get("deleted"):
@@ -273,12 +283,12 @@ async def run_task_now(task_id: str) -> dict[str, Any]:
 
 
 async def _update_programs(now: datetime) -> None:
-    data, today = _load(), now.strftime("%Y-%m-%d")
-    au = data["auto_update_clis"]
+    today = now.strftime("%Y-%m-%d")
+    au = _load()["auto_update_clis"]
     if not au.get("enabled") or au.get("last_run_date") == today or now.hour != int(au.get("hour", 4)) or now.minute < int(au.get("minute", 0)):
         return
-    au.update(last_run_date=today, last_status=f"Startet {now.strftime('%H:%M')}")
-    _save(data)
+    with _edit() as data:
+        data["auto_update_clis"].update(last_run_date=today, last_status=f"Startet {now.strftime('%H:%M')}")
     for cid in ("claude", "codex", "agy"):
         try:
             await start_cli_update(cid)
@@ -308,7 +318,7 @@ async def tick(now: float | None = None) -> None:
 
 async def _scheduler_loop() -> None:
     while True:
-        if not handover.is_active():
+        if not handover.is_active() or handover.resting():
             await asyncio.sleep(1)
             continue
         try:

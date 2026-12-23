@@ -230,7 +230,7 @@
       b.type = 'button';
       b.setAttribute('aria-label', name);
       b.setAttribute('aria-pressed', picked.has(i));
-      b.addEventListener('click', () => { if (!picked.delete(i)) picked.add(i); b.setAttribute('aria-pressed', picked.has(i)); });
+      b.addEventListener('click', () => { if (!picked.delete(i)) picked.add(i); b.setAttribute('aria-pressed', picked.has(i)); b.dispatchEvent(new Event('input', { bubbles: true })); });
       return b;
     })));
     return { box, get value() { return [...picked].sort((a, b) => a - b); } };

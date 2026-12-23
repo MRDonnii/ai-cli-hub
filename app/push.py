@@ -130,18 +130,20 @@ def _state() -> Iterator[dict[str, Any]]:
             tmp.replace(STATE_FILE)
 
 
-def seen(device: str, chat_id: str, visible: bool) -> int:
-    """Siden melder, hvad der er fremme. Svarer med antal ulæste samtaler."""
+def seen(device: str, chat_id: str, visible: bool, upto: int | None = None) -> int:
+    """Siden melder, hvad der er fremme. Svarer med antal ulæste samtaler.
+    `upto`: agenten arbejder stadig på skærmen, og det nyeste svar, der er vist, er herfra. Et nyere er altså ikke set."""
     now = time.time()
     with _state() as data:
         screens = _watched(data)
         before = screens.pop(device, None)
         # Den samtale, enheden lige har forladt, nåede også at være fremme, hvis den har meldt sig hele tiden.
-        shown = {before["chat"]} if before and now - before["at"] < 20 else set()
+        shown = {before["chat"]: before.get("upto")} if before and now - before["at"] < 20 else {}
         if visible:
-            screens[device] = {"chat": chat_id, "at": int(now)}
-            shown.add(chat_id)
-        data["unread"] = [c for c in data["unread"] if c not in shown]
+            screens[device] = {"chat": chat_id, "at": int(now), "upto": upto}
+            shown[chat_id] = upto
+        news = data.get("news", {})
+        data["unread"] = [c for c in data["unread"] if c not in shown or (shown[c] is not None and news.get(c, {}).get("last", 0) > shown[c])]
         data["seen"] = screens
         _tidy(data)
         return len(_unseen(data))
@@ -235,29 +237,39 @@ async def notify(chat_id: str, title: str, answer: dict[str, Any], failed: bool 
     at = int(answer.get("created_at") or time.time())
     with _state() as data:
         _add(data, chat_id, failed, asks, at)
-    # Står samtalen fremme på en skærm, siger den til, når svaret er set. Er den faldet ud, kommer beskeden lidt senere.
-    while True:
-        with _state() as data:
-            screens, unseen = _watched(data), _unseen(data)
-            if data["news"].get(chat_id, {}).get("last") != at:  # set, eller der er kommet et nyere svar
-                return
-            badge = len(unseen)
-            subs = [s for s in data["subs"].values() if s["device"] not in screens]
-        if chat_id in unseen:
-            break
-        await asyncio.sleep(2)
+        first = _watched(data)
     long_enough = planned or (answer.get("duration_ms") or 0) >= LONG_ENOUGH * 1000
-    if not subs or not (failed or asks or long_enough) or not available():
+    if not (failed or asks or long_enough) or not available():
         return
     text = first_line(answer.get("content", ""))
     if failed:
         text = f"Noget gik galt. {first_line(str(answer.get('content', '')).replace('⚠️', ''), 110)}".strip()
     elif asks:
         text = f"Venter på dit svar. {text}".strip()
-    message = {"title": first_line(title, 60) or "AI CLI Hub", "body": text or "Svaret er klar", "chat": chat_id, "badge": badge}
-    results = await asyncio.gather(*(_post(s, message, chat_id) for s in subs), return_exceptions=True)
-    for err in (r for r in results if isinstance(r, Exception)):
-        print(f"[AI-CLI-Hub] Beskeden kunne ikke sendes: {err}", flush=True)
+    message = {"title": first_line(title, 60) or "AI CLI Hub", "body": text or "Svaret er klar", "chat": chat_id}
+    # Står samtalen fremme på en skærm, siger den til, når svaret er set. Er en skærm faldet ud, får den beskeden lidt senere.
+    done: set[str] = set()
+    while True:
+        with _state() as data:
+            screens, unseen = _watched(data), _unseen(data)
+            if data["news"].get(chat_id, {}).get("last") != at:  # set, eller der er kommet et nyere svar
+                return
+            subs = [s for s in data["subs"].values() if s["device"] not in done]
+        if not subs:
+            return
+        now = []
+        for sub in subs if chat_id in unseen else []:
+            before, screen = first.get(sub["device"]), screens.get(sub["device"])
+            if before and screen and screen["at"] == before["at"]:
+                continue  # har ikke meldt sig siden: i live eller faldet ud?
+            done.add(sub["device"])
+            # Har den meldt sig med en anden samtale fremme, er appen åben og viser den blå prik.
+            if not screen and (not before or before["chat"] == chat_id or time.time() - before["at"] >= SEEN_FOR):
+                now.append(sub)
+        results = await asyncio.gather(*(_post(s, {**message, "badge": len(unseen)}, chat_id) for s in now), return_exceptions=True)
+        for err in (r for r in results if isinstance(r, Exception)):
+            print(f"[AI-CLI-Hub] Beskeden kunne ikke sendes: {err}", flush=True)
+        await asyncio.sleep(2)
 
 
 # Planlagte opgaver, der er i gang: skal der kun gives besked, hvis der er noget at sige, og gik det galt?
@@ -272,15 +284,14 @@ def is_nothing(content: str) -> bool:
 
 def answer_done(chat_id: str, title: str, answer: dict[str, Any], failed: bool = False) -> None:
     """Kaldes, når et svar er færdigt. Sender i baggrunden, så svaret aldrig venter på det."""
-    if title.startswith("Team-"):  # midlertidige samtaler, når flere agenter arbejder sammen
-        return
     planned = planned_chats.get(chat_id)
     if planned:
         planned["failed"] = failed
     if planned and planned["only_news"] and not failed and is_nothing(answer.get("content", "")):
         return
     from app.chat_manager import is_archived, load_chat
-    if is_archived(load_chat(chat_id) or {}):  # lagt i arkivet, mens der blev svaret
+    chat = load_chat(chat_id) or {}
+    if chat.get("part_of") or is_archived(chat):  # en af holdets egne samtaler, eller lagt i arkivet, mens der blev svaret
         return
 
     async def run() -> None:
@@ -311,6 +322,7 @@ class SeenBody(BaseModel):
     device: str
     chat_id: str = ""
     visible: bool = False
+    upto: int | None = None
 
 
 class EndpointBody(BaseModel):
@@ -376,4 +388,4 @@ async def api_push_test(body: EndpointBody, _user: str = Depends(get_current_use
 
 @router.post("/api/push/seen")
 def api_push_seen(body: SeenBody, _user: str = Depends(get_current_user)):
-    return {"unread": seen(body.device[:40], body.chat_id[:40], body.visible)}
+    return {"unread": seen(body.device[:40], body.chat_id[:40], body.visible, body.upto)}

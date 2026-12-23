@@ -663,7 +663,6 @@
     atHome = false;
     if (from !== cid) stowDraft(from);
     chatState.activeChatId = cid;
-    window.__tellSeen?.();
     try { localStorage.setItem('aihub_active_chat_id', cid); } catch {}
     chatState.activeChat = data.chat;
     chatState.lastMsgCountByChat[cid] = (data.chat.messages || []).length;
@@ -693,6 +692,7 @@
     }
     renderChatThreads();
     renderMessages();
+    window.__tellSeen?.();
     if (prevCid !== cid) window.__story.toEnd();
     syncComposerControls();
     if (data.active_run && !data.active_run.external) followRun(cid);
@@ -811,8 +811,9 @@
   }
 
   // Genbrug projektets tomme samtale i stedet for at lave en ny tom for hvert tryk.
-  async function reuseOrCreateChat(opts) {
-    const empty = chatState.chats.find((c) => !c.message_count && !c.running && !isChatBusy(c.id)
+  async function reuseOrCreateChat(opts, noDraft) {
+    const hasDraft = (id) => chatState.draftsByChat[id]?.trim() || chatState.attachmentsByChat[id]?.length;
+    const empty = chatState.chats.find((c) => !(noDraft && hasDraft(c.id)) && !c.message_count && !c.running && !isChatBusy(c.id)
       && !queueLength(c) && (c.title || 'Ny opgave') === 'Ny opgave' && (c.project_id || '') === (opts.project_id || ''));
     if (empty) {
       await api(`/api/chats/${empty.id}`, { method: 'PATCH', body: JSON.stringify(opts) });
@@ -829,7 +830,8 @@
     const mode = $('chat-mode')?.value || 'auto';
     const project_id = $('chat-project-sel')?.value || '';
     const cwd = $('chat-cwd')?.value || '/home/aihub/projects';
-    const id = await reuseOrCreateChat({ provider, model, effort, mode, project_id, cwd, surface });
+    // En besked fra forsiden må ikke havne oven i en kladde, der ligger i en tom samtale.
+    const id = await reuseOrCreateChat({ provider, model, effort, mode, project_id, cwd, surface }, atHome);
     await loadChats();
     await window.__openChat(id);
     $('chat-input')?.focus();
@@ -953,24 +955,20 @@
 
   // Venter på de filer, der er ved at blive hentet ind, så de kommer med beskeden. Falsk: den skal ikke sendes alligevel.
   const uploads = new Set();
-  const holding = new Set(); // samtaler, hvor en besked allerede venter på sine filer
-  async function filesReady() {
-    const from = chatState.activeChatId;
-    const mine = () => [...uploads].filter((u) => u.cid === chatState.activeChatId);
+  const waits = new Set(); // beskeder, der venter på deres filer: samtale, tekst og rettelse, da der blev trykket send
+  const editing = () => window.__actions?.editing || null;
+  async function filesReady(want) {
+    const mine = () => [...uploads].filter((u) => u.cid === want.cid);
     if (!mine().length) return true;
-    if (holding.has(from)) return false;
-    holding.add(from);
+    // Trykkes der send igen, mens der ventes, er det den nyeste tekst, der gælder.
+    const before = [...waits].find((w) => w.cid === want.cid);
+    if (before) { Object.assign(before, want); return false; }
+    const failed = new Promise((ok) => { want.fail = () => { want.failed = true; ok(); }; });
+    waits.add(want);
     window.__ui?.toast('Sendes, så snart filen er klar');
-    let at = from; // en fil på forsiden opretter selv samtalen
-    try {
-      while (mine().length) {
-        const [u] = mine();
-        if (!(await u.done)) return false;
-        if (!from) at = u.cid;
-        if (chatState.activeChatId !== at) return false;
-      }
-    } finally { holding.delete(from); }
-    return true;
+    while (mine().length && !want.failed) await Promise.race([failed, Promise.all(mine().map((u) => u.done))]);
+    waits.delete(want);
+    return !want.failed;
   }
 
   let asking = false;
@@ -981,10 +979,18 @@
     if (typeof stopVoiceRecording === 'function') stopVoiceRecording(true);
     const input = $('chat-input');
     if (!input.value.trim() || asking) return;
+    // Kun det, der står i feltet nu, må sendes. Skifter samtalen, teksten eller rettelsen, mens der ventes, bliver alt stående.
+    const want = { cid: chatState.activeChatId, text: input.value.trim(), edit: editing() };
+    const changed = () => {
+      if (chatState.activeChatId !== want.cid || editing() !== want.edit) return true;
+      const now = input.value.trim();
+      if (now && now !== want.text) window.__ui.toast('Teksten i feltet er en anden nu. Se den igennem, og tryk send igen.');
+      return now !== want.text;
+    };
     // Uden filer på vej må der ikke ventes her: voice.js lægger kladden tilbage i feltet lige efter kaldet.
-    if (!spoken && uploads.size && !(await filesReady())) return;
-    const prompt = input.value.trim();
-    if (!prompt || asking) return;
+    if (!spoken && uploads.size && (!(await filesReady(want)) || changed())) return;
+    const prompt = want.text;
+    if (asking) return;
     // Feltet følger først med, når samtalen er hentet. Indtil da hører teksten til den forrige samtale eller forsiden.
     if (!spoken && opening && opening.cid !== chatState.activeChatId && window.__draftKey()) { window.__ui.toast('Samtalen hentes stadig. Prøv igen om lidt.'); return; }
     if (!canAnswer()) {
@@ -993,6 +999,7 @@
       await loadCatalog().catch(() => {});
       asking = false;
       if (!canAnswer()) { window.__needLogin?.($('chat-provider').value); return; }
+      if (!spoken && changed()) return;
     }
 
     // Feltet tømmes med det samme, så samme besked ikke kan sendes to gange, mens der ventes.
@@ -1477,28 +1484,36 @@
 
   window.__rmAtt = (i) => { chatState.attachments.splice(i, 1); renderAttachments(); };
 
+  let homeChat = null; // samtalen, som filer på forsiden er ved at oprette
   async function uploadFiles(fileList) {
     const files = [...(fileList || [])];
     if (!files.length) return;
     window.__onUpload?.(files);
     let settled;
     const up = { cid: chatState.activeChatId, done: new Promise((ok) => { settled = ok; }) };
+    const edit = editing();
     uploads.add(up);
-    let all = false;
     try {
-      const cid = up.cid ||= await createNewChat();
+      if (!up.cid) {
+        up.cid = await (homeChat ||= createNewChat().finally(() => { homeChat = null; }));
+        for (const w of waits) w.cid ||= up.cid;
+      }
+      const cid = up.cid;
       for (const f of files) {
         const fd = new FormData();
         fd.append('file', f, f.name || `billede_${Date.now()}.png`);
         const res = await api(`/api/chats/${cid}/upload`, { method: 'POST', body: fd });
-        window.__pushChatAttachment(res.attachment, cid);
+        // Filen hører til det, der blev skrevet på: er rettelsen fortrudt, skal den ikke med i kladden, og omvendt.
+        const now = editing();
+        if (!edit && now?.cid === cid) now.draft.attachments.push(res.attachment);
+        else if (!edit || edit === now) window.__pushChatAttachment(res.attachment, cid);
       }
-      all = true;
     } catch (err) {
+      for (const w of waits) if (w.cid === up.cid) w.fail();
       alert(`Filen kom ikke med: ${err.message}`);
     } finally {
       uploads.delete(up);
-      settled(all);
+      settled();
       if (!uploads.size) window.__onUpload?.(null);
       renderAttachments();
     }
@@ -2271,6 +2286,7 @@
         if (changed) {
           renderMessages();
           syncComposerControls();
+          window.__tellSeen?.();
         }
       }
     } catch {} finally {

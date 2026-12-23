@@ -14,9 +14,9 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from app import slots
+from app import handover, slots
 
-APP_VERSION = "4.18.2"
+APP_VERSION = "4.18.3"
 
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
 STATUS_FILE = DATA_DIR / "self_update.json"
@@ -43,6 +43,12 @@ def _get_active_agents() -> list[dict[str, Any]]:
         return get_active_runs_summary()
     except Exception:
         return []
+
+
+def _at_work() -> list[dict[str, Any]]:
+    """Det, en genstart ville afbryde: svar og planlagte opgaver, der er ved at blive gjort klar."""
+    from app import scheduler_manager
+    return _get_active_agents() or ([{"title": "Planlagt opgave"}] if scheduler_manager.busy() else [])
 
 
 def _parse_version(raw: str) -> tuple[int, int, int, int, int]:
@@ -76,6 +82,22 @@ def _write_status(data: dict[str, Any]) -> None:
     tmp.replace(STATUS_FILE)
 
 
+def _rollout_command(src: str) -> str:
+    """Skifter til den nye udgave på værten, frikoblet fra hubben. rollout.sh skriver, hvordan det gik. Kan den slet ikke køre, skrives det her."""
+    result = shlex.quote(str(Path(src).parent / "data" / "rollout.txt"))
+    script = f"""sleep 2; out=$(bash {shlex.quote(src + '/rollout.sh')} 2>&1) || echo "$(date '+%F %T') fejl: ${{out##*fejl: }}" > {result}"""
+    return f"nohup bash -c {shlex.quote(script)} >/dev/null 2>&1 </dev/null &"
+
+
+def _rollout_error(since: float) -> str:
+    result = DATA_DIR / "rollout.txt"
+    try:
+        text = result.read_text(encoding="utf-8", errors="replace") if result.stat().st_mtime >= since else ""
+    except OSError:
+        return ""
+    return text.partition(" fejl: ")[2].strip()[-300:]
+
+
 def _current_job() -> dict[str, Any]:
     """Status på opdateringen. En genstart er først færdig, når det er en ny proces, der svarer."""
     job = _read_status()
@@ -87,6 +109,8 @@ def _current_job() -> dict[str, Any]:
             job.update(status="done", phase=f"Opdateret og kører nu v{APP_VERSION}")
         else:
             job.update(status="error", phase=f"v{job['new_version']} startede ikke, så hubben gik tilbage til v{APP_VERSION}")
+    elif problem := _rollout_error(since):
+        job.update(status="error", phase=f"Genstarten mislykkedes: {problem}. Hubben kører stadig v{APP_VERSION}")
     elif time.time() - since > 300:
         job.update(status="error", phase=f"Genstarten kom ikke i gang. Hubben kører stadig v{APP_VERSION}")
     else:
@@ -391,7 +415,7 @@ async def _run_self_update_worker(source: str, channel: str, restart_policy: str
             raise RuntimeError(f"Docker build fejlede (kode {rc})")
 
         if restart_policy != "force":
-            active = _get_active_agents()
+            active = _at_work()
             if active:
                 log_lines.append(f"[{time.strftime('%H:%M:%S')}] ✓ Docker-image er bygget! Venter på {len(active)} aktiv(e) agent(er) før genstart...")
                 while active and not _FORCE_RESTART_NOW:
@@ -402,30 +426,33 @@ async def _run_self_update_worker(source: str, channel: str, restart_policy: str
                     names = ", ".join(a.get("title", "Opgave")[:32] for a in active[:3])
                     _save("waiting_for_agents", f"Image er klar · venter på {len(active)} aktiv(e) agent(er): {names}")
                     await asyncio.sleep(2)
-                    active = _get_active_agents()
+                    active = _at_work()
                 if _FORCE_RESTART_NOW:
                     log_lines.append(f"[{time.strftime('%H:%M:%S')}] ⚡ Bruger valgte tvungen genstart med det samme.")
                 else:
                     log_lines.append(f"[{time.strftime('%H:%M:%S')}] ✓ Alle agenter er færdige — genstarter sikkert nu!")
 
+        handover.rest(True)  # herfra begynder køen og planen ikke på noget nyt, som genstarten ville afbryde
         log_lines.append(f"[{time.strftime('%H:%M:%S')}] ✓ Docker-image bygget! Genstarter {CONTAINER_NAME}...")
         new_version = await asyncio.to_thread(_detect_local_src_version)
         _save("restarting", "Genstarter AI CLI Hub (tager under et minut)...", new_version=new_version)
 
-        recreate_cmd = os.environ.get(
-            "AI_HUB_RECREATE_CMD",
-            f"docker compose -f {shlex.quote(HOST_SRC_DIR)}/docker-compose.yml up -d --build --force-recreate",
-        )
-        rollout_script = f"nohup bash -c {shlex.quote('sleep 2; ' + recreate_cmd)} >/dev/null 2>&1 </dev/null &"
+        # 2. Skift til den nye udgave på værten. Svarer den ikke, starter rollout.sh den forrige igen.
         rproc = await asyncio.create_subprocess_exec(
-            "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", DOCKER_HOST_SSH, rollout_script,
+            "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", DOCKER_HOST_SSH, _rollout_command(HOST_SRC_DIR),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        await rproc.wait()
+        _, err = await rproc.communicate()
+        if rproc.returncode != 0:
+            raise RuntimeError(f"Serveren kunne ikke genstarte hubben: {err.decode('utf-8', errors='replace').strip()[-300:] or f'kode {rproc.returncode}'}")
+        while _current_job().get("status") == "restarting":  # lykkes det, lukkes denne udgave her
+            await asyncio.sleep(2)
     except Exception as exc:
         log_lines.append(f"❌ Fejl: {exc}")
         _save("error", f"Opdatering fejlede: {exc}")
+    finally:
+        handover.rest(False)
 
 
 async def start_hub_self_update(source: str = "auto", channel: str = "beta", restart_policy: str = "ask") -> dict[str, Any]:

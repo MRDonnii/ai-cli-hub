@@ -106,7 +106,7 @@
   }
 
   function passwordStep(next, me) {
-    const user = ui.field('Brugernavn', { name: 'username', autocomplete: 'username', value: me.username, readOnly: true });
+    const user = ui.field('Brugernavn', { name: 'username', autocomplete: 'username', value: me.local_username, readOnly: true });
     const old = ui.field('Koden, du har nu', { type: 'password', name: 'current', autocomplete: 'current-password', value: me.typed || '' });
     const fresh = ui.field('Din nye kode', { type: 'password', name: 'new', autocomplete: 'new-password', enterKeyHint: 'go' }, 'Mindst 8 tegn.');
     // Har man lige skrevet den, skal man ikke gøre det igen. Brugernavnet står der for adgangskode-huskerens skyld.
@@ -128,8 +128,8 @@
       save.disabled = true;
       try {
         await api('/api/auth/password', { current_password: old.value, new_password: fresh.value });
-        // Alle bliver logget ud, når koden skifter. Her logges der ind igen med det samme.
-        await api('/api/auth/login', { username: me.username, password: fresh.value });
+        // Alle bliver logget ud, når koden skifter. Her logges der ind igen med det samme, medmindre en proxy eller Tailscale lukker en ind.
+        if (!(await api('/api/auth/me')).authenticated) await api('/api/auth/login', { username: me.local_username, password: fresh.value });
         me.first_password = false;
         delete me.typed;
         window.dispatchEvent(new CustomEvent('aihub-password'));

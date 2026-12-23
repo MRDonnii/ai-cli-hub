@@ -115,6 +115,11 @@ def verify_credentials(username: str, password: str) -> bool:
     return hmac.compare_digest(expected, actual)
 
 
+def local_username() -> str:
+    """Navnet til hubbens eget login. Det kan være et andet end den bruger, en proxy eller Tailscale melder ind."""
+    return _load_auth()["username"]
+
+
 def first_password() -> bool:
     return bool(_load_auth().get("first_password"))
 

@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field
 
 from app.auth import (
     first_password,
+    local_username,
     is_direct_local,
     tailscale_login,
     SESSION_COOKIE,
@@ -88,6 +89,7 @@ from app.skills_manager import delete_skill, list_skills, sync_skills_to_clis, u
 from app.usage_manager import forget as forget_usage, get_usage_overview
 from app.voice_manager import prewarm_whisper_model, transcribe_audio_bytes
 from app.scheduler_manager import (
+    busy as scheduler_busy,
     delete_task as delete_scheduled_task,
     get_schedules,
     run_task_now,
@@ -200,7 +202,7 @@ def release_agents() -> None:
 
 
 def has_runs() -> bool:
-    return bool(get_active_runs_summary(False)) or claude_live.busy()
+    return bool(get_active_runs_summary(False)) or claude_live.busy() or scheduler_busy()
 
 
 async def stop_everything() -> None:
@@ -463,7 +465,7 @@ def auth_me(request: Request):
         user = get_current_user(request)
         ts_login = tailscale_login(request)
         return {"authenticated": True, "username": user, "via_tailscale": bool(ts_login), "tailscale_login": ts_login,
-                "first_password": first_password(), **welcome.status()}
+                "local_username": local_username(), "first_password": first_password(), **welcome.status()}
     except HTTPException:
         return {"authenticated": False, "username": None, "via_tailscale": False}
 
