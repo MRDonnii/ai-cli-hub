@@ -251,6 +251,7 @@
 
   /* Indsats */
   .mb-ultra small { display:block; font-size:13px; color:var(--muted); }
+  .mb-ultra-note { margin:-10px 0 18px; padding:0 16px; font-size:13px; color:var(--muted); }
   .mb-effort-h { display:flex; justify-content:space-between; }
   .mb-effort-h strong { padding:0 4px; font-size:13.5px; font-weight:500; }
   .mb-effort { padding:2px 0 11px; }

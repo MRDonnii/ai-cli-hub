@@ -70,8 +70,8 @@
   const running = (c) => Boolean(c.running || S.activeRuns[c.id] || S.streamingChats.has(c.id));
   const unread = (c) => S.unreadChatIds.has(c.id) && c.id !== S.activeChatId;
   const WEEK = 7 * 86400;
-  const asks = (c) => (!running(c) && c.question && Date.now() / 1000 - c.updated_at < WEEK ? c.question : '');
-  const waits = (c) => !running(c) && Boolean(asks(c) || unread(c));
+  const asks = (c) => (c.ask ? c.ask.text : !running(c) && c.question && Date.now() / 1000 - c.updated_at < WEEK ? c.question : '');
+  const waits = (c) => Boolean(c.ask) || !running(c) && Boolean(asks(c) || unread(c));
   const used = (c) => c.message_count || c.queued || running(c);
   const midnight = () => new Date().setHours(0, 0, 0, 0) / 1000;
   function ago(t) {
@@ -92,7 +92,7 @@
     const last = S.chats.find((c) => c.surface !== 'chat' && c.message_count) || {};
     const opts = {
       provider: window.__agentFor(last.provider || 'claude-primary'), model: last.model || '', effort: last.effort || 'medium', mode: last.mode || 'auto',
-      cwd: S.chatProjects.find((p) => p.id === projectId)?.cwd || last.cwd || '', project_id: projectId, surface: 'agent', ultracode: false,
+      cwd: S.chatProjects.find((p) => p.id === projectId)?.cwd || last.cwd || '', project_id: projectId, surface: 'agent', ultracode: S.lastUltracode,
     };
     const empty = S.chats.find((c) => !used(c) && (c.title || 'Ny opgave') === 'Ny opgave' && (c.project_id || '') === projectId);
     try {
@@ -429,7 +429,7 @@
       el,
       paint(next) {
         c = next;
-        const run = running(c), q = asks(c), news = unread(c) && !run;
+        const run = running(c) && !c.ask, q = asks(c), news = unread(c) && !run;
         set(title, c.title || 'Ny opgave');
         set(meta, [inProject ? '' : projectOf(c)?.name, agentOf(c) + (inProject && c.surface === 'chat' ? ' · chat' : ''), ago(c.updated_at)].filter(Boolean).join(' · '));
         set(text, run ? (c.doing || S.activeRuns[c.id]?.status || 'Arbejder').replace(/[.…]+$/, '') : q || (c.queued ? `${c.queued} i kø` : '') || (window.__husk?.draftOf(c) ? `Kladde: ${window.__husk.draftOf(c)}` : ''));

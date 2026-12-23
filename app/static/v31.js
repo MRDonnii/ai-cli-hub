@@ -2,37 +2,12 @@
   const ui = window.__ui;
   const { $, api, el } = ui;
 
-  // ==================== 1. HURTIG KVOTE-KNAP & POPOVER I CHATTEN ====================
-  let lastUsageData = null;
-
-  function updateChatQuotaButton() {
-    const btn = $('chat-quota-btn');
-    if (!btn || !lastUsageData) return;
-    const activeProv = $('chat-provider')?.value || 'claude-primary';
-    const match = (lastUsageData.subscriptions || []).find((s) => s.chat_provider === activeProv);
-    if (match && match.status === 'ok' && match.windows?.length) {
-      const topUsed = Math.max(...match.windows.map((w) => w.used_percent));
-      btn.textContent = `Forbrug lige nu · ${Math.round(topUsed)} %`;
-    } else btn.textContent = 'Forbrug lige nu';
-  }
-
-  function renderQuotaPopover(data) {
-    $('quota-popover-body').replaceChildren(...(data.subscriptions || []).map((s) => {
-      const ok = s.status === 'ok' && s.windows?.length, name = ui.shortAgent(s.name);
-      return el('section', 'qp-row',
-        el('div', 'qp-top', el('span', '', name), ok ? ui.button('Brug', () => window.__pickQuotaAgent(s.chat_provider), { name }) : ui.button('Log ind', () => window.__loginAccount(s.id), { name })),
-        ...(ok ? s.windows.map(ui.quota) : [ui.note(s.error || 'Ikke logget ind', 'soft')]));
-    }));
-  }
-
+  // Forbruget hentes ét sted og gives videre til toplinjen, linjen over skrivefeltet (husk.js) og måleren (forbrug.js).
   window.__pickQuotaAgent = (prov) => {
     const pSel = $('chat-provider');
-    if (pSel) {
-      pSel.value = prov;
-      pSel.dispatchEvent(new Event('change'));
-    }
-    $('quota-popover')?.classList.add('hidden');
-    updateChatQuotaButton();
+    if (!pSel) return;
+    pSel.value = prov;
+    pSel.dispatchEvent(new Event('change'));
   };
 
   function renderTopbarUsage(data) {
@@ -50,39 +25,29 @@
     }));
   }
 
-  async function refreshChatQuota(force = false) {
-    try {
-      lastUsageData = await api(`/api/usage?refresh=${force ? 'true' : 'false'}`);
-      updateChatQuotaButton();
-      renderQuotaPopover(lastUsageData);
-      renderTopbarUsage(lastUsageData);
-      window.__husk?.usage(lastUsageData);
-    } catch {}
+  // Uden force svarer hubben med det, den har i forvejen, i halvandet minut. Der spørges aldrig to gange på samme tid.
+  let asking = null;
+  function refresh(force = false) {
+    if (asking && !force) return asking;
+    const mine = asking = api(`/api/usage?refresh=${force ? 'true' : 'false'}`).then((data) => {
+      renderTopbarUsage(data);
+      window.__husk?.usage(data);
+      window.__forbrug?.usage(data);
+    }).catch((err) => {
+      if (asking === mine) window.__forbrug?.failed();
+      throw err;
+    }).finally(() => { if (asking === mine) asking = null; });
+    return mine;
   }
-
-  $('chat-quota-btn')?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    const pop = $('quota-popover');
-    if (!pop) return;
-    const willOpen = pop.classList.contains('hidden');
-    pop.classList.toggle('hidden');
-    if (willOpen) refreshChatQuota(false);
-  });
-  $('qp-refresh-btn')?.addEventListener('click', () => refreshChatQuota(true));
-  $('qp-close-btn')?.addEventListener('click', () => $('quota-popover')?.classList.add('hidden'));
-  $('chat-provider')?.addEventListener('change', updateChatQuotaButton);
-
-  document.addEventListener('click', (e) => {
-    const pop = $('quota-popover');
-    if (pop && !pop.classList.contains('hidden') && !pop.contains(e.target) && e.target !== $('chat-quota-btn')) {
-      pop.classList.add('hidden');
-    }
-  });
+  window.__refreshUsage = refresh;
 
   // Når der er logget ind, og derefter hvert minut
+  const guest = () => document.body.classList.contains('is-guest');
+  const quiet = () => { if (!guest()) refresh().catch(() => {}); };
   let timer;
   window.addEventListener('aihub-login', () => {
-    refreshChatQuota();
-    timer ||= setInterval(() => { if (!document.hidden) refreshChatQuota(); }, 60000);
+    quiet();
+    timer ||= setInterval(() => { if (!document.hidden) quiet(); }, 60000);
   });
+  window.addEventListener('aihub-account', () => setTimeout(quiet, 4000)); // siden Forbrug henter selv friske tal først
 })();

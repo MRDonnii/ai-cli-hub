@@ -93,6 +93,9 @@
   cursor: pointer;
   font-size: 12px;
 }
+.git-file-row.git-mine { width:100%; color:var(--text); font:inherit; font-size:13px; text-align:left; }
+.git-mine > span:not(.u-ic) { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.git-mine small { flex:none; color:var(--muted); }
 .git-file-row:hover { border-color: var(--primary); }
 .git-diff-pre {
   background: var(--code-bg);

@@ -17,12 +17,12 @@
 
   const live = (s) => s.status === 'ok' && s.windows.length;
   const account = (s) => el('section', 'u-card use-card',
-    el('div', 'use-head', el('h2', '', ui.shortAgent(s.name)), el('span', '', s.plan)), ...s.windows.map(ui.quota));
+    el('div', 'use-head', el('h2', '', ui.shortAgent(s.name)), el('span', '', s.plan)), ...s.windows.map(ui.quota), ui.stale(s));
   // Konti uden tal er stille rækker. Kun det, der kan gøres noget ved, har en knap.
   function silent(s) {
     const why = s.status === 'ok' ? 'Der er ikke kommet tal endnu' : /^(Ikke logget ind|Kontoen er ikke logget ind\.?)$/.test(s.error || '') ? '' : s.error;
     const r = row({ title: ui.shortAgent(s.name), sub: why, wrap: true });
-    if (s.status !== 'ok') r.append(ui.button('Log ind', () => window.__loginAccount(s.id), { name: ui.shortAgent(s.name) }));
+    if (!['ok', 'error'].includes(s.status)) r.append(ui.button('Log ind', () => window.__loginAccount(s.id), { name: ui.shortAgent(s.name) }));
     return r;
   }
   const tokens = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1).replace('.', ',')} mio.` : n.toLocaleString('da-DK'));
@@ -35,7 +35,7 @@
     // Oversigten: den bjælke, der er tættest på at være fuld, for hver konto
     ui.draw($('dash-usage'), all, () => group('Forbrug', all.map((s) => {
       const w = live(s) && s.windows.reduce((a, b) => (b.used_percent > a.used_percent ? b : a));
-      return row({ title: ui.shortAgent(s.name), value: w ? `${Math.round(w.used_percent)} % brugt` : 'Log ind', bar: w && ui.bar(w.used_percent), run: () => (w ? ui.open('usage') : window.__loginAccount(s.id)) });
+      return row({ title: ui.shortAgent(s.name), value: w ? `${Math.round(w.used_percent)} % brugt` : s.status === 'error' ? 'Ingen tal lige nu' : 'Log ind', bar: w && ui.bar(w.used_percent), run: () => (w || s.status === 'error' ? ui.open('usage') : window.__loginAccount(s.id)) });
     })));
     const ls = d.local_stats;
     ui.draw(box, [all, best, ls, new Date().toDateString()], () => (all.length && all.every((s) => s.status === 'logged_out') ? ui.empty('meter', 'Her kan du se, hvor meget du har brugt hos hver agent, og hvor meget der er tilbage.', ui.button('Log ind', () => window.__needLogin(), { cls: 'lead' })) : [

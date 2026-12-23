@@ -21,9 +21,11 @@ RELAY_FLAG = "aihub_relay"  # sættes kun af den private socket, aldrig ud fra n
 
 _active = True  # uden vagten (f.eks. i en prøve) er der kun én udgave, og den er altid aktiv
 _resting = False  # containeren genstartes om lidt, så der begyndes ikke på noget nyt
+_leaving = False
 _old = ""
 _client: httpx.AsyncClient | None = None
 _elsewhere: dict[str, dict[str, Any]] = {}  # samtaler, den gamle udgave stadig svarer i
+_behind: dict[str, int] = {}  # samtaler, hvor noget stadig arbejder i baggrunden hos den gamle, og hvor mange opgaver
 _CHAT = re.compile(r"^/api/chats/([^/]+)(/.*)?$")
 
 
@@ -41,19 +43,37 @@ def rest(on: bool) -> None:
     _resting = on
 
 
+def leave() -> None:
+    """Hubben lukker. Herfra må intet nyt gå i gang, og det kan ikke fortrydes: det ville blive dræbt om lidt."""
+    global _leaving
+    _leaving = True
+
+
+def leaving() -> bool:
+    return _leaving
+
+
 def resting() -> bool:
-    return _resting
+    return _resting or _leaving
 
 
 def runs_elsewhere() -> dict[str, dict[str, Any]]:
     return _elsewhere
 
 
+def behind_elsewhere() -> dict[str, int]:
+    return {cid: many for cid, many in _behind.items() if many}
+
+
+def behind() -> dict[str, int]:
+    return _behind
+
+
 def follow(old: str) -> None:
     """Begynder at sende kald videre til den udgave, der lige har sluppet."""
-    global _old, _client, _elsewhere
+    global _old, _client, _elsewhere, _behind
     _old = old
-    _elsewhere = {}
+    _elsewhere, _behind = {}, {}
     _client = httpx.AsyncClient(transport=httpx.AsyncHTTPTransport(uds=old), base_url="http://hub", timeout=httpx.Timeout(10, read=None)) if old else None
 
 
@@ -76,15 +96,16 @@ def still_running() -> str:
 
 async def refresh() -> bool | None:
     """Spørger den gamle, hvilke svar den er i gang med. False, når den er lukket. None, når den ikke svarer lige nu."""
-    global _elsewhere, _client, _old
+    global _elsewhere, _behind, _client, _old
     if not _client:
         return False
     try:
         res = await _client.get("/_handover/runs", timeout=5)
-        _elsewhere = {r["chat_id"]: r for r in res.json()["runs"]}
+        got = res.json()
+        _elsewhere, _behind = {r["chat_id"]: r for r in got["runs"]}, got.get("behind") or {}
         return True
     except httpx.ConnectError:
-        _elsewhere, _client, _old = {}, None, ""
+        _elsewhere, _behind, _client, _old = {}, {}, None, ""
         return False
     except (httpx.HTTPError, ValueError, KeyError):
         return None
@@ -113,9 +134,9 @@ class Relay:
 
     async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
         found = _CHAT.match(scope.get("path", "")) if _client and scope["type"] == "http" else None
-        if found and found.group(1) in _elsewhere:
+        if found and (found.group(1) in _elsewhere or found.group(1) in _behind):  # agenterne dør, hvis en ny Claude tager samtalen
             await refresh()  # er svaret lige blevet færdigt, klarer denne udgave selv resten
-            if _client and found.group(1) in _elsewhere and await self._allowed(scope):
+            if _client and (found.group(1) in _elsewhere or found.group(1) in _behind) and await self._allowed(scope):
                 body = await self._body(receive)
                 if body is None:
                     return
@@ -191,8 +212,10 @@ class Private:
 
     async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
         if scope["type"] == "http" and scope["path"] == "/_handover/runs":
+            from app import claude_live
             from app.chat_manager import get_active_runs_summary
-            data = json.dumps({"runs": await asyncio.to_thread(get_active_runs_summary, False)}).encode()
+            working = {**dict.fromkeys(claude_live.at_work(), 0), **{cid: len(tasks) for cid, tasks in claude_live.background().items()}}
+            data = json.dumps({"runs": await asyncio.to_thread(get_active_runs_summary, False), "behind": working}).encode()
             await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"application/json")]})
             await send({"type": "http.response.body", "body": data})
             return

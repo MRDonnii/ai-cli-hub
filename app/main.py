@@ -43,6 +43,7 @@ from app.auth import (
 )
 from app.chat_manager import (
     choice_of,
+    fit_ultracode,
     CHAT_LOCK,
     cancel_and_wait,
     cancel_chat,
@@ -66,7 +67,7 @@ from app.chat_manager import (
     update_chat_settings,
     upsert_chat_project,
 )
-from app import account_names, app_projects, branch, changes, claude_live, downloads, gallery, handover, listen, machines_api, media, ollama_manager, pictures, prefs, push, putaway, raad, search, since, speech, tailscale_manager, vms, waiting, welcome, working, guests
+from app import account_names, app_projects, branch, changes, claude_live, downloads, gallery, handover, listen, machines_api, media, ollama_manager, pictures, prefs, push, putaway, raad, search, since, speech, spoerg, tailscale_manager, vms, waiting, welcome, working, guests
 from app.companion_manager import (
     capture_companion_screenshot,
     close_logged_out,
@@ -306,7 +307,7 @@ class CreateChatBody(BaseModel):
     mode: str = "auto"
     project_id: str = ""
     surface: str = "agent"
-    ultracode: bool = False
+    ultracode: bool | str = False  # fra, eller hvor mange agenter (claude_live.SIZES)
 
 
 class UpdateChatBody(BaseModel):
@@ -319,7 +320,7 @@ class UpdateChatBody(BaseModel):
     project_id: str | None = None
     surface: str | None = None
     pinned: bool | None = None
-    ultracode: bool | None = None
+    ultracode: bool | str | None = None
 
 
 class ChatMessageBody(BaseModel):
@@ -336,6 +337,7 @@ class ChatMessageBody(BaseModel):
     variant: dict[str, str] | None = None
     panel: list[str] | None = None
     pick: dict[str, str] | None = None
+    ultracode: str | None = None  # kun når valget endnu ikke er gemt på samtalen
     spoken: bool | None = None  # sagt højt i stedet for skrevet
 
 
@@ -408,6 +410,7 @@ class ScheduledTaskBody(BaseModel):
     chat_id: str = ""
     mode: Literal["auto", "accept-edits", "plan", "manual"] | None = None
     surface: Literal["agent", "chat"] | None = None
+    ultracode: str | None = None
 
 
 class EnabledBody(BaseModel):
@@ -493,6 +496,7 @@ app.include_router(branch.router)
 app.include_router(since.router)
 app.include_router(putaway.router)
 app.include_router(working.router)
+app.include_router(spoerg.router)
 app.include_router(guests.router)
 app.add_middleware(guests.GuestGate)
 
@@ -740,7 +744,7 @@ async def api_chats_list(request: Request, have: str = "", _user: str = Depends(
     chats = guests.may_see(request, prefs.decorate(await asyncio.to_thread(list_chats)))
     sig = hashlib.md5(json.dumps(chats).encode()).hexdigest()
     # Har siden allerede listen, sendes den ikke igen. Der spørges hvert halvandet sekund.
-    busy = {} if guests.current(request) else {"working": await asyncio.to_thread(working.count)}
+    busy = {} if guests.current(request) else {"working": await asyncio.to_thread(working.count), "at_work": working.by_chat()}
     return {"chats": None if have == sig else chats, "sig": sig, "version": APP_VERSION, "prefs": prefs.rev(), **busy}
 
 
@@ -766,6 +770,13 @@ async def api_chats_create(body: CreateChatBody, request: Request, _user: str = 
     return {"chat": chat}
 
 
+def _count_pick(chat_id: str, body: ChatMessageBody) -> None:
+    what, many = (body.provider or "", body.model or "", body.surface or ""), None  # kan det ikke vælges her, siger valget intet om Ultracode
+    if fit_ultracode(*what, True):
+        many = fit_ultracode(*what, (load_chat(chat_id) or {}).get("ultracode") if body.ultracode is None else body.ultracode)
+    prefs.count_pick(body.provider or "", body.model or "", body.effort or "", many)
+
+
 @app.get("/api/chats/{chat_id}/stream")
 async def api_chats_stream(chat_id: str, _user: str = Depends(get_current_user)):
     return StreamingResponse(follow_run(chat_id), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
@@ -784,11 +795,13 @@ async def api_chats_queue_add(chat_id: str, body: ChatMessageBody, request: Requ
     try:
         line = await asyncio.to_thread(add)
         if not guests.current(request):
-            await asyncio.to_thread(prefs.count_pick, body.provider, body.model, body.effort)
+            await asyncio.to_thread(_count_pick, chat_id, body)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     if line is None:
         raise HTTPException(status_code=404, detail="Chat findes ikke")
+    if body.ultracode is not None and (chat := await asyncio.to_thread(load_chat, chat_id)):
+        claude_live.set_choice(chat_id, str(chat.get("provider") or ""), *await asyncio.to_thread(choice_of, chat))
     return {"queue": line}
 
 
@@ -799,7 +812,7 @@ async def api_chats_queue_get(chat_id: str, _user: str = Depends(get_current_use
 
 @app.delete("/api/chats/{chat_id}/queue/{message_id}")
 async def api_chats_queue_remove(chat_id: str, message_id: str, _user: str = Depends(get_current_user)):
-    item = await asyncio.to_thread(waiting.take, chat_id, message_id)
+    item = await waiting.remove(chat_id, message_id)
     if not item:
         raise HTTPException(status_code=409, detail="Beskeden er allerede sendt")
     return {"item": item}
@@ -872,10 +885,11 @@ async def api_chats_get(chat_id: str, have: str = "", following: bool = False, _
     sig = "-".join(str(x) for x in (
         chat.get("updated_at"), len(msgs), last.get("id"), len(str(last.get("content") or "")), len(last.get("work") or []),
         sum(1 for w in last.get("work") or [] if w.get("done")), "/".join(q["id"] + str(bool(q.get("error"))) for q in chat.get("queue") or []), chat.get("title"), chat.get("rev"),
+        chat.get("provider"), chat.get("model"), chat.get("effort"), chat.get("ultracode"),  # kan skiftes to gange i samme sekund
         chat.get("deleted") or 0, chat.get("archived") or 0,
     ))
     # Har siden allerede samtalen, sendes den ikke igen. Der spørges hvert halvandet sekund.
-    return {"chat": None if have and have == sig else chat, "sig": sig, "active_run": active}
+    return {"chat": None if have and have == sig else chat, "sig": sig, "active_run": active, "asks": spoerg.view(chat_id)}
 
 
 @app.patch("/api/chats/{chat_id}")
@@ -894,6 +908,8 @@ async def api_chats_patch(chat_id: str, body: UpdateChatBody, _user: str = Depen
             pinned=body.pinned,
             ultracode=body.ultracode,
         )
+        if body.mode is not None:
+            spoerg.choose(chat_id, str(chat.get("mode") or "auto"))
         if body.model or body.effort is not None or body.ultracode is not None:
             claude_live.set_choice(chat_id, str(chat.get("provider") or ""), *await asyncio.to_thread(choice_of, chat))
         return {"chat": chat}
@@ -975,7 +991,7 @@ async def api_chats_message(chat_id: str, body: ChatMessageBody, request: Reques
         raise HTTPException(status_code=400, detail="Besked må ikke være tom")
     await asyncio.to_thread(putaway.check, chat_id)
     if not guests.current(request):
-        await asyncio.to_thread(prefs.count_pick, body.provider, body.model, body.effort)
+        await asyncio.to_thread(_count_pick, chat_id, body)
     gen = raad.turn(
         chat_id,
         body.prompt,
@@ -992,6 +1008,7 @@ async def api_chats_message(chat_id: str, body: ChatMessageBody, request: Reques
         variant=body.variant,
         pick=body.pick,
         spoken=bool(body.spoken),
+        ultracode=body.ultracode,
     )
     return StreamingResponse(
         gen,

@@ -326,7 +326,7 @@ def verdict(text: str) -> dict[str, Any]:
 
 async def _someone_else(provider: str) -> dict[str, Any] | None:
     """Den agent af en anden slags, der har mest tilbage af sit forbrug. Den lokale model bruges kun, når der ikke er andre."""
-    from app.usage_manager import get_usage_overview
+    from app.usage_manager import get_usage_overview, most_used
 
     catalog = await asyncio.to_thread(chats.get_model_catalog)
     family = provider.split("-", 1)[0]
@@ -337,7 +337,7 @@ async def _someone_else(provider: str) -> dict[str, Any] | None:
         usage = await asyncio.wait_for(get_usage_overview(force_refresh=False), 6)
     except Exception:
         usage = {}
-    used = {s["chat_provider"]: max(w["used_percent"] for w in s["windows"]) for s in usage.get("subscriptions", []) if s.get("windows")}
+    used = {s["chat_provider"]: most_used(s) for s in usage.get("subscriptions", []) if s.get("windows")}
     return min(others, key=lambda p: (used.get(p["id"], 50) >= 99, p["id"] == "ollama", used.get(p["id"], 50)))
 
 
@@ -443,7 +443,7 @@ def api_branch(chat_id: str, body: PointBody, _user: str = Depends(get_current_u
     new = chats.create_chat(
         title=title, cwd=chat.get("cwd"), provider=by.get("provider") or chat["provider"], model=by.get("model") or chat.get("model"),
         effort=chat.get("effort", ""), mode=chat.get("mode", ""), project_id=chat.get("project_id", ""), surface=chat.get("surface", "agent"),
-        ultracode=bool(chat.get("ultracode")),
+        ultracode=chat.get("ultracode"),
     )
 
     def bring(files: list[dict[str, Any]]) -> list[dict[str, Any]]:

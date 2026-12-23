@@ -21,6 +21,9 @@ LOCAL_BIN = HOME / ".local" / "bin"
 
 _USAGE_CACHE: tuple[float, dict[str, Any]] | None = None
 _USAGE_TTL = 90  # 90 sek cache for hurtig indlæsning
+_LAST_GOOD: dict[str, tuple[float, dict[str, Any]]] = {}
+_KEEP_GOOD = 3600  # så længe vises de sidst kendte tal, når nye ikke kan hentes
+_NO_ANSWER = "Tallene kunne ikke hentes lige nu"
 
 
 def _find_bin(name: str) -> str:
@@ -37,6 +40,50 @@ def _fmt_iso_from_epoch(ts: int | float | None) -> str | None:
         return datetime.fromtimestamp(float(ts), tz=timezone.utc).isoformat()
     except Exception:
         return None
+
+
+def _claude_model_limits(limits: Any, known: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Grænser, der kun gælder én model. Claude melder dem i en liste med modellens navn."""
+    out: list[dict[str, Any]] = []
+    seen = {str(w.get("model") or "").lower() for w in known}
+    for lim in limits if isinstance(limits, list) else []:
+        scope = lim.get("scope") if isinstance(lim, dict) else None
+        model = scope.get("model") if isinstance(scope, dict) else None
+        name = str(model.get("display_name") or "").strip() if isinstance(model, dict) else ""
+        used = lim.get("percent_precise", lim.get("percent")) if name else None
+        if not isinstance(used, (int, float)) or name.lower() in seen:
+            continue
+        week = lim.get("group") != "session"
+        used = min(100.0, max(0.0, round(float(used), 1)))
+        out.append({
+            "id": f"{'seven_day' if week else 'five_hour'}_{re.sub(r'[^a-z0-9]+', '_', name.lower())}",
+            "label": f"{'7-dages' if week else '5-timers'} {name}",
+            "model": name,
+            "used_percent": used,
+            "remaining_percent": round(100.0 - used, 1),
+            "resets_at": lim.get("resets_at"),
+        })
+    return out
+
+
+def most_used(sub: dict[str, Any], model: str = "") -> float:
+    """Kontoens mest brugte grænse. En grænse for en anden model end den, der spørges om, tæller ikke."""
+    windows = sub.get("windows") or []
+    return max((w["used_percent"] for w in windows if not w.get("model") or (model and model.lower() in w["model"].lower())), default=0.0)
+
+
+def _keep_last(subs: list[dict[str, Any]], now: float) -> list[dict[str, Any]]:
+    """Svarer udbyderen ikke lige nu, vises de sidst kendte tal i stedet for en fejl."""
+    out = []
+    for s in subs:
+        if s["status"] == "ok":
+            _LAST_GOOD[s["id"]] = (now, s)
+        elif s["status"] != "error":
+            _LAST_GOOD.pop(s["id"], None)
+        elif (last := _LAST_GOOD.get(s["id"])) and now - last[0] < _KEEP_GOOD:
+            s = {**s, "status": "ok", "error": None, "plan": last[1]["plan"], "windows": last[1]["windows"], "stale_since": int(last[0])}
+        out.append(s)
+    return out
 
 
 def _pretty_claude_plan(sub: str | None, tier: str | None) -> str:
@@ -81,9 +128,9 @@ async def _fetch_claude_account(
             base["status"] = "expired"
             base["error"] = "Kontoen er ikke logget ind."
             return base
-    except Exception as exc:
+    except Exception:
         base["status"] = "error"
-        base["error"] = str(exc)
+        base["error"] = _NO_ANSWER
         return base
 
     try:
@@ -102,7 +149,7 @@ async def _fetch_claude_account(
             return base
         if resp.status_code != 200:
             base["status"] = "error"
-            base["error"] = f"HTTP {resp.status_code}"
+            base["error"] = _NO_ANSWER
             return base
 
         u = resp.json()
@@ -123,13 +170,14 @@ async def _fetch_claude_account(
                     "used_percent": min(100.0, max(0.0, used)),
                     "remaining_percent": round(max(0.0, 100.0 - used), 1),
                     "resets_at": w.get("resets_at"),
+                    **({"model": label.split()[-1]} if key in ("seven_day_sonnet", "seven_day_opus") else {}),
                 })
-        base["windows"] = windows
+        base["windows"] = windows + _claude_model_limits(u.get("limits"), windows)
         base["status"] = "ok"
         return base
-    except Exception as exc:
+    except Exception:
         base["status"] = "error"
-        base["error"] = f"Netværksfejl: {exc}"
+        base["error"] = _NO_ANSWER
         return base
 
 
@@ -165,9 +213,9 @@ async def _fetch_codex_account(
             base["status"] = "expired"
             base["error"] = "Kontoen er ikke logget ind."
             return base
-    except Exception as exc:
+    except Exception:
         base["status"] = "error"
-        base["error"] = str(exc)
+        base["error"] = _NO_ANSWER
         return base
 
     headers = {"Authorization": f"Bearer {tok}", "User-Agent": "codex-cli/0.179.0"}
@@ -183,7 +231,7 @@ async def _fetch_codex_account(
             return base
         if resp.status_code != 200:
             base["status"] = "error"
-            base["error"] = f"HTTP {resp.status_code}"
+            base["error"] = _NO_ANSWER
             return base
 
         u = resp.json()
@@ -212,9 +260,9 @@ async def _fetch_codex_account(
         base["windows"] = windows
         base["status"] = "ok"
         return base
-    except Exception as exc:
+    except Exception:
         base["status"] = "error"
-        base["error"] = f"Netværksfejl: {exc}"
+        base["error"] = _NO_ANSWER
         return base
 
 
@@ -240,8 +288,9 @@ def _fetch_agy_usage_sync() -> dict[str, Any]:
     try:
         proc = subprocess.run([agy_bin, "usage"], capture_output=True, text=True, timeout=12)
         if proc.returncode != 0:
-            base["status"] = "error"
-            base["error"] = (proc.stderr or proc.stdout or "agy usage fejlede").strip()[:160]
+            login = re.search(r"\b(log ?in|logged|sign ?in|unauth\w*|credentials?|401|403)\b", f"{proc.stderr} {proc.stdout}", re.I)
+            base["status"] = "expired" if login else "error"
+            base["error"] = "Login er udløbet. Log ind igen for at se forbruget." if login else _NO_ANSWER
             return base
 
         windows: list[dict[str, Any]] = []
@@ -273,9 +322,9 @@ def _fetch_agy_usage_sync() -> dict[str, Any]:
         base["windows"] = windows
         base["status"] = "ok"
         return base
-    except Exception as exc:
+    except Exception:
         base["status"] = "error"
-        base["error"] = str(exc)
+        base["error"] = _NO_ANSWER
         return base
 
 
@@ -308,7 +357,7 @@ def _pick_recommendation(subs: list[dict[str, Any]]) -> dict[str, Any] | None:
     for s in subs:
         if s.get("status") != "ok" or not s.get("windows"):
             continue
-        max_used = max(w["used_percent"] for w in s["windows"])
+        max_used = most_used(s)
         candidates.append((max_used, s))
     if not candidates:
         return None
@@ -341,7 +390,7 @@ async def get_usage_overview(force_refresh: bool = False) -> dict[str, Any]:
         _fetch_codex_account("codex-2", account_names.full("Codex / GPT", "codex-2"), HOME / ".codex-secondary" / "auth.json", "#14b8a6", "codex-2"),
         asyncio.to_thread(_fetch_agy_usage_sync),
     )
-    subs = list(results)
+    subs = _keep_last(list(results), now)
     payload = {
         "updated_at": int(now),
         "subscriptions": subs,

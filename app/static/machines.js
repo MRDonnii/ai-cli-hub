@@ -315,22 +315,74 @@
     return r;
   }
 
-  const IDLE = [[15, '15 minutter'], [30, '30 minutter'], [60, '1 time'], [120, '2 timer'], [240, '4 timer'], [480, '8 timer']];
-  const idleText = (n) => IDLE.find(([m]) => m === n)?.[1] || `${n} minutter`;
+  // --- Sluk selv: en fælles tid, og hver testmaskine kan få sin egen ---
+  const IDLE = [15, 30, 60, 120, 240, 480];
+  function idleText(n) {
+    const h = Math.floor(n / 60), m = n % 60;
+    return [h && `${h} ${h === 1 ? 'time' : 'timer'}`, m && `${m} min`].filter(Boolean).join(' og ');
+  }
+  const offText = (n) => (n ? `Slukker efter ${idleText(n)} uden brug` : 'Slukker ikke selv');
+  function gotCommon(n) {
+    S.common = n;
+    for (const list of Object.values(S.vms)) for (const v of list) if (!v.own_idle) v.idle = n;
+    ui.setValue('vmidle', n ? idleText(n) : 'Aldrig');
+  }
+  let saves = 0;
+  const loadCommon = async () => {
+    const at = saves, { idle } = await api('/api/vm-idle');
+    if (at === saves) gotCommon(idle); // et svar fra før et gem er forældet
+  };
 
-  function setIdle(v) {
-    const when = select('Efter hvor lang tid uden brug?', [...IDLE, [0, 'Aldrig']]);
-    if (![...when.options].some((o) => +o.value === v.idle)) when.add(new Option(idleText(v.idle), v.idle));
-    when.value = String(v.idle);
+  // Uden maskine rettes den fælles tid
+  async function editIdle(v) {
+    await loadCommon();
+    const now = v ? v.idle : S.common, same = v && !v.own_idle;
+    const when = select('Efter hvor lang tid uden brug?', [
+      ...(v ? [['same', `Som de andre (${S.common ? idleText(S.common) : 'aldrig'})`]] : []),
+      ...IDLE.map((m) => [m, idleText(m)]), ['own', 'Egen tid'], [0, 'Aldrig']]);
+    when.value = same ? 'same' : !now || IDLE.includes(now) ? String(now) : 'own';
+    const number = (label, value, max) => field(label, { type: 'number', inputMode: 'numeric', min: 0, max, value: String(value) });
+    const hours = number('Timer', Math.floor(now / 60), 24), mins = number('Minutter', now % 60, 59);
+    const own = el('div', 'mach-time', hours.box, mins.box);
+    const show = () => own.classList.toggle('hidden', when.value !== 'own');
+    when.addEventListener('change', show);
+    show();
+    const chosen = () => {
+      if (when.value === 'same') return null;
+      if (when.value !== 'own') return +when.value;
+      const h = +hours.value, m = +mins.value, all = h * 60 + m;
+      if (![h, m].every((x) => Number.isInteger(x) && x >= 0) || all < 5 || all > 1440) throw new Error('Vælg mellem 5 minutter og 24 timer.');
+      return all;
+    };
     form({
-      title: 'Hvornår skal den slukke?',
-      fields: [when.box, note('Den slukker ikke, mens du ser på skærmen, en agent arbejder på den, eller den bruger en USB-enhed. Har ingen rørt skærmen eller terminalen i 4 timer, tæller den ikke med længere.', 'soft')],
+      title: v ? `Hvornår skal ${v.title || v.name} slukke?` : 'Sluk testmaskiner efter',
+      fields: [when.box, own,
+        !v && note('Gælder alle testmaskiner, også nye. Dem, du har givet deres egen tid, beholder den.', 'soft'),
+        note('Den slukker ikke, mens du ser på skærmen, en agent arbejder på den, eller den bruger en USB-enhed. Har ingen rørt skærmen eller terminalen i 4 timer, tæller den ikke med længere.', 'soft')].filter(Boolean),
       submit: async () => {
-        await api(vmUrl(v), { idle: +when.value }, 'PATCH');
-        const live = (S.vms[v.mid] || []).find((x) => x.name === v.name);
-        if (live) { live.idle = +when.value; renderVms(); }
+        const idle = chosen();
+        if (!v) {
+          await api('/api/vm-idle', { idle }, 'PUT');
+          saves++;
+          gotCommon(idle);
+        } else {
+          await api(vmUrl(v), { idle }, 'PATCH');
+          const live = (S.vms[v.mid] || []).find((x) => x.name === v.name);
+          if (live) Object.assign(live, { idle: idle ?? S.common, own_idle: idle !== null });
+        }
+        if (S.machines) renderVms();
+        run++; // en hentning, der er i gang, kan have den gamle tid
+        loop();
       },
     });
+  }
+  window.__vmIdle = { edit: () => editIdle().catch((e) => toast(e.message, true)), load: loadCommon };
+
+  // Under hver testmaskine: tiden, som kan trykkes direkte
+  function vmCard(v) {
+    if (v.state === 'creating') return vmRow(v);
+    const b = ui.button(offText(v.idle), () => editIdle(v), { cls: 'mach-off', icon: 'clock', name: v.title || v.name });
+    return el('div', 'mach-vm', vmRow(v), b);
   }
 
   function openVm(id) {
@@ -350,7 +402,7 @@
           made && !v.busy && on && row({ icon: 'refresh', title: 'Genstart', arrow: false, run: () => act(v, 'restart') }),
           made && row({ icon: 'key', title: 'Vis login', run: () => showLogin(v, title) }),
         ].filter(Boolean), facts),
-        made && group('', [row({ icon: 'clock', title: 'Slukker selv', value: v.idle ? `Efter ${idleText(v.idle)}` : 'Aldrig', run: () => setIdle(v) })],
+        made && group('', [row({ icon: 'clock', title: 'Slukker selv', value: v.idle ? `Efter ${idleText(v.idle)}` : 'Aldrig', run: () => editIdle(v) })],
           v.idle ? `Den tænder, når du eller en agent skal bruge den, og slukker selv, når den ikke har været brugt i ${idleText(v.idle)}.` : 'Den tænder, når du eller en agent skal bruge den. Du skal selv slukke den igen.'),
         made && !v.busy && group('Prøv ting af', [
           !(on && !v.ready) && row({ icon: 'save', title: 'Gem som ren', arrow: false, run: sure({ title: `Gem ${title} som ren?`, yes: 'Gem', submit: () => act(v, 'save'), text: `Maskinen, som den er nu, bliver den tilstand, du kan gå tilbage til.${v.saved ? ' Den, du gemte sidst, bliver overskrevet.' : ''} ${on ? 'Maskinen er slukket, mens der gemmes.' : ''}`.trim() }) }),
@@ -366,13 +418,18 @@
     const vms = allVms(), able = hosts(), reachable = able.some((m) => m.online);
     const errors = able.filter((m) => m.online && S.vmErrors[m.id]).map((m) => `${m.name}: ${S.vmErrors[m.id]}`);
     const waiting = able.some((m) => m.online && !S.vms[m.id] && !S.vmErrors[m.id]);
-    ui.draw(test, [vms.map((v) => [{ ...v, step: '', progress: 0 }, vmState(v)[0]]), able.length, reachable, errors, waiting, S.local], () => {
-      const about = 'Her kan du og dine agenter prøve ting af i Windows og Linux uden at røre dine rigtige maskiner. De tænder, når de skal bruges, og slukker selv igen.';
+    ui.draw(test, [S.common, vms.map((v) => [{ ...v, step: '', progress: 0 }, vmState(v)[0]]), able.length, reachable, errors, waiting, S.local], () => {
+      // Teksten må ikke love, at de slukker, når nogle er sat til aldrig
+      const stay = vms.filter((v) => !v.idle).length;
+      const off = (vms.length ? stay === vms.length : S.common === 0) ? '. Du skal selv slukke dem igen.'
+        : stay || S.common === 0 ? '. På hver maskine står der, om den slukker selv.' : ', og slukker selv igen.';
+      const about = `Her kan du og dine agenter prøve ting af i Windows og Linux uden at røre dine rigtige maskiner. De tænder, når de skal bruges${off}`;
       if (!able.length) {
         return [group('Testmaskiner', [S.local.available && !S.local.added ? row({ icon: 'plus', title: 'Brug serveren her', arrow: false, run: useLocal, key: 'local' }) : row({ title: 'Kræver en server med Docker', quiet: true })], about), !S.local.available && localHelp()];
       }
       return [group('Testmaskiner', [
-        ...vms.map(vmRow),
+        S.common !== undefined && row({ icon: 'clock', title: 'Sluk testmaskiner efter', value: S.common ? idleText(S.common) : 'Aldrig', run: () => editIdle(), key: 'vm idle' }),
+        ...vms.map(vmCard),
         reachable && !waiting && row({ icon: 'plus', title: 'Ny testmaskine', arrow: false, run: newVm, key: 'new vm' }),
         waiting && row({ title: 'Henter testmaskiner …', quiet: true }),
         !reachable && row({ title: 'Serveren kan ikke nås lige nu', quiet: true }),
@@ -681,6 +738,8 @@
       }
       status.textContent = '';
       ui.setValue('machines', String(S.machines.length || 'Ingen'));
+      await loadCommon().catch(() => {});
+      if (mine !== run) return;
       renderMachines();
       renderVms();
       await Promise.all(hosts().filter((m) => m.online).map(async (m) => {

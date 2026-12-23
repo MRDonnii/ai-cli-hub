@@ -58,7 +58,7 @@ async def stream(
     chat_id: str, raw_prompt: str, panel: list[str], provider: str | None = None, model: str | None = None, effort: str | None = None,
     mode: str | None = None, cwd: str | None = None, skill_ids: list[str] | None = None, attachments: list[dict[str, Any]] | None = None,
     surface: str | None = None, message_id: str | None = None, pick: dict[str, Any] | None = None, from_queue: bool = False,
-    spoken: bool | None = False,
+    spoken: bool | None = False, ultracode: str | None = None,
 ) -> AsyncGenerator[str, None]:
     await asyncio.to_thread(chats.get_model_catalog)  # herfra ventes der ikke på noget, før det hele er sat i gang
     chat = chats.load_chat(chat_id)
@@ -96,6 +96,8 @@ async def stream(
         except OSError as exc:
             row.update(state="failed", error="Kunne ikke startes", detail=str(exc))
     changes: dict[str, Any] = {k: v for k, v in (("provider", own), ("model", model), ("effort", effort), ("mode", mode), ("cwd", cwd), ("surface", surface)) if v}
+    if ultracode is not None:  # bruges ikke her, men skal gælde for den næste besked
+        changes.update(ultracode=chats.claude_live.size_of(ultracode) or False, ultracode_at=now)
     changes["updated_at"] = now
     if not chat["messages"] and chat.get("title") in ("", "Ny opgave"):
         changes["title"] = (question["content"].splitlines() or [plain_text.named(attachments)])[0][:56].strip() or "Ny opgave"

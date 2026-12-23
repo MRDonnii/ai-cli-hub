@@ -91,6 +91,10 @@ def _live(g: dict[str, Any] | None) -> bool:
     return bool(g) and g["status"] == "active" and g["expires"] > time.time()
 
 
+def still_in(gid: str) -> bool:
+    return _live(next((g for g in _read()["guests"] if g["id"] == gid), None))
+
+
 def _find(data: dict[str, Any], gid: str) -> dict[str, Any]:
     g = next((g for g in data["guests"] if g["id"] == gid), None)
     if not g:
@@ -137,8 +141,8 @@ _ALWAYS = [
     ("GET|POST", r"/api/gaest/(ping|request|status|extend|leave)"),
     ("GET", r"/api/(chats|chat/models)"),
     ("POST", r"/api/chats|/api/voice/transcribe"),
-    ("GET", _CHAT + r"(/stream|/queue|/files/[\w.-]+)?"),
-    ("POST", _CHAT + r"/(message|queue|queue/[\w-]+/now|cancel|upload)"),
+    ("GET", _CHAT + r"(/stream|/queue|/ask|/files/[\w.-]+)?"),
+    ("POST", _CHAT + r"/(message|queue|queue/[\w-]+/now|cancel|upload|ask)"),
     ("PATCH", _CHAT),
     ("DELETE", _CHAT + r"/queue/[\w-]+"),
 ]

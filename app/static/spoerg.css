@@ -1,0 +1,86 @@
+/* Spørgsmål til brugeren. Hører sammen med spoerg.js. */
+.sp-voice { position:fixed; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+.sp-row { margin-top:4px; }
+.sp-slot { margin:14px 0 4px; }
+.sp-box { display:flex; flex-direction:column; gap:12px; padding:18px; border-radius:20px; background:var(--panel); box-shadow:inset 0 0 0 1px var(--border), 0 2px 12px color-mix(in srgb, var(--shadow-c) 35%, transparent); font:400 15px/1.45 system-ui, sans-serif; color:var(--text); animation:sp-in .24s cubic-bezier(.32,.72,0,1); }
+@keyframes sp-in { from { opacity:0; transform:translateY(8px); } }
+.sp-box p { margin:0; }
+.sp-box.sp-busy { opacity:.6; pointer-events:none; }
+.sp-tag { color:var(--muted); font-size:13px; font-weight:500; }
+.sp-q { font-size:17px; font-weight:600; line-height:1.4; overflow-wrap:anywhere; white-space:pre-line; }
+.sp-hint { color:var(--muted); font-size:13.5px; overflow-wrap:anywhere; }
+.sp-q + .sp-hint { margin-top:-8px; }
+.sp-more { margin:8px 4px 0; }
+
+.sp-tabs { display:flex; gap:6px; margin:-2px -4px 0; overflow-x:auto; scrollbar-width:none; }
+.sp-tab { flex:none; display:inline-flex; align-items:center; gap:6px; min-height:32px; max-width:200px; padding:0 13px; border:0; border-radius:999px; background:none; color:var(--muted); font:500 13.5px system-ui, sans-serif; cursor:pointer; }
+.sp-tab span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.sp-tab.done::before { content:"✓"; color:var(--ok-text); }
+.sp-tab[aria-current="step"] { background:var(--active); color:var(--text); }
+
+.sp-main { display:grid; gap:12px; min-width:0; }
+.sp-opts { display:flex; flex-direction:column; gap:8px; min-width:0; }
+.sp-opt { display:flex; align-items:flex-start; gap:12px; width:100%; min-height:48px; padding:12px 14px; border:0; border-radius:14px; background:none; box-shadow:inset 0 0 0 1px var(--border); color:inherit; font:inherit; text-align:left; cursor:pointer; transition:background-color .15s, box-shadow .15s; -webkit-tap-highlight-color:transparent; }
+.sp-mark { flex:none; display:grid; place-items:center; width:20px; height:20px; margin-top:1px; border-radius:50%; box-shadow:inset 0 0 0 1.5px var(--border-2); color:transparent; }
+[role="checkbox"] > .sp-mark, [role="group"] > .sp-own > .sp-mark { border-radius:6px; }
+.sp-mark svg { width:13px; height:13px; }
+.sp-words { flex:1; min-width:0; display:flex; flex-direction:column; gap:2px; overflow-wrap:anywhere; }
+.sp-words b { font-weight:500; }
+.sp-words small { color:var(--muted); font-size:13.5px; }
+.sp-opt kbd { flex:none; min-width:20px; margin-top:1px; color:var(--faint); font:500 12.5px/20px system-ui, sans-serif; text-align:center; }
+:is([aria-checked="true"], .sp-own.on):is(.sp-opt) { background:color-mix(in srgb, var(--accent) 10%, transparent); box-shadow:inset 0 0 0 1.5px var(--accent); }
+:is([aria-checked="true"], .on) > .sp-mark { background:var(--accent-strong); box-shadow:none; color:#fff; }
+.sp-own { align-items:center; cursor:text; }
+.sp-own .sp-mark { margin:0; }
+.sp-field { flex:1; min-width:0; width:100%; margin:0; padding:0; border:0; outline:0; background:none; color:var(--text); font:inherit; font-size:15px; line-height:24px; resize:none; }
+.sp-note { box-sizing:border-box; flex:none; min-height:48px; padding:12px 14px; border-radius:14px; box-shadow:inset 0 0 0 1px var(--border); }
+.sp-note:focus, .sp-own:focus-within { box-shadow:inset 0 0 0 1.5px var(--focus); }
+:is(.sp-opt, .sp-tab, .sp-plan-text, .sp-mode):focus-visible { outline:2px solid var(--focus); outline-offset:1px; }
+@media (hover:hover) { .sp-opt:not([aria-checked="true"], .on):hover, .sp-tab:hover { background:var(--hover); } }
+
+.sp-peek { margin:0; padding:14px; max-height:320px; overflow:auto; border-radius:14px; background:var(--code-bg); color:var(--text); font:13px/1.5 ui-monospace, Menlo, Consolas, monospace; white-space:pre; tab-size:2; }
+.sp-peek[hidden] { display:none; }
+.sp-do { max-height:240px; white-space:pre-wrap; overflow-wrap:anywhere; }
+@media (min-width:821px) { .sp-main.two { grid-template-columns:minmax(0, 1fr) minmax(0, 1fr); align-items:start; } }
+
+.sp-foot { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.sp-gap { flex:1; }
+.sp-foot .quiet { margin-left:-10px; }
+.sp-after { display:inline-flex; align-items:center; gap:4px; color:var(--muted); font-size:14px; }
+.sp-mode { min-height:36px; padding:0 4px; border:0; border-radius:10px; background:none; color:var(--text); font:500 14px system-ui, sans-serif; }
+.sp-mode option { background:var(--panel); color:var(--text); }
+.sp-box > .sp-plan-text { max-height:min(46vh, 440px); overflow:auto; padding:4px 16px; border-radius:14px; background:var(--code-bg); overscroll-behavior:contain; }
+.sp-plan-text { font-family:system-ui, sans-serif !important; font-size:15px !important; line-height:1.55 !important; }
+
+/* Når der er svaret */
+.sp-qa { display:flex; flex-direction:column; gap:10px; margin:6px 0 14px; padding:2px 0 2px 14px; border-left:2px solid var(--border-2); font:400 15px/1.45 system-ui, sans-serif; overflow-wrap:anywhere; }
+.sp-qa p { margin:0; color:var(--muted); white-space:pre-line; }
+.sp-qa .sp-a { color:var(--text); font-weight:500; }
+.sp-qa .sp-a.none { color:var(--faint); font-weight:400; }
+.sp-was > .sp-plan-text { margin:4px 0 8px; padding:4px 16px; border-radius:14px; background:var(--bg-2); color:var(--text); }
+.sp-locked { gap:16px; padding:14px 18px; background:none; box-shadow:inset 0 0 0 1px var(--border); animation:none; }
+.sp-old { display:flex; flex-direction:column; gap:8px; }
+.sp-locked .sp-q { font-size:15px; font-weight:500; }
+.sp-chips { display:flex; flex-wrap:wrap; gap:6px; }
+.sp-chips span { display:inline-flex; align-items:center; gap:5px; padding:4px 11px; border-radius:999px; box-shadow:inset 0 0 0 1px var(--border); color:var(--muted); font-size:13.5px; }
+.sp-chips .on { background:color-mix(in srgb, var(--accent) 12%, transparent); box-shadow:inset 0 0 0 1px var(--accent); color:var(--text); }
+.sp-chips svg { width:13px; height:13px; }
+.sp-chips:empty { display:none; }
+
+/* Prikken i listerne, når der ventes på svar */
+.sh-dot.sh-dot-ask, .ag-line.ask .ag-dot { background:var(--warn); animation:none; }
+
+@media (max-width:820px), (pointer:coarse) {
+  .sp-opt kbd { display:none; }
+  .sp-field { font-size:16px; } /* mindre skrift får iPhone til at zoome ind */
+  .sp-tab, .sp-mode { min-height:44px; }
+}
+@media (max-width:820px) {
+  .sp-box { padding:16px 14px; }
+  .sp-foot:has(> :nth-child(4)) .lead { flex:1 0 100%; }
+}
+@media (prefers-reduced-motion:reduce) { .sp-box { animation:none; } }
+.shell .sh-link .sh-ask { flex:none; white-space:nowrap; font-size:11.5px; color:var(--warn-text); }
+
+/* Kun samtalen ruller. Ellers kan siden selv rykke op, når boksen får markøren. */
+.shell .app-shell { overflow:clip; }

@@ -16,7 +16,7 @@ from typing import Any
 
 from app import handover, slots
 
-APP_VERSION = "4.22.0"
+APP_VERSION = "4.23.0"
 
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
 STATUS_FILE = DATA_DIR / "self_update.json"
@@ -39,8 +39,12 @@ _CANCEL_WAITING = False
 
 def _get_active_agents() -> list[dict[str, Any]]:
     try:
-        from app.chat_manager import get_active_runs_summary
-        return get_active_runs_summary()
+        from app import claude_live, handover
+        from app.chat_manager import get_active_runs_summary, load_chat
+        found = get_active_runs_summary()
+        # Agenter i baggrunden arbejder videre efter svaret, og en genstart ville også stoppe dem.
+        rest = {*claude_live.at_work(), *handover.behind()} - {r["chat_id"] for r in found}
+        return found + [{"chat_id": c, "title": (load_chat(c) or {}).get("title") or "Opgave", "status": "Arbejder i baggrunden"} for c in sorted(rest)]
     except Exception:
         return []
 

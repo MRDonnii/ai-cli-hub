@@ -69,6 +69,12 @@ def _on_github(platform: str) -> dict[str, Any] | None:
     return max(assets, key=lambda a: _version(a["name"]), default=None)
 
 
+def _renews(version: str) -> bool:
+    """Kan appen i denne udgave opdatere sig selv? Så ligger latest.json på udgivelsen, og den lægges først op, når alt er klar."""
+    return bool(version) and any(r.get("tag_name", "").removeprefix("v") == version and any(a["name"] == "latest.json" for a in r.get("assets", []))
+                                 for r in _api("releases?per_page=20", 300) or [] if not r.get("draft"))
+
+
 def _build() -> dict[str, Any] | None:
     """Et byg, der er i gang på GitHub lige nu."""
     runs = (_api("actions/runs?per_page=5", 120) or {}).get("workflow_runs", [])
@@ -122,7 +128,8 @@ def status(platform: str) -> dict[str, Any]:
         if job["error"] and not disk:
             return {**base, "state": "error", "message": job["error"]}
     if disk:
-        return {**base, "state": "ready", "version": _label(disk.name), "file": disk.name, "size": disk.stat().st_size, "build": build}
+        version = _label(disk.name)
+        return {**base, "state": "ready", "version": version, "renews": _renews(version), "file": disk.name, "size": disk.stat().st_size, "build": build}
     if build:
         return {**base, "state": "building", **build}
     return {**base, "state": "missing"}

@@ -306,7 +306,7 @@ window.__ui = (() => {
   function quotaLabel(label) {
     const words = String(label).split(' · '), last = words.pop();
     const time = /^5/.test(last) ? 'Fem timer' : /^(7|Uge)/i.test(last) ? 'Ugen' : last;
-    const own = [...words, (last.match(/Opus|Sonnet/) || [])[0]].filter(Boolean).join(' ');
+    const own = [...words, (last.match(/^\d+-\w+ (?!kvote)(.+)/) || [])[1]].filter(Boolean).join(' ');
     return own ? `${time} · ${own}` : time;
   }
   function reset(iso) {
@@ -319,6 +319,10 @@ window.__ui = (() => {
     b.firstChild.style.width = `${Math.min(100, Math.max(1.5, used))}%`;
     return b;
   }
+  // Nogle grænser gælder kun én model. Dem skal en anden model ikke have skyld for.
+  const plain = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const counts = (w, model = '') => !w.model || plain(model).includes(plain(w.model));
+  const stale = (s) => (s.stale_since ? note(`Nye tal kunne ikke hentes lige nu. Disse er hentet ${when(new Date(s.stale_since * 1000))}.`, 'soft') : null);
   const quota = (w) => el('div', 'u-quota', el('span', '', quotaLabel(w.label)), el('b', '', `${Math.round(w.used_percent)} % brugt`), bar(w.used_percent), el('small', '', reset(w.resets_at)));
 
   // --- Siderne ---
@@ -337,5 +341,5 @@ window.__ui = (() => {
   // Kort sti: "~" i stedet for hjemmemappen
   const place = (path) => String(path || '').replace(/^\/home\/[^/]+/, '~');
 
-  return { $, phone, calm, api, el, icon, work, button, round, toggle, row, list, group, note, empty, loading, search, draw, field, select, check, sheet, form, ask, toast, when, clock, two, dayGap, shortAgent, agentName, agents, folderName, place, quota, bar, reset, level, onView, setValue, values, head, heads };
+  return { $, phone, calm, api, el, icon, work, button, round, toggle, row, list, group, note, empty, loading, search, draw, field, select, check, sheet, form, ask, toast, when, clock, two, dayGap, shortAgent, agentName, agents, folderName, place, quota, quotaLabel, counts, stale, bar, reset, level, onView, setValue, values, head, heads };
 })();

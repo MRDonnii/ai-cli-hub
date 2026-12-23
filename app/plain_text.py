@@ -54,9 +54,18 @@ def named(attachments: list[dict[str, Any]] | None) -> str:
 
 def said(message: dict[str, Any]) -> str:
     """Det, der blev sagt i beskeden. Er der kun sendt filer, så hvilke."""
-    text = str(message.get("content") or "").strip()
+    text = with_said(message)
     names = "" if text or message.get("role") != "user" else ", ".join(str(a.get("name")) for a in message.get("attachments") or [])
     return text or (f"[Sendte uden tekst: {names}]" if names else "")
+
+
+def with_said(message: dict[str, Any]) -> str:
+    """Svaret og det, brugeren skrev undervejs, i den rækkefølge det blev sagt."""
+    parts = message.get("parts") or []
+    if not any(p.get("t") == "said" for p in parts):
+        return str(message.get("content") or "").strip()
+    texts = (f"[Brugeren skrev undervejs: {p.get('content') or 'sendte filer'}]" if p.get("t") == "said" else str(p.get("text") or "").strip() for p in parts)
+    return "\n\n".join(t for t in texts if t)
 
 
 def headline(text: str) -> str:

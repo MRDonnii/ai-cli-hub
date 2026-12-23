@@ -16,7 +16,8 @@ from typing import Any, AsyncGenerator, Callable
 
 from app import media
 from app import changes as file_changes
-from app import account_names, branch, claude_live, flow, handover, ollama_manager, plain_text, push, speech
+from app import account_names, branch, claude_live, flow, handover, ollama_manager, plain_text, push, speech, spoerg
+from app.context_use import ContextUse
 from app.helpers import Helpers
 from app.ollama_chat import OllamaError
 from app.skills_manager import resolve_skills_for_prompt
@@ -150,7 +151,8 @@ def is_running(chat_id: str) -> bool:
 
 
 async def stop_runs() -> None:
-    """Når hubben lukkes: gem det, der er skrevet indtil nu."""
+    """Når hubben lukkes: gem det, der er skrevet indtil nu. Den næste hub fortsætter arbejdet, ikke denne."""
+    handover.leave()
     ids = list(_RUN_TASKS)
     for cid in ids:
         _ACTIVE_RUNS.get(cid, {})["closing"] = True  # så der ikke kommer til at stå, at brugeren stoppede det
@@ -179,7 +181,13 @@ def get_active_runs_summary(elsewhere: bool = True) -> list[dict[str, Any]]:
             "status": r.get("status", "Arbejder..."),
             "step_count": len(r.get("tasks") or []),
             "elapsed_s": max(0, int(now - float(r.get("started_at") or now))),
+            "ask": spoerg.waiting(cid),
         })
+    # Spurgt om i Claude-appen: der er intet svar i gang i hubben, men den nye udgave skal sende svaret hertil under et skift.
+    for cid in spoerg.waiting_chats():
+        if cid not in seen:
+            seen.add(cid)
+            out.append({"chat_id": cid, "title": cid, "provider": "", "model": "", "status": spoerg.WAIT, "step_count": 0, "elapsed_s": 0, "ask": spoerg.waiting(cid)})
     for cid in list(_RUNNING_PROCS.keys()):
         if cid not in seen:
             out.append({
@@ -295,6 +303,8 @@ def provider_connected(pid: str) -> bool:
 def _claude_env(account: str, env: dict[str, str]) -> dict[str, str]:
     for k in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CONFIG_DIR"):
         env.pop(k, None)
+    # Uden dette stopper Claude selv sine agenter i baggrunden 10 minutter efter svaret, når den ikke holdes åben.
+    env["CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"] = str(12 * 3600 * 1000)
     if account == "claude-secondary":
         env["CLAUDE_CONFIG_DIR"] = str(HOME / ".claude-secondary")
     return env
@@ -646,9 +656,12 @@ def _fit_effort(pid: str, model: str, effort: str) -> str:
     return min(allowed, key=lambda e: abs(_EFFORT_ORDER.index(e) - at) if e in _EFFORT_ORDER else 99)
 
 
-def can_ultracode(pid: str, model: str) -> bool:
-    """Ultracode findes kun hos Claude, og kun på de modeller, der kan bruge det."""
-    return any(m["id"] == model and m.get("ultracode") for m in _provider(pid).get("models") or [])
+def fit_ultracode(pid: str, model: str, surface: str, ultracode: Any) -> str:
+    """Hvor mange agenter Ultracode må bruge her, eller tom. Findes kun hos Claude, på de modeller der kan, og ikke i Chat."""
+    prov = _provider(pid)
+    model = model or prov.get("default_model") or ""  # samtaler hentet fra Claude-appen har ikke altid en model
+    can = surface != "chat" and any(m["id"] == model and m.get("ultracode") for m in prov.get("models") or [])
+    return claude_live.size_of(ultracode) if can else ""
 
 
 def _build_catalog(found: dict[str, Any]) -> dict[str, Any]:
@@ -786,8 +799,8 @@ def _draft_path(chat_id: str) -> Path:
     return _chat_path(chat_id).with_suffix(".kladde")
 
 
-def _write_draft(chat_id: str, asked: str, message: dict[str, Any]) -> int:
-    data = json.dumps({"asked": asked, "message": message})
+def _write_draft(chat_id: str, asked: str, message: dict[str, Any], how: dict[str, Any] | None = None) -> int:
+    data = json.dumps({"asked": asked, "message": message, "how": how})
     p = _draft_path(chat_id)
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(".ny")
@@ -796,8 +809,8 @@ def _write_draft(chat_id: str, asked: str, message: dict[str, Any]) -> int:
     return len(data)
 
 
-def _save_draft(chat_id: str) -> None:
-    """Lægger et svar, der aldrig blev færdigt, ind i samtalen. Det bliver ikke kørt igen, for det kan allerede have gjort noget."""
+def _save_draft(chat_id: str, carry_on: bool = False) -> None:
+    """Lægger et svar, der aldrig blev færdigt, ind i samtalen. carry_on: agenten skal selv fortsætte, hvor den slap (resume.py)."""
     path = _draft_path(chat_id)
     with CHAT_LOCK:
         if not path.exists() or is_running(chat_id):
@@ -816,12 +829,16 @@ def _save_draft(chat_id: str) -> None:
             changes = {"messages": chat["messages"], "updated_at": msg["created_at"]}
             if not msg.get("aside"):
                 changes.update(last_provider=msg["provider"], last_surface=msg["surface"])
+            from app import resume
+            again = resume.plan(draft.get("how"), "restart", msg["id"], resume.last_seen(path)) if carry_on else None
+            if again:
+                changes["resume"] = again
             if chat.get("app"):
                 changes["app_offset"] = claude_live.file_end({**chat, **changes}) or None
             save_changes(chat_id, changes)
             if chat.get("part_of"):
                 _append_message(chat["part_of"], {**msg, "agent_role": chat["title"], "sid": ""})
-            elif not chat.get("sync_hidden"):
+            elif not again and not chat.get("sync_hidden"):
                 push.mark(chat_id, failed=True)
         path.unlink()
         if chat and chat.get("part_of"):
@@ -832,9 +849,11 @@ def save_interrupted() -> None:
     """Når en udgave tager over: svar, som ingen er i gang med længere."""
     for path in CHATS_DIR.glob("*.kladde"):
         try:
-            _save_draft(path.stem)
+            _save_draft(path.stem, carry_on=True)
         except (OSError, ValueError, KeyError) as exc:
             print(f"[AI-CLI-Hub] Et afbrudt svar kunne ikke gemmes: {exc!r}", flush=True)
+    from app import resume
+    resume.collect()
 
 
 # Listen hentes hvert halvandet sekund af hver side og af køen, så uændrede filer læses ikke igen.
@@ -855,7 +874,7 @@ def _preview(chat: dict[str, Any]) -> str:
     """Den seneste linje i samtalen, til listen."""
     for m in reversed(chat.get("messages") or []):
         text = " ".join(re.sub(r"```.*?```|[*#`>|]", " ", str(m.get("content") or "")[:2000], flags=re.S).split())
-        text = text or (plain_text.named(m.get("attachments")) if m.get("role") == "user" else "")
+        text = text or (plain_text.named(m.get("attachments")) if m.get("role") == "user" else spoerg.in_text(str(m.get("content") or "")))
         if text:
             return ("Dig: " if m.get("role") == "user" else "") + text[:110]
     return ""
@@ -866,6 +885,8 @@ def _question(chat: dict[str, Any]) -> str:
     last = next(iter((chat.get("messages") or [])[-1:]), {})
     if last.get("role") != "assistant":
         return ""
+    if asked := spoerg.in_text(str(last.get("content") or "")):
+        return asked
     text = re.sub(r"[*_`]", "", str(last.get("content") or "")[-600:]).strip()
     if not text.endswith("?"):
         return ""
@@ -950,6 +971,8 @@ def _list_rows() -> list[dict[str, Any]]:
                     "app_url": (c.get("app") or {}).get("url", ""),
                     "app_mine": bool((c.get("app") or {}).get("mine")),
                     "queued": len(c.get("queue") or []),
+                    "resume": bool(c.get("resume")),
+                    "behind": bool(c.get("behind")),
                     "next": _next_up(c),
                     "sids": [*(c.get("provider_sessions") or {}).values(), str(c.get("imported_uid") or "").rsplit(":", 1)[-1]],
                     "preview": _preview(c),
@@ -967,6 +990,7 @@ def list_chats(archived: bool = False) -> list[dict[str, Any]]:
     """Samtalerne på listerne. De slettede er aldrig med, og de arkiverede kun, når der bedes om dem."""
     items: list[dict[str, Any]] = []
     elsewhere = claude_live.working_elsewhere()
+    behind = {**handover.behind_elsewhere(), **{cid: len(tasks) for cid, tasks in claude_live.background().items()}}
     for row in _list_rows():
         if row["deleted"] or (row["archived"] and not archived):
             continue
@@ -976,7 +1000,10 @@ def list_chats(archived: bool = False) -> list[dict[str, Any]]:
         item["running"] = is_running(item["id"]) or bool(there)
         # Et program, hubben ikke selv har startet, og derfor ikke kan stoppe.
         item["outside"] = bool(there) and "sessionId" in elsewhere[there] and not is_running(item["id"])
-        item["doing"] = run_doing(run) if run else ""
+        # Svaret er færdigt, men noget, det satte i gang, arbejder videre
+        item["behind"] = 0 if item["running"] else behind.get(item["id"], 0)
+        item["ask"] = spoerg.waiting(item["id"]) or handover.runs_elsewhere().get(item["id"], {}).get("ask")
+        item["doing"] = spoerg.WAIT if item["ask"] else run_doing(run) if run else ""
         items.append(item)
     items.sort(key=lambda x: x["updated_at"], reverse=True)
     return items
@@ -991,11 +1018,12 @@ def create_chat(
     mode: str = "auto",
     project_id: str = "",
     surface: str = "agent",
-    ultracode: bool = False,
+    ultracode: Any = False,
 ) -> dict[str, Any]:
     now = int(time.time())
     cid = secrets.token_hex(6)
     target_cwd = cwd if (cwd and Path(cwd).is_dir()) else str(HOME / "projects")
+    many = claude_live.size_of(ultracode or effort == "ultracode")
     chat = {
         "id": cid,
         "title": (title or "").strip() or "Ny opgave",
@@ -1003,7 +1031,8 @@ def create_chat(
         "provider": provider,
         "model": model or "",
         "effort": "xhigh" if effort == "ultracode" else effort or "medium",
-        "ultracode": ultracode or effort == "ultracode",
+        "ultracode": many or False,  # ellers hvor mange agenter
+        **({"ultracode_at": now} if many else {}),  # valgt her, så appen ikke slår det fra
         "mode": mode or "auto",
         "surface": "chat" if surface == "chat" else "agent",
         "project_id": project_id or "",
@@ -1028,7 +1057,7 @@ def update_chat_settings(
     project_id: str | None = None,
     surface: str | None = None,
     pinned: bool | None = None,
-    ultracode: bool | None = None,
+    ultracode: Any = None,
 ) -> dict[str, Any]:
     if effort == "ultracode":  # en side, der blev åbnet før 4.20
         effort, ultracode = "xhigh", True
@@ -1051,8 +1080,10 @@ def update_chat_settings(
         if effort is not None:
             chat["effort"] = effort
         if ultracode is not None:
-            chat["ultracode"] = ultracode
+            chat["ultracode"] = claude_live.size_of(ultracode) or False
+            chat["ultracode_at"] = int(time.time())
         if mode is not None and mode in ("auto", "accept-edits", "plan", "manual"):
+            chat.update(spoerg.before_plan(chat.get("mode", "auto"), mode))
             chat["mode"] = mode
         if surface in ("agent", "chat"):
             chat["surface"] = surface
@@ -1067,11 +1098,10 @@ def update_chat_settings(
         return chat
 
 
-def choice_of(chat: dict[str, Any]) -> tuple[str, str, bool]:
+def choice_of(chat: dict[str, Any]) -> tuple[str, str, str]:
     """Samtalens model, indsats og Ultracode, sådan som de kan bruges sammen."""
     provider, model = str(chat.get("provider") or ""), str(chat.get("model") or "")
-    ultracode = bool(chat.get("ultracode")) and chat.get("surface") != "chat" and can_ultracode(provider, model)
-    return model, _fit_effort(provider, model, str(chat.get("effort") or "")), ultracode
+    return model, _fit_effort(provider, model, str(chat.get("effort") or "")), fit_ultracode(provider, model, str(chat.get("surface") or ""), chat.get("ultracode"))
 
 
 def answered_by(chat: dict[str, Any]) -> str:
@@ -1151,6 +1181,9 @@ def cancel_chat(chat_id: str) -> bool:
     if task and not task.done():
         task.cancel()
         stopped = True
+    if not _ACTIVE_RUNS.get(chat_id, {}).get("closing"):
+        from app import resume
+        resume.drop(chat_id)  # brugeren vil ikke have, at det fortsætter
     return stopped
 
 
@@ -1160,6 +1193,9 @@ async def cancel_and_wait(chat_id: str) -> bool:
     stopped = cancel_chat(chat_id)
     if task and not task.done():
         await asyncio.wait({task}, timeout=5)
+    if spoerg.waiting(chat_id):  # Claude spørger om noget efter svaret
+        await claude_live.stop_current(chat_id)
+        stopped = True
     return stopped
 
 
@@ -1236,6 +1272,32 @@ def _so_far(chat: dict[str, Any], base: list[dict[str, Any]] | None = None) -> d
     return {**chat, "messages": view, "whole": whole}
 
 
+def said_under_way(chat_id: str, message_id: str) -> None:
+    """Agenten har læst en besked, mens den arbejdede. Den står nu i svaret og er ikke længere i kø."""
+    with CHAT_LOCK:
+        chat = load_chat(chat_id)
+        if chat:
+            save_changes(chat_id, {"queue": [q for q in chat.get("queue") or [] if q["id"] != message_id], "received_ids": [*(chat.get("received_ids") or []), message_id]})
+
+
+def slip_in(chat: dict[str, Any], item: dict[str, Any]) -> bool:
+    """Giver en besked fra køen til den Claude, der er ved at svare. Falsk, når den skal vente, fx fordi den skal til en anden model."""
+    run = _ACTIVE_RUNS.get(chat["id"])
+    if not run or not run.get("takes") or item.get("error") or item.get("now") or item.get("panel") or item.get("spoken") or item.get("resume"):
+        return False
+    pid = str(item.get("provider") or run["provider"])
+    if pid != run["provider"] or (item.get("surface") or run["surface"]) != run["surface"] or (item.get("cwd") or chat.get("cwd")) != chat.get("cwd"):
+        return False
+    model = item.get("model") or run["model"]
+    if model != run["model"] or _fit_effort(pid, model, str(item.get("effort") or run["effort"])) != run["effort"] or (item.get("mode") or chat.get("mode")) != chat.get("mode"):
+        return False
+    text, skills = resolve_skills_for_prompt(str(item.get("prompt") or ""), item.get("skill_ids"))
+    if text.lstrip().startswith("/"):
+        return False  # en kommando til Claude selv virker kun som sin egen besked
+    said = {"id": item["id"], "content": text, "attachments": item.get("attachments") or [], "skills": [{"slug": s["slug"], "name": s["name"]} for s in skills], "at": int(time.time())}
+    return claude_live.slip(chat["id"], said, _compose_final_prompt({}, text, skills, said["attachments"], False))
+
+
 def _compose_final_prompt(
     chat: dict[str, Any],
     user_text: str,
@@ -1264,6 +1326,9 @@ def _compose_final_prompt(
     return "\n\n".join(parts) + plain_text.note(*notes)
 
 
+# Claude læser nye beskeder, mens den arbejder. Så skal den også vide, hvad den gør med dem.
+UNDER_WAY = """Skriver brugeren en ny besked, mens du arbejder, så forhold dig til den med det samme. Hører den til det, du er i gang med, så tag den med. Er den en selvstændig opgave, så sæt en agent i gang med den i baggrunden, og arbejd selv videre imens. Stop ikke det, du er i gang med, medmindre brugeren beder om det.
+Er Ultracode slået til, så del arbejdet op fra begyndelsen, og sæt flere agenter i gang på samme tid, når delene ikke afhænger af hinanden."""
 _MAX_ARG = 120_000
 CUT_OFF = "*Svaret blev afbrudt.*"
 _MAX_WAITING = 2000  # så mange hændelser kan en telefon være bagud
@@ -1285,8 +1350,8 @@ def _tell(chat_id: str, event: dict[str, Any] | None) -> None:
             q.put_nowait(line)
 
 
-def receive(chat_id: str, message_id: str | None, from_queue: bool, changes: dict[str, Any], place: Callable[[dict[str, Any]], None]) -> tuple[dict[str, Any], str]:
-    """Gemmer en ny besked. Giver samtalen, eller grunden til at beskeden ikke skal sendes alligevel."""
+def receive(chat_id: str, message_id: str | None, from_queue: bool, changes: dict[str, Any], place: Callable[[dict[str, Any]], None], again: dict[str, Any] | None = None) -> tuple[dict[str, Any], str]:
+    """Gemmer en ny besked. Giver samtalen, eller grunden til at beskeden ikke skal sendes alligevel. again: et svar, der fortsætter."""
     with CHAT_LOCK:
         # Læses igen: der kan være lagt en besked i kø eller taget en ud, siden samtalen blev hentet.
         fresh = load_chat(chat_id)
@@ -1297,12 +1362,15 @@ def receive(chat_id: str, message_id: str | None, from_queue: bool, changes: dic
         queue = fresh.get("queue") or []
         if from_queue and all(q["id"] != message_id for q in queue):
             return {}, "Beskeden er taget ud af køen"
+        if again and fresh.get("resume") != again:
+            return {}, "Arbejdet skal ikke fortsætte"
         if message_id:
             changes["received_ids"] = [*(fresh.get("received_ids") or []), message_id]
         if from_queue:
             changes["queue"] = [q for q in queue if q["id"] != message_id]
-        if fresh.get("archived"):
+        if fresh.get("archived") and not again:
             changes["archived"] = 0
+        changes["resume"] = None  # det er i gang nu, eller brugeren har selv skrevet videre
         place(fresh)
         return save_changes(chat_id, {**changes, "messages": fresh["messages"]}) or fresh, ""
 
@@ -1325,14 +1393,19 @@ async def stream_chat_turn(
     note: str = "",
     spoken: bool | None = False,
     only_cwd: bool = False,
+    ultracode: str | None = None,
+    resume: dict[str, Any] | None = None,
 ) -> AsyncGenerator[str, None]:
     """Kører én tur mod valgt CLI+model+mode, streamer SSE-events og gemmer historik + resume-ID.
+    resume: et afbrudt svar, der fortsætter (resume.py). Der kommer ingen ny besked fra brugeren.
     note: en besked til agenten, som ikke står i samtalen. only_cwd: findes mappen ikke, så meld fejl i stedet for at bruge samtalens."""
+    from app import resume as carry
+
     usage: dict[str, Any] = {}
     ollama_alias = ""
     saved = load_chat(chat_id) or {}
     if (provider or saved.get("provider")) == "auto":
-        from app.usage_manager import get_usage_overview
+        from app.usage_manager import get_usage_overview, most_used
         try:
             usage = await get_usage_overview(force_refresh=False)
         except Exception:
@@ -1360,7 +1433,7 @@ async def stream_chat_turn(
     if handover.resting():  # siden lægger selv beskeden i kø, og den sendes, når hubben er oppe igen
         yield f"data: {json.dumps({'type': 'error', 'code': 'busy', 'message': 'Hubben er ved at genstarte'})}\n\n"
         return
-    if is_running(chat_id):
+    if is_running(chat_id) or chat_id in handover.behind():  # den gamle udgaves agenter arbejder i samtalen
         yield f"data: {json.dumps({'type': 'error', 'code': 'busy', 'message': 'Der kører allerede et svar i denne chat'})}\n\n"
         return
 
@@ -1384,7 +1457,8 @@ async def stream_chat_turn(
     if merging:
         active_surface = "chat"  # et samlet svar er kun tekst
     is_chat = active_surface == "chat"
-    ultracode = bool(chat.get("ultracode")) or active_effort == "ultracode"
+    many = resume["ultracode"] if resume else chat.get("ultracode") if ultracode is None else ultracode  # kun med, når siden ikke har fået valget gemt
+    many = many or active_effort == "ultracode"
     if active_effort == "ultracode":  # en besked fra før 4.20, fx i køen
         active_effort = "xhigh"
     # Chat og agent har hver deres samtale hos udbyderen, så agentens adgang aldrig følger med over i chatten.
@@ -1396,17 +1470,17 @@ async def stream_chat_turn(
     chosen = {"provider": active_provider, "model": active_model, "effort": active_effort}
     if active_provider == "auto":
         subs = {s["chat_provider"]: s for s in usage.get("subscriptions", []) if s.get("status") == "ok" and s.get("windows")}
-        def _free(pid: str) -> float:
+        def _free(pid: str, family: str) -> float:
             s = subs.get(pid)
             if not s:
                 return -1.0
-            return 100.0 - max(w["used_percent"] for w in s["windows"])
+            return 100.0 - most_used(s, family)
 
         is_heavy = (active_model == "best") or len(raw_prompt) > 280 or any(k in raw_prompt.lower() for k in ("arkitektur", "refactor", "debug", "fejl", "byg", "implement"))
         quick = active_model == "fast" or not is_heavy
         # Kun det, der er logget ind på. Den med mest fri kvote vinder.
         families = [("codex", ""), ("agy", "carbon"), ("claude-primary", "haiku")] if quick else [("claude-primary", "opus"), ("codex", ""), ("agy", "neon")]
-        ranked = sorted([f for f in families if provider_connected(f[0])] or families, key=lambda x: _free(x[0]), reverse=True)
+        ranked = sorted([f for f in families if provider_connected(f[0])] or families, key=lambda x: _free(*x), reverse=True)
         active_provider, family = ranked[0]
         entry = _provider(active_provider)
         active_model = _first(entry["models"], family) if family else entry["default_model"]
@@ -1451,12 +1525,14 @@ async def stream_chat_turn(
         existing_session_id, switched_provider = alt["sid"] or None, bool(alt["base"]) and not alt["sid"]
     else:
         existing_session_id, switched_provider = branch.session(chat, past["messages"], active_provider, active_surface, existing_session_id, switched_provider)
+    if resume and existing_session_id and not carry.session_saved(active_provider, existing_session_id):
+        existing_session_id, switched_provider = None, True  # gik ned, før agenten nåede at gemme noget, så den får samtalen fortalt
     if active_provider == "ollama" and is_chat:
         switched_provider = False  # hele samtalen sendes med hver gang
 
     final_prompt = _compose_final_prompt(past, cleaned_text, applied_skills, atts, switched_provider, alt["note"] if alt else "")
     if note:
-        final_prompt += plain_text.note(note)
+        final_prompt = (final_prompt + plain_text.note(note)).lstrip()
     if is_chat:
         from app.chat_mode import no_mentions
 
@@ -1467,10 +1543,15 @@ async def stream_chat_turn(
     if aloud and not (beside and active_provider.startswith("codex")):  # Claude kører videre mellem beskederne, så dér følger den med beskeden
         final_prompt += plain_text.note(aloud)
         aloud = ""
-    about = "\n\n".join(t for t in (media.HINT, proj_instr, aloud) if t)
+    is_claude = active_provider in claude_live.ACCOUNTS
+    # Claude har selv et værktøj til at spørge med, når den kan svares, mens den arbejder. De andre skriver spørgsmålet i svaret.
+    has_tool = is_claude and not is_chat and claude_live.enabled() and not chat.get("no_app")
+    hint = "" if has_tool or chat.get("sync_hidden") or merging or (alt and alt["aside"]) or (spoken and not is_claude) else spoerg.HINT
+    hints = "\n\n".join(t for t in (media.HINT, hint, UNDER_WAY if has_tool and not merging and not (alt and alt["aside"]) else "") if t)
+    about = "\n\n".join(t for t in (hints, proj_instr, aloud) if t)
     if not beside:
         new = switched_provider or not existing_session_id
-        final_prompt += plain_text.note(media.HINT if new else "", proj_instr)
+        final_prompt += plain_text.note(hints if new else "", proj_instr)
 
     stdin_data: bytes | None = None
     if active_provider == "ollama" and is_chat:
@@ -1500,22 +1581,33 @@ async def stream_chat_turn(
     }
     answer_id = secrets.token_hex(4)
     aside = bool(alt and alt["aside"])
+    marks = (resume.get("marks") or {}) if resume else branch.marks(alt)
     changes: dict[str, Any] = {"updated_at": now, **({"title": short} if short else {})}
-    if not aside and not merging:
-        changes.update(**chosen, mode=active_mode, surface=active_surface, cwd=chat_cwd)
+    if not aside and not merging and not resume:  # brugeren kan have valgt noget andet til sin næste besked
+        changes.update(**chosen, **spoerg.before_plan(chat.get("mode", "auto"), active_mode), mode=active_mode, surface=active_surface, cwd=chat_cwd)
+        if ultracode is not None:
+            changes.update(ultracode=claude_live.size_of(ultracode) or False, ultracode_at=now)
     # Et ekstra svar har ikke altid sit eget spørgsmål med. Så hører det til det spørgsmål, der allerede står der.
-    asked = user_msg["id"] if not alt or alt["own"] else alt["of"]
+    asked = resume["of"] if resume else user_msg["id"] if not alt or alt["own"] else alt["of"]
+    # Det, der skal til for at fortsætte svaret, hvis hubben eller agenten går ned. Skjulte samtaler har en anden, der passer dem.
+    how: dict[str, Any] | None = None if aside or merging or chat.get("sync_hidden") or (active_provider == "ollama" and is_chat) else {
+        "of": asked, "provider": active_provider, "model": active_model, "effort": active_effort, "ultracode": many, "mode": active_mode, "surface": active_surface, "cwd": active_cwd,
+        "note": (resume or {}).get("note", note), "marks": marks, "variant": resume["variant"] if resume else alt and {k: alt[k] for k in ("of", "alt", "kind", "aside")},
+        "tries": resume["tries"] + 1 if resume else 0, "crashed": bool(resume and (resume.get("crashed") or resume["why"] == "crash")),
+    }
 
     def _place(fresh: dict[str, Any]) -> None:
         changes.update(branch.follow(fresh, pick, alt))
-        if asked == user_msg["id"]:
+        if resume:
+            carry.announce(fresh["messages"], resume)
+        elif asked == user_msg["id"]:
             branch.place(fresh["messages"], user_msg)
         _write_draft(chat_id, asked, {
             "id": answer_id, "role": "assistant", "content": "", "provider": active_provider, "model": active_model,
-            "effort": active_effort, "surface": active_surface, "parts": [], "created_at": now, **branch.marks(alt),
-        })
+            "effort": active_effort, "surface": active_surface, "parts": [], "created_at": now, **marks,
+        }, how)
 
-    received_chat, gone = receive(chat_id, message_id, from_queue, changes, _place)
+    received_chat, gone = receive(chat_id, message_id, from_queue, changes, _place, resume)
     chat = received_chat or chat
     if gone:
         yield f"data: {json.dumps({'type': 'error', 'code': 'gone', 'message': gone})}\n\n"
@@ -1541,17 +1633,11 @@ async def stream_chat_turn(
         ]
         if is_chat:
             pass
-        elif active_mode == "auto":
-            cmd.append("--dangerously-skip-permissions")
-        elif active_mode == "accept-edits":
-            cmd.extend(["--permission-mode", "acceptEdits"])
-        elif active_mode == "plan":
-            cmd.extend(["--permission-mode", "plan"])
         else:
-            cmd.extend(["--permission-mode", "default"])
+            cmd.extend(spoerg.flags(active_mode))
         if existing_session_id and not switched_provider:
             cmd.extend(["--resume", existing_session_id])
-        cmd.extend(claude_live.choice(active_model, active_effort, ultracode and not is_chat and can_ultracode(active_provider, active_model)))
+        cmd.extend(claude_live.choice(active_model, active_effort, "" if chosen["provider"] == "auto" else fit_ultracode(active_provider, active_model, active_surface, many)))
         cmd.extend(["--append-system-prompt", about])
         cmd.extend(["--", final_prompt])  # "--", så en besked må begynde med en bindestreg
 
@@ -1703,7 +1789,9 @@ async def stream_chat_turn(
         }],
         "partial_text": "",
         "parts": [],
-        "variant": alt and {k: alt[k] for k in ("of", "alt", "kind", "aside")},
+        # Claude kan læse nye beskeder, mens den arbejder. Så venter de ikke i køen (waiting.py)
+        "takes": in_app and not is_chat and not alt and not merging,
+        "variant": resume["variant"] if resume else alt and {k: alt[k] for k in ("of", "alt", "kind", "aside")},
     }
     story = flow.Flow()
     touched = file_changes.Recorder(active_provider, run_cwd)
@@ -1811,8 +1899,10 @@ async def stream_chat_turn(
         tools_log: list[dict[str, Any]] = []
         new_session_id = existing_session_id
         usage_info: dict[str, Any] = {}
+        context = ContextUse()
         stderr_lines: list[str] = []
         proc: Any = None
+        began = answered = lost = False
 
         def _show_status(text: str) -> None:
             if run_state["status"] != text:
@@ -1834,11 +1924,11 @@ async def stream_chat_turn(
                 "parts": parts,
                 "thinking": thought.strip()[:4000],
                 "duration_ms": int((time.time() - t0) * 1000),
-                "usage": usage_info,
+                "usage": context.on(usage_info),
                 "created_at": int(time.time()),
                 "sid": new_session_id or "",
                 **touched.saved(),
-                **branch.marks(alt),
+                **marks,
             }
 
         async def _keep_draft() -> None:
@@ -1849,11 +1939,11 @@ async def stream_chat_turn(
                 state = (len(full_text), len(story.parts), len(run_state["tasks"]), run_state["status"], sum(len(p.get("steps", ())) for p in story.parts))
                 if state != before:
                     try:
-                        size, before = _write_draft(chat_id, asked, _answer(story.parts)), state
+                        size, before = _write_draft(chat_id, asked, _answer(story.parts), how), state
                     except OSError as exc:
                         print(f"[AI-CLI-Hub] Det halve svar kunne ikke gemmes: {exc}", flush=True)
 
-        def _save_answer(**extra: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+        def _save_answer(again: dict[str, Any] | None = None, **extra: Any) -> tuple[dict[str, Any], dict[str, Any]]:
             _finish_open_steps(close_phases=True)
             asst_msg = {**_answer(story.saved()), **extra}
             made = media.generated(active_provider, new_session_id, t0)
@@ -1874,7 +1964,7 @@ async def stream_chat_turn(
                 chat["messages"] = [m for m in latest["messages"] if m.get("id") != answer_id]
                 branch.place(chat["messages"], asst_msg)
                 renamed = {"title": better} if better and latest.get("title") == short else {}
-                saved = save_changes(chat_id, {**{k: chat[k] for k in keys if k in chat}, **renamed}) or chat
+                saved = save_changes(chat_id, {**{k: chat[k] for k in keys if k in chat}, **renamed, **({"resume": again} if again else {})}) or chat
                 _draft_path(chat_id).unlink(missing_ok=True)
                 return asst_msg, saved
 
@@ -1903,6 +1993,11 @@ async def stream_chat_turn(
                     limit=64 * 1024 * 1024,
                 )
             _RUNNING_PROCS[chat_id] = proc
+            if how:
+                how["pid"] = carry.process(proc.pid)
+                _write_draft(chat_id, asked, _answer(story.parts), how)
+                if in_app:
+                    proc.live.begins(how)
             # Holdes samtalen åben, følger claude_live selv hjælperne, for de kan arbejde videre efter svaret.
             helpers = None if in_app or not active_provider.startswith("claude") else Helpers()
             if helpers:
@@ -1945,14 +2040,28 @@ async def stream_chat_turn(
                     ev = json.loads(line)
                 except json.JSONDecodeError:
                     continue
+                began = began or ev.get("subtype") == "init" or ev.get("type") == "thread.started" or ev.get("event") == "init"
+                answered = answered or "result" in (ev.get("type"), ev.get("event")) or ev.get("type") in ("turn.completed", "turn.failed")
                 await touched.see(ev)
                 if helpers:
                     helpers.see(ev)
 
                 # --- CLAUDE STREAM-JSON PARSER ---
                 if active_provider in ("claude-primary", "claude-secondary"):
+                    context.claude(ev)
                     etype = ev.get("type")
-                    if etype == "system" and ev.get("subtype") == "init":
+                    if etype == "hub_said":
+                        answered = False  # svaret er først færdigt, når det nye også er gjort
+                        item = ev["item"]
+                        at = story.said(item)
+                        try:
+                            _write_draft(chat_id, asked, _answer(story.parts), how)  # før den tages ud af køen, så den aldrig kan blive væk
+                        except OSError:
+                            pass
+                        await asyncio.to_thread(said_under_way, chat_id, item["id"])
+                        _broadcast({"type": "part", "at": at, "part": story.parts[at], "status": "Tænker..."})
+                        run_state["status"] = "Tænker..."
+                    elif etype == "system" and ev.get("subtype") == "init":
                         new_session_id = ev.get("session_id") or new_session_id
                         _persist_session_id(new_session_id)
                         used_model = run_state["used"] = ev.get("model") or used_model
@@ -1965,7 +2074,7 @@ async def stream_chat_turn(
                         found = (ev.get("message") or {}).get("content")
                         for blk in found if isinstance(found, list) else ():
                             if isinstance(blk, dict) and blk.get("type") == "tool_result":
-                                _show_part(story.end(str(blk.get("tool_use_id")), blk.get("content"), bool(blk.get("is_error"))), "Tænker...")
+                                _show_part(story.end(str(blk.get("tool_use_id")), blk.get("content"), bool(blk.get("is_error")), spoerg.told(ev, str(blk.get("tool_use_id")))), "Tænker...")
                     elif etype == "stream_event":
                         inner = ev.get("event") or {}
                         delta = inner.get("delta") or {}
@@ -2016,15 +2125,21 @@ async def stream_chat_turn(
                                 run_state["partial_text"] = full_text[-12000:]
                                 _broadcast({"type": "delta", "text": full_text})
                     elif etype == "result":
-                        new_session_id = ev.get("session_id") or new_session_id
+                        if not began and "No conversation found" in str(ev.get("errors")):
+                            lost = True  # Claude har ikke samtalen mere. Så begyndes der en ny, som får den fortalt
+                            stderr_lines.append(" ".join(map(str, ev["errors"])))
+                        new_session_id = "" if lost else ev.get("session_id") or new_session_id
                         if ev.get("result") and not full_text:
                             full_text = ev["result"]
                             story.text(full_text)
                             run_state["partial_text"] = full_text[-12000:]
                             _broadcast({"type": "delta", "text": full_text})
-                        usage_info = ev.get("usage") or {}
+                        before, usage_info = usage_info, dict(ev.get("usage") or {})
                         if ev.get("total_cost_usd") is not None:
                             usage_info["cost_usd"] = round(float(ev["total_cost_usd"]), 4)
+                        for key, value in before.items():  # der blev skrevet undervejs, så svaret er lavet i flere omgange
+                            if isinstance(value, (int, float)) and isinstance(usage_info.get(key, 0), (int, float)):
+                                usage_info[key] = round(usage_info.get(key, 0) + value, 4)
 
                 # --- OLLAMA CHAT (app/ollama_chat.py) ---
                 elif active_provider == "ollama" and is_chat:
@@ -2139,7 +2254,19 @@ async def stream_chat_turn(
             if stdin_task:
                 await stdin_task
             rc = proc.returncode or 0
-            failed = rc > 0
+            if new_session_id and (active_provider in ("codex", "codex-2") or (active_provider == "ollama" and not is_chat)):
+                await asyncio.to_thread(context.codex, active_provider, new_session_id)
+            # Stoppet af systemet (f.eks. fordi hukommelsen slap op), eller Claude gik selv ned. Brugerens eget stop når aldrig hertil.
+            if lost:
+                chat.get(sessions_key, {}).pop(active_provider, None)
+            died = lost or began and not answered and (rc < 0 or (rc > 0 and active_provider in claude_live.ACCOUNTS and getattr(proc, "died", True)))
+            again = carry.plan(how, "crash", answer_id) if died and not carry.refused("".join(stderr_lines)) else None
+            if again:
+                _add(CUT_OFF)
+                asst_msg, saved = _save_answer(again, interrupted=True)
+                _broadcast({"type": "done", "message": asst_msg, "title": saved["title"], "failed": False})
+                return  # køen sætter fortsættelsen i gang om lidt
+            failed = rc > 0 or died
 
             if active_provider == "ollama" and is_chat and rc > 0:
                 # Beskeden er skrevet til mennesker, så den vises, som den er. Et stop fra brugeren er negativt.
@@ -2148,15 +2275,15 @@ async def stream_chat_turn(
                 full_text += note_txt
                 story.text(note_txt)
                 _broadcast({"type": "delta", "text": note_txt})
-            elif not full_text and rc != 0:
+            elif not full_text and (rc != 0 or lost):
                 failed = True
                 err_txt = "".join(stderr_lines)[-1500:].strip() or f"CLI afsluttede med kode {rc}"
                 full_text = f"⚠️ {_provider(active_provider).get('name') or 'Agenten'} svarede med en fejl:\n```\n{err_txt}\n```"
                 story.text(full_text)
                 _broadcast({"type": "delta", "text": full_text})
 
-            elif rc > 0 and stderr_lines:
-                note_txt = f"\n\n⚠️ Svaret blev afbrudt:\n```\n{''.join(stderr_lines)[-1500:].strip()}\n```"
+            elif failed and (stderr_lines or rc < 0):
+                note_txt = f"\n\n⚠️ Svaret blev afbrudt:\n```\n{''.join(stderr_lines)[-1500:].strip() or 'Agentens program stoppede uventet'}\n```"
                 full_text += note_txt
                 story.text(note_txt)
                 _broadcast({"type": "delta", "text": note_txt})
@@ -2180,8 +2307,9 @@ async def stream_chat_turn(
             # Det, der nåede at komme, må ikke gå tabt. Heller ikke, når det kun er arbejdstrin.
             closing = bool(run_state.get("closing"))
             _add(CUT_OFF if closing else "*Stoppet.*")
-            _save_answer(**{"interrupted" if closing else "stopped": True})
-            if closing and not chat.get("sync_hidden") and not chat.get("part_of"):
+            again = carry.plan(how, "restart", answer_id) if closing else None
+            _save_answer(again, **{"interrupted" if closing else "stopped": True})
+            if closing and not again and not chat.get("sync_hidden") and not chat.get("part_of"):
                 push.mark(chat_id, failed=True)
             raise
         except Exception as exc:
@@ -2293,7 +2421,7 @@ async def stream_team_turn(
         return
 
     active_cwd = cwd if (cwd and Path(cwd).is_dir()) else chat.get("cwd", str(HOME / "projects"))
-    changes: dict[str, Any] = branch.follow(chat, pick)
+    changes: dict[str, Any] = {**branch.follow(chat, pick), "resume": None}
     before = plain_text.note(_build_handover_context(_so_far(chat)))
     if not chat["messages"] and chat.get("title") in ("", "Ny opgave"):
         changes["title"] = task_prompt.splitlines()[0][:56].strip()

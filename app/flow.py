@@ -22,7 +22,7 @@ _KINDS = {
     "websearch": "web", "webfetch": "web", "web_search": "web", "search_web": "web", "read_url_content": "web",
     "agent": "agent", "task": "agent", "workflow": "agent", "invoke_subagent": "agent",
     "todowrite": "plan", "update_plan": "plan", "update_steps": "plan", "todo_list": "plan",
-    "askuserquestion": "ask",
+    "askuserquestion": "ask", "exitplanmode": "ask",
 }
 _GENERIC = {
     "command": "Kører en kommando", "read": "Læser en fil", "edit": "Retter en fil", "search": "Søger", "web": "Søger på nettet",
@@ -76,6 +76,11 @@ def step(name: str, given: Any = None) -> dict[str, Any]:
         detail = "\n".join(f"{marks.get(t.get('status'), '○')} {t.get('content') or t.get('step') or ''}" for t in todos if isinstance(t, dict))
         now = next((t for t in todos if isinstance(t, dict) and t.get("status") == "in_progress"), None)
         label = (now or {}).get("activeForm") or (now or {}).get("content") or (now or {}).get("step") or ""
+    elif kind == "ask":
+        asked = d.get("questions")
+        label = "Planen er klar" if "plan" in d else asked[0].get("question") if isinstance(asked, list) and asked and isinstance(asked[0], dict) else ""
+        d = {}
+        given = None
     elif kind == "tool":
         label = _tool_name(name)
         detail = json.dumps(d, ensure_ascii=False) if d else ""
@@ -119,6 +124,11 @@ class Flow:
             self._close_open()
             self.parts.append({"t": "text", "text": chunk.lstrip("\n")})
 
+    def said(self, item: dict[str, Any]) -> int:
+        """Brugeren skrev noget, mens der blev arbejdet, og agenten har læst det her."""
+        self.parts.append({"t": "said", "text": item.get("content", ""), "steps": [], **item})  # text og steps: en side fra før 4.23 skal kunne vise den
+        return len(self.parts) - 1
+
     def begin(self, key: str, name: str, given: Any = None) -> int:
         """Et nyt trin, eller flere oplysninger om et, der allerede er vist. Giver nummeret på den del, der er ændret."""
         now = time.time()
@@ -141,12 +151,16 @@ class Flow:
             self._where[key] = (at, item)
         return at
 
-    def end(self, key: str, out: Any = None, bad: bool = False) -> int | None:
+    def end(self, key: str, out: Any = None, bad: bool = False, told: dict[str, Any] | None = None) -> int | None:
+        """told er spørgsmål og svar. Så siger de det hele, og værktøjets egen tekst er kun til Claude."""
         if key not in self._where:
             return None
         at, item = self._where[key]
         self._newest = item
         self._finish(item)
+        if told:
+            item.update(told)
+            return at
         if text := result_text(out):
             item["out"] = text
         if bad:
@@ -197,10 +211,14 @@ class Flow:
     def saved(self) -> list[dict[str, Any]]:
         self._close_open()
         left, out = KEEP_OUT, []
-        for part in reversed(self.parts[-MAX_PARTS:]):
+        old = len(self.parts) - MAX_PARTS
+        for part in reversed([p for i, p in enumerate(self.parts) if i >= old or p["t"] == "said"]):  # brugerens egne ord findes kun her
             if part["t"] == "text":
                 if part["text"].strip():
                     out.append({"t": "text", "text": part["text"].strip()})
+                continue
+            if part["t"] == "said":
+                out.append(part)
                 continue
             steps = []
             for item in reversed(part["steps"]):
@@ -246,6 +264,7 @@ def fold(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     if hit.get("id") not in left:
                         continue
                     hit["done"] = True
+                    hit.update((m.get("told") or {}).get(hit["id"]) or {})
                     if left.pop(hit["id"]):
                         hit["bad"] = True
                     elif file := (m.get("files") or {}).get(hit["id"]):

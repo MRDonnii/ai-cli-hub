@@ -8,7 +8,7 @@
   const ROWS = [
     ['Konti og kvote', [['usage', 'Forbrug', 'meter'], ['accounts', 'Konti', 'key'], ['models', 'Egne modeller', 'chip']]],
     ['Appen', [['look', 'Udseende', 'look'], ['push', 'Beskeder', 'bell'], ['appsync', 'Samtaler i Claude-appen', 'chat'], ['voice', 'Stemme', 'mic']]],
-    ['Maskiner og adgang', [['machines', 'Maskiner', 'machines'], ['remote', 'Remote Control', 'remote'], ['access', 'Adgang udefra', 'globe']]],
+    ['Maskiner og adgang', [['machines', 'Maskiner', 'machines'], ['vmidle', 'Sluk testmaskiner efter', 'clock', () => window.__vmIdle.edit()], ['remote', 'Remote Control', 'remote'], ['access', 'Adgang udefra', 'globe']]],
     ['Hubben', [['updates', 'Opdateringer', 'updates'], ['about', 'Om', 'info']]],
   ];
   const rows = {};
@@ -25,7 +25,7 @@
   paintUser();
   const box = $('settings-box');
   box.append(el('h1', 'u-rail-h', 'Indstillinger'), group('', [me]),
-    ...ROWS.map(([name, items]) => group(name, items.map(([id, title, icon]) => (rows[id] = row({ icon, title, value: ' ', run: () => ui.open(id) }))))),
+    ...ROWS.map(([name, items]) => group(name, items.map(([id, title, icon, run]) => (rows[id] = row({ icon, title, value: ' ', run: run || (() => ui.open(id)) }))))),
     group('', [row({ icon: 'exit', title: 'Log ud', quiet: true, run: () => $('logout-btn').click() })]));
   // Står øverst, til der er valgt en egen kode
   const remind = group('', [row({ dot: 'warn', title: 'Vælg din egen adgangskode', sub: 'Hubben bruger stadig den kode, den blev sat op med', wrap: true, run: () => ui.open('login') })]);
@@ -55,6 +55,7 @@
     api('/api/ollama/status').then((d) => ui.setValue('models', d.connected ? `${d.models.length} ${d.models.length === 1 ? 'model' : 'modeller'}` : 'Ingen')).catch(() => {});
     api('/api/tailscale/status').then((d) => ui.setValue('access', d.state === 'Running' ? 'Forbundet' : 'Fra')).catch(() => {});
     api('/api/machines').then((d) => ui.setValue('machines', String(d.machines?.length || 'Ingen'))).catch(() => {});
+    window.__vmIdle.load().catch(() => {});
     loadRemote().catch(() => {});
   }
   window.addEventListener('aihub-tema', () => ui.setValue('look', { auto: 'Automatisk', light: 'Lys', dark: 'Mørk' }[window.aihubTema?.get()] || ''));
@@ -567,12 +568,43 @@
     }
   }
 
+  // --- Programmet til Mac og Windows ---
+  // Det fortæller selv, hvem det er. De ældre udgaver kan kun kendes på det, Tauri lægger på alle sider.
+  const app = window.__AIHUB_APP;
+  const oldApp = !app && window.__TAURI_INTERNALS__ && (/Macintosh/.test(navigator.userAgent) ? 'mac' : /Windows/.test(navigator.userAgent) ? 'windows' : '');
+  let canRenew = false;
+  async function lookForNewApp() {
+    const s = await api(`/api/downloads/${oldApp === 'mac' ? 'mac-arm64' : oldApp}/status`);
+    canRenew = s.state === 'ready' && Boolean(s.renews); // først når den, der kan hentes, selv kan opdatere sig
+    if (!canRenew || localStorage.getItem('aihub_sidste_hentning') || document.querySelector('dialog[open]')) return;
+    localStorage.setItem('aihub_sidste_hentning', '1');
+    renewApp();
+  }
+  function renewApp() {
+    const why = note('Den, du bruger nu, kan ikke opdatere sig selv. Det kan den nye. Så det her er sidste gang, du selv skal hente den.');
+    if (oldApp === 'windows') {
+      ui.ask({ title: 'Hent appen en sidste gang', text: why.textContent, yes: 'Hent den nye', submit: () => { location.href = '/download/windows'; } });
+      return;
+    }
+    // Den gamle Mac-app kan ikke hente filer, så adressen skal med over i Safari.
+    const copy = (title, sub, file) => row({ icon: 'save', title, sub, arrow: false, run: async () => {
+      await window.__story.copyText(`${location.origin}/download/${file}`).catch(() => { throw new Error('Adressen kunne ikke kopieres. Åbn hubben i Safari, og hent appen under Indstillinger → Om.'); });
+      ui.toast('Adressen er kopieret. Sæt den ind i Safari.');
+    } });
+    ui.form({ title: 'Hent appen en sidste gang', fields: [why, note('Tryk på din Mac herunder, og sæt adressen ind i Safari. Luk så appen med Cmd + Q, og træk den nye over i Programmer.'),
+      group('', [copy('Mac med Apple-chip', 'M1 og nyere', 'mac-arm64'), copy('Mac med Intel', '', 'mac-x64')], 'I tvivl? Se Apple-menuen → Om denne Mac.')] });
+  }
+  if (oldApp) window.addEventListener('aihub-login', () => later(lookForNewApp, 3000), { once: true });
+  const appRows = () => (app ? group('Appen på denne computer', [row({ icon: 'info', title: 'Version', value: app.version }), row({ icon: 'updates', title: 'Søg efter opdatering', arrow: false, run: () => app.check() })], 'Appen søger også selv og siger til, når der er en ny.')
+    : canRenew ? group('Appen på denne computer', [row({ icon: 'updates', title: 'Hent appen en sidste gang', sub: 'Derefter opdaterer den sig selv', run: renewApp })]) : null);
+
   // --- Om ---
   function paintAbout() {
     const v = ui.values;
-    ui.draw($('about-box'), [v.version, v.host, hub?.release_url], () => [
+    ui.draw($('about-box'), [v.version, v.host, hub?.release_url, canRenew], () => [
       el('div', 'u-about', starMark(), el('h2', '', 'AI CLI Hub'), note(`Version ${v.version?.[0] || hub?.current_version || ''}`, 'soft')),
       group('', [row({ icon: 'machines', title: 'Kører på', value: v.host?.[0] }), row({ icon: 'updates', title: 'Opdateringer', run: () => ui.open('updates') }), hub?.release_url && row({ icon: 'file', title: 'Hvad er nyt', href: hub.release_url })].filter(Boolean)),
+      appRows(),
       group('Programmet til din computer', [
         row({ icon: 'save', title: 'Mac med Apple-chip', sub: 'M1 og nyere', href: '/download/mac-arm64' }),
         row({ icon: 'save', title: 'Mac med Intel', href: '/download/mac-x64' }),

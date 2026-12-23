@@ -12,15 +12,28 @@
   async function refreshGitDrawer() {
     const drawer = $('git-drawer');
     if (!drawer || drawer.classList.contains('hidden')) return;
-    const cwd = $('chat-cwd')?.value || '/home/aihub/projects';
+    const cwd = $('chat-cwd')?.value || '/home/aihub/projects', chat = window.__getActiveChatId?.() || '';
+    const old = () => drawer.classList.contains('hidden') || cwd !== ($('chat-cwd')?.value || '/home/aihub/projects') || chat !== (window.__getActiveChatId?.() || '');
     $('git-drawer-cwd').textContent = cwd;
     const body = $('git-drawer-files');
     body.innerHTML = '<div class="muted">Henter ændringer …</div>';
     try {
       const st = await api(`/api/git/status?cwd=${encodeURIComponent(cwd)}`);
+      if (old()) return;
+      // Uden git kan intet gemmes eller sendes, men hubben ved selv, hvad agenten har ændret i samtalen
+      $('git-branch-badge').classList.toggle('hidden', !st.is_repo);
+      $('git-commit-msg').parentElement.classList.toggle('hidden', !st.is_repo);
       if (!st.is_repo) {
-        $('git-branch-badge').textContent = 'Ingen historik';
-        body.innerHTML = '<div class="muted">Mappen gemmer ikke historik, så der er ingen ændringer at vise.</div>';
+        const got = chat ? await api(`/api/changes/answer?${new URLSearchParams({ chat, m: 'alle' })}`).catch(() => ({ files: [] })) : { files: [] };
+        if (old()) return;
+        body.replaceChildren(note(got.files.length ? 'Filer, agenten har ændret i denne samtale. Tryk på en for at se hvad.' : 'Agenten har ikke ændret nogen filer i denne samtale endnu. Under Filer kan du se alt i mappen.', 'soft'),
+          ...got.files.map((f) => {
+            const b = el('button', 'git-file-row git-mine', ui.icon('file'), el('span', '', f.p.split('/').pop()), el('small', '', f.k === 'add' ? 'ny' : f.k === 'delete' ? 'slettet' : 'ændret'));
+            b.type = 'button';
+            b.title = f.p;
+            b.addEventListener('click', () => window.__changes.open({ chat, m: 'alle', file: f.p }));
+            return b;
+          }));
         return;
       }
       $('git-branch-badge').textContent = `${st.branch}${st.ahead ? ` ↑${st.ahead}` : ''}${st.behind ? ` ↓${st.behind}` : ''}`;
@@ -50,6 +63,12 @@
     if (row) window.__changes.open({ mode: 'projekt', cwd: $('git-drawer-cwd').textContent, file: row.dataset.path });
   });
   $('chat-cwd')?.addEventListener('change', refreshGitDrawer);
+  // Skifter man samtale, eller bliver et svar færdigt, skal listen følge med
+  let was = '';
+  setInterval(() => {
+    const id = window.__getActiveChatId?.() || '', now = `${id} ${Boolean(window.__chatState?.chats?.find((c) => c.id === id)?.running)}`;
+    if (now !== was && !document.hidden) { was = now; refreshGitDrawer(); }
+  }, 1000);
 
   async function doGitCommit(push) {
     const cwd = $('chat-cwd')?.value || '/home/aihub/projects';
@@ -212,7 +231,7 @@
   async function saveTask(t) {
     const { task } = await api('/api/schedules/tasks', {
       id: t.id || null, name: t.name, prompt: t.prompt, provider: t.provider, model: t.model || '', cwd: t.cwd, hour: t.hour, minute: t.minute, enabled: t.enabled !== false,
-      repeat: t.repeat || 'daily', days: t.days || [], every: t.every || 1, date: t.date || '', same_chat: Boolean(t.same_chat), only_news: Boolean(t.only_news), chat_id: t.chat_id || '', mode: t.mode || null, surface: t.surface || null,
+      repeat: t.repeat || 'daily', days: t.days || [], every: t.every || 1, date: t.date || '', same_chat: Boolean(t.same_chat), only_news: Boolean(t.only_news), chat_id: t.chat_id || '', mode: t.mode || null, surface: t.surface || null, ultracode: t.ultracode ?? null,
     });
     await loadPlan();
     return tasks.find((x) => x.id === task?.id);
@@ -260,8 +279,15 @@
     const had = v.surface === 'chat' ? 'chat' : v.mode || 'auto';
     const may = ui.select('Agenten må', Object.entries(MAY).filter(([k]) => k !== 'manual' || had === k).map(([k, [text]]) => [k, text]), had);
     may.box.append(ui.el('small'));
+    const S = window.__chatState, sizes = S.ultraSizes.map(([id, name, note]) => [id, `${name} (${note.toLowerCase()})`]);
+    const ultra = ui.select('Ultracode: flere agenter på én gang', [['same', 'Som i samtalen'], ['', 'Slået fra'], ...sizes], v.ultracode ?? (v.id && v.same_chat ? 'same' : ''));
+    const asChat = ultra.options[0];
     const same = ui.check('Fortsæt i samme samtale hver gang', v.same_chat);
     const quiet = ui.check('Giv kun besked, hvis der er noget at sige', v.only_news);
+    const canUltra = () => {
+      const p = S.catalog.providers.find((x) => x.id === who.value), id = (v.provider === who.value && v.model) || p?.default_model;
+      return Boolean(p?.models?.find((m) => m.id === id)?.ultracode);
+    };
     const clock = () => (time.value || '07:30').split(':').map(Number);
     function fit() {
       const mode = often.value, n = Number(every.value), [h, m] = clock(), hint = time.box.querySelector('small');
@@ -278,8 +304,13 @@
       hint.hidden = !hint.textContent;
       may.box.querySelector('small').textContent = MAY[may.value][1];
       cwd.box.hidden = may.value === 'chat';
+      // Kun en opgave, der fortsætter i en samtale, har en at følge.
+      const follows = same.checked && mode !== 'once';
+      if (!follows && ultra.value === 'same') ultra.value = '';
+      if (follows !== asChat.isConnected) follows ? ultra.prepend(asChat) : asChat.remove();
+      ultra.box.hidden = may.value === 'chat' || !canUltra();
     }
-    for (const f of [often, every, time, may]) f.addEventListener('input', fit);
+    for (const f of [often, every, time, may, who, same]) f.addEventListener('input', fit);
     fit();
     const me = ui.form({
       title: t ? t.name : 'Planlæg noget', submitText: t ? 'Gem' : 'Planlæg', fields: [
@@ -287,7 +318,7 @@
           row({ icon: 'play', title: 'Kør nu', arrow: false, run: async () => { const { chat_id: id } = await api(`/api/schedules/tasks/${t.id}/run`, {}); me.close(); window.__openChatFromSched(id); } }),
           t.last_chat_id && t.last_run_at && row({ icon: 'chat', title: 'Se seneste svar', run: () => { me.close(); window.__openChatFromSched(t.last_chat_id); } }),
         ].filter(Boolean), /^Fejl/.test(t.last_status || '') ? t.last_status : `${lastRun(t)}.`),
-        name.box, prompt.box, may.box, often.box, days.box, every.box, date.box, time.box, ui.el('div', 'plan-checks', same.box, quiet.box), who.box, cwd.box].filter(Boolean),
+        name.box, prompt.box, may.box, often.box, days.box, every.box, date.box, time.box, ui.el('div', 'plan-checks', same.box, quiet.box), who.box, ultra.box, cwd.box].filter(Boolean),
       submit: async () => {
         if (!name.value.trim() || !prompt.value.trim()) throw new Error('Skriv både et navn og det, agenten skal gøre.');
         const [hour, minute] = clock();
@@ -295,6 +326,7 @@
           ...v, name: name.value.trim(), prompt: prompt.value.trim(), provider: who.value, model: v.provider === who.value ? v.model : '', cwd: cwd.value, hour, minute,
           repeat: often.value, days: days.value, every: Number(every.value), date: date.value, same_chat: same.checked && often.value !== 'once', only_news: quiet.checked,
           surface: may.value === 'chat' ? 'chat' : 'agent', mode: may.value === 'chat' ? v.mode : may.value,
+          ultracode: ultra.box.hidden ? v.ultracode ?? null : ultra.value,
           enabled: !t || t.enabled || (often.value === 'once' && (date.value !== t.date || hour !== t.hour || minute !== t.minute)),
         });
         if (saved?.next_at) ui.toast(next(saved));

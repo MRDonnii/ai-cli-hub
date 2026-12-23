@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends
 
 from app import chat_manager
 from app.auth import get_current_user
-from app.plain_text import clean
+from app.plain_text import clean, with_said
 
 LIMIT = 30
 AROUND = 40  # tegn før fundet i uddraget
@@ -57,7 +57,7 @@ def _read(path: Path) -> dict[str, Any]:
     chat = json.loads(path.read_text(encoding="utf-8"))
     messages = []
     for i, m in enumerate(chat.get("messages") or []):
-        text = " ".join(_MARKS.sub("", clean(str(m.get("content") or ""))).split())
+        text = " ".join(_MARKS.sub("", clean(with_said(m))).split())
         if text:
             messages.append((i, str(m.get("id") or ""), m.get("role", ""), text, fold(text)))
     title = str(chat.get("title") or "Ny opgave")

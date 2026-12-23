@@ -17,9 +17,9 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from app import claude_live, flow, handover
+from app import claude_live, flow, handover, resume, spoerg
 from app.auth import get_current_user
-from app.chat_manager import _ACTIVE_RUNS, RUN_HELPERS, cancel_and_wait, is_running, list_chats, list_row, run_line
+from app.chat_manager import _ACTIVE_RUNS, RUN_HELPERS, cancel_and_wait, is_running, list_chats, list_row, load_chat, run_line
 
 router = APIRouter()
 FRESH_S = 1.0
@@ -150,10 +150,18 @@ def _build() -> list[dict[str, Any]]:
             agents = [_outside(there, elsewhere[there], c["provider"]), *_helpers(cid)]
         else:
             agents = _helpers(cid)
+        if c["resume"] and not agents:  # det kan vare lidt, når det gamle program stadig er i gang
+            agents = [{"kind": "main", "provider": c["provider"], "model": "", "say": "Fortsætter om lidt", "since": None}]
+        if c.get("ask"):  # der arbejdes ikke, før brugeren har svaret
+            if not agents:
+                agents = [{"kind": "main", "provider": c["provider"], "model": "", "since": None}]
+            first = next((a for a in agents if a["kind"] == "main"), agents[0])
+            first.pop("step", None)
+            first.update(say=spoerg.WAIT, ask=True)
         if agents or c["queued"]:
             out.append({"id": cid, "title": c["title"], "provider": c["provider"], "agents": agents, "queued": c["queued"], "next": row.get("next"),
                         # Et program, hubben ikke selv har startet, kan den heller ikke stoppe.
-                        "outside": bool(c["outside"]), "stop": bool(agents) and not c["outside"] and (is_running(cid) or bool(there) or any(a.get("task") for a in agents))})
+                        "outside": bool(c["outside"]), "stop": bool(agents) and not c["outside"] and (is_running(cid) or c["resume"] or bool(there) or bool(c.get("ask")) or any(a.get("task") for a in agents))})
     for sid, there in elsewhere.items():
         if sid in known or "sessionId" not in there:
             continue
@@ -182,6 +190,11 @@ def _number(chats: list[dict[str, Any]]) -> int:
 
 def count() -> int:
     return _number(snapshot())
+
+
+def by_chat() -> dict[str, int]:
+    """Hvor mange der arbejder i hver samtale. Kaldes lige efter count, så der ikke bygges igen."""
+    return {c["id"]: n for c in _made[1] if c["id"] and (n := _number([c]))}
 
 
 def _full() -> list[dict[str, Any]]:
@@ -225,9 +238,15 @@ async def api_stop(chat_id: str, body: StopBody, _user: str = Depends(get_curren
         live.ask("hjaelper", {"subtype": "stop_task", "task_id": task})
     stopped = bool(tasks)
     if not body.task:
+        if (load_chat(chat_id) or {}).get("resume"):  # det venter på at fortsætte
+            resume.drop(chat_id)
+            stopped = True
+        if live and live.background:
+            live.stop_background()  # også kommandoer, der ikke står på listen
+            stopped = True
         if is_running(chat_id):
             stopped = await cancel_and_wait(chat_id) or stopped
-        elif live and not live.idle.is_set():
+        elif live and (not live.idle.is_set() or spoerg.waiting(chat_id)):
             await claude_live.stop_current(chat_id)
             stopped = True
     if not stopped:

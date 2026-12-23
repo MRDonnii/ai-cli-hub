@@ -898,9 +898,14 @@ def _chat(chat_id: str) -> dict[str, Any]:
     raise HTTPException(status_code=404, detail="Samtalen findes ikke")
 
 
+def _ids(chat: dict[str, Any], m: str) -> list[str]:
+    """Beskederne, der spørges til. "alle" er hele samtalen."""
+    return [str(x.get("id")) for x in chat.get("messages") or () if x.get("id")] if m == "alle" else m.split(",")
+
+
 def _entry(chat_id: str, m: str, path: str) -> tuple[dict[str, Any], dict[str, Any]]:
     chat = _chat(chat_id)
-    entry = answer(chat, m.split(",")).get(path)
+    entry = answer(chat, _ids(chat, m)).get(path)
     if not entry:
         raise HTTPException(status_code=404, detail="Filen er ikke en del af svaret")
     return chat, entry
@@ -911,8 +916,9 @@ async def api_answer(chat: str, m: str, _user: str = Depends(get_current_user)):
     def work() -> dict[str, Any]:
         c = _chat(chat)
         cwd = str(c.get("cwd") or "")
-        files = answer(c, m.split(","))
-        ran = any(s.get("kind") == "command" for x in c.get("messages") or () if x.get("id") in m.split(",") for p in x.get("parts") or ({"steps": x.get("work")},) for s in p.get("steps") or ())
+        ids = _ids(c, m)
+        files = answer(c, ids)
+        ran = any(s.get("kind") == "command" for x in c.get("messages") or () if x.get("id") in ids for p in x.get("parts") or ({"steps": x.get("work")},) for s in p.get("steps") or ())
         return {"cwd": cwd, "repo": in_repo(cwd), "commands": ran, "more": max(0, len(files) - MAX_FILES), "files": [{**summary(p, e["edits"], e["why"]), "why": e["why"]} for p, e in list(files.items())[:MAX_FILES]]}
 
     return await asyncio.to_thread(work)

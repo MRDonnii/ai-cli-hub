@@ -59,6 +59,10 @@ class VmBody(BaseModel):
 
 
 class VmPatch(BaseModel):
+    idle: int | None  # None: som de andre
+
+
+class IdleBody(BaseModel):
     idle: int
 
 
@@ -177,6 +181,17 @@ async def api_machine_host(mid: str, _user: str = Depends(get_current_user)):
     systems = [{"id": k, **{f: s[f] for f in ("name", "family", "ram", "disk", "cpu")}} for k, s in vms.SYSTEMS.items()]
     names = {"da": "Dansk", "en": "Engelsk", "de": "Tysk", "sv": "Svensk", "nb": "Norsk"}
     return {**info, "systems": systems, "languages": [{"id": k, "name": names.get(k, v[0])} for k, v in vms.LANGUAGES.items()]}
+
+
+@router.get("/api/vm-idle")
+async def api_vm_idle(_user: str = Depends(get_current_user)):
+    return {"idle": await _call(vms.common_idle)}
+
+
+@router.put("/api/vm-idle")
+async def api_vm_idle_set(body: IdleBody, _user: str = Depends(get_current_user)):
+    await _call(vms.set_common_idle, body.idle)
+    return {"ok": True}
 
 
 @router.get("/api/machines/{mid}/vms")

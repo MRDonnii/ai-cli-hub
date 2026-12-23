@@ -69,10 +69,9 @@
     return `${notes}<div class="rd-do"><button type="button" class="rd-merge" data-rd="merge">${svg('saml')}<span>Saml det bedste</span></button><button type="button" class="rd-by" data-rd="by" aria-label="Vælg, hvem der samler">med ${esc(nameOf(mergeBy(alts).provider))}${svg('ned')}</button></div>`;
   }
 
-  // Nogle kvoter gælder kun én slags model. Dem skal en anden model ikke have skyld for.
   function counts(quota, model) {
-    const only = quota.label.match(/sonnet|opus|gemini|claude\/gpt/i)?.[0].toLowerCase();
-    return !only || (only === 'claude/gpt' ? !/gemini/i.test(model) : model.toLowerCase().includes(only));
+    const only = quota.label.match(/gemini|claude\/gpt/i)?.[0].toLowerCase();
+    return ui.counts(quota, model) && (!only || (only === 'claude/gpt' ? !/gemini/i.test(model) : model.toLowerCase().includes(only)));
   }
   // Hvor meget hver har tilbage, som en lille tekst på rækkerne
   const left = (rows) => ui.api('/api/usage').then(({ subscriptions = [] }) => {

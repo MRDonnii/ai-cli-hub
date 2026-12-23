@@ -46,9 +46,10 @@
     // Arbejder Claude-appen selv i samtalen, kan hubben hverken stoppe svaret eller komme foran.
     const mine = busy && !chatState.activeRuns[chatState.activeChatId]?.external;
     $('chat-send-now-btn')?.classList.toggle('hidden', !mine);
-    $('chat-stop-btn')?.classList.toggle('hidden', !mine);
+    $('chat-stop-btn')?.classList.toggle('hidden', !mine && !window.__spoerg?.open(chatState.activeChatId)); // Claude kan også spørge efter svaret
     const sendBtn = $('chat-send-btn');
     if (sendBtn) sendBtn.title = busy ? 'Læg besked i kø' : 'Send';
+    window.__spoerg?.fill(); // et spørgsmål i svaret kan besvares, når der ikke arbejdes mere
   }
 
   async function api(path, opts = {}) {
@@ -312,9 +313,89 @@
     }
   }
 
+  // Ultracode: tom er slået fra, ellers hvor mange agenter Claude må sætte i gang. Samtaler fra før, man kunne vælge, har bare et ja.
+  chatState.ultraSizes = [['small', 'Få', 'Under 5'], ['medium', 'Normal', 'Under 10'], ['large', 'Mange', 'Under 50'], ['unrestricted', 'Så mange der er brug for', 'Ingen grænse']];
+  const ultraOf = (v) => (!v ? '' : chatState.ultraSizes.some(([id]) => id === v) ? v : 'large');
   // Sættes før de andre valg, så knappen under feltet tegnes med det rigtige.
-  const showUltracode = (on) => { $('chat-ultracode').value = on ? 'on' : ''; };
-  const wantsUltracode = () => $('chat-ultracode').value === 'on';
+  const showUltracode = (v) => { $('chat-ultracode').value = ultraOf(v); };
+  const wantsUltracode = () => $('chat-ultracode').value;
+  // Det, man valgte sidst. En ny samtale begynder med det, også på ens andre enheder.
+  const ULTRA_KEY = 'aihub_ultracode';
+  try { chatState.lastUltracode = ultraOf(localStorage.getItem(ULTRA_KEY)); } catch { chatState.lastUltracode = ''; }
+  function keepUltracode(v) {
+    chatState.lastUltracode = v;
+    try { localStorage.setItem(ULTRA_KEY, v); } catch {}
+  }
+  window.__takeUltracode = (v) => { // fra hubben (husk.js)
+    v = ultraOf(v);
+    if (stillMine('', v, v)) return;
+    if (v === chatState.lastUltracode) return;
+    keepUltracode(v);
+    if (!atHome) return;
+    showUltracode(v);
+    populateModelSelectors($('chat-provider').value, $('chat-model').value, $('chat-effort').value);
+  };
+  // Er valget ikke gemt på samtalen endnu, følger det med beskeden, så den altid bruger det, skærmen viser.
+  // Det huskes også, når siden hentes igen, og prøves igen, når hubben svarer. Nøglen er samtalen, og tom er valget til nye samtaler.
+  const UNSAVED_KEY = 'aihub_ultracode_usendt', ultraSaving = new Set();
+  let unsavedUltra = {};
+  try { unsavedUltra = JSON.parse(localStorage.getItem(UNSAVED_KEY)) || {}; } catch {}
+  const storeUnsaved = () => { try { localStorage.setItem(UNSAVED_KEY, JSON.stringify(unsavedUltra)); } catch {} };
+  // was er det, hubben havde, da der blev valgt. Har den noget andet nu, er der valgt på en anden enhed imens, og det nyeste gælder.
+  function stillMine(key, value, stamp) {
+    const mine = unsavedUltra[key];
+    if (!mine) return false;
+    if (ultraSaving.has(key)) return true;
+    if (value === mine.v || stamp !== mine.was) { delete unsavedUltra[key]; storeUnsaved(); return false; }
+    saveUltra(key);
+    return true;
+  }
+  function withUnsaved(chat) {
+    if (stillMine(chat.id, ultraOf(chat.ultracode), chat.ultracode_at || 0)) chat.ultracode = unsavedUltra[chat.id].v;
+    return chat;
+  }
+  async function saveUltra(key) {
+    if (ultraSaving.has(key) || !unsavedUltra[key]) return;
+    ultraSaving.add(key);
+    const { v } = unsavedUltra[key];
+    let again = false;
+    try {
+      const put = (path, method, body) => api(path, { method, body: JSON.stringify(body), signal: AbortSignal.timeout(10000) });
+      const was = key ? (await put(`/api/chats/${key}`, 'PATCH', { ultracode: v })).chat.ultracode_at : (await put('/api/prefs/ultracode', 'PUT', { value: v }), v);
+      if (key && chatState.activeChat?.id === key) chatState.activeChat.ultracode_at = was;
+      again = unsavedUltra[key]?.v !== v; // valgt om imens
+      if (again) unsavedUltra[key].was = was; else delete unsavedUltra[key];
+    } catch (err) {
+      if (err.status === 400 || err.status === 404) delete unsavedUltra[key]; // samtalen er væk
+      else if (key) chatState.sigs[key] = ''; // så hentes samtalen helt næste gang, og withUnsaved prøver igen
+    }
+    ultraSaving.delete(key);
+    storeUnsaved();
+    if (again) saveUltra(key);
+  }
+  function chooseUltra(key, v, was) {
+    unsavedUltra[key] = { v, was: unsavedUltra[key]?.was ?? was };
+    storeUnsaved();
+    saveUltra(key);
+  }
+
+  // Valg sendes ét ad gangen. Sendt samtidig kunne et ældre valg nå frem sidst og vinde over det nye.
+  const picking = {};
+  function savePick(cid, body) {
+    const now = picking[cid];
+    if (now) { Object.assign(now.next ||= {}, body); return now.done; }
+    const mine = picking[cid] = { next: { ...body } };
+    mine.done = (async () => {
+      try {
+        while (mine.next) {
+          const send = mine.next;
+          mine.next = null;
+          await api(`/api/chats/${cid}`, { method: 'PATCH', body: JSON.stringify(send), signal: AbortSignal.timeout(10000) }).catch((err) => { if (!mine.next) throw err; });
+        }
+      } finally { delete picking[cid]; }
+    })();
+    return mine.done;
+  }
 
   function populateModelSelectors(selectedProvider, selectedModel, selectedEffort) {
     const pSel = $('chat-provider');
@@ -340,6 +421,7 @@
     }
 
     syncEffortSelector(prov, mSel.value, norm.effort);
+    window.__agenter?.mark();
   }
 
   function populateChatProjects(selectedCwd) {
@@ -402,10 +484,10 @@
     for (const c of chats) if (c.unread && c.id !== chatState.activeChatId) chatState.unreadChatIds.add(c.id);
   }
   // Hvor mange agenter der arbejder. Gæster får det ikke at vide.
-  const tellWorking = (n) => { window.__working = n; window.__agenter?.count(n); };
+  const tellWorking = (n, here) => { window.__working = n; window.__atWork = here || {}; window.__agenter?.count(n); window.__agenter?.mark(); };
   async function loadChats() {
     const data = await api('/api/chats');
-    tellWorking(data.working);
+    tellWorking(data.working, data.at_work);
     chatState.chats = data.chats || [];
     takeNews(chatState.chats);
     chatState.listSig = data.sig;
@@ -445,11 +527,11 @@
     const tag = shortProvTag(c.by);
     if (c.surface === 'chat') tag.label = `${tag.label === 'Agy' ? 'Gemini' : tag.label} · chat`;
     const isUnread = chatState.unreadChatIds.has(c.id) && c.id !== chatState.activeChatId;
-    const isRun = !!c.running || isChatBusy(c.id);
+    const isRun = !!c.running || isChatBusy(c.id) || c.behind > 0;
     const qLen = queueLength(c);
     const draft = c.id !== chatState.activeChatId && window.__husk?.draftOf(c);
     const badgeDot = isRun
-      ? '<span class="running-dot" title="Arbejder på svar..."></span>'
+      ? `<span class="running-dot" title="${c.ask ? 'Venter på dit svar' : 'Arbejder på svar...'}"></span>`
       : (isUnread ? '<span class="unread-dot" title="Nyt svar klar!"></span>' : '');
     return `
       <div class="chat-thread-item ${c.id === chatState.activeChatId ? 'active' : ''}"
@@ -636,7 +718,7 @@
     const effort = $('chat-effort')?.value || 'medium';
     const mode = $('chat-mode')?.value || 'auto';
     const cwd = p?.cwd || $('chat-cwd')?.value || '/home/aihub/projects';
-    const id = await reuseOrCreateChat({ provider, model, effort, mode, cwd, project_id: projId, surface, ultracode: false });
+    const id = await reuseOrCreateChat({ provider, model, effort, mode, cwd, project_id: projId, surface, ultracode: chatState.lastUltracode });
     await loadChats();
     await window.__openChat(id);
     $('chat-input')?.focus();
@@ -709,13 +791,14 @@
     if (prevCid !== cid || !auto) {
       showSurface(data.chat.surface);
       window.__kind?.follow(surface); // skifteren øverst viser den åbne samtales slags
-      showUltracode(data.chat.ultracode);
+      showUltracode(withUnsaved(data.chat).ultracode);
       populateModelSelectors(data.chat.provider, data.chat.model, data.chat.effort);
       populateChatProjects(data.chat.cwd);
       if ($('chat-mode')) $('chat-mode').value = data.chat.mode || 'auto';
       if ($('chat-project-sel')) $('chat-project-sel').value = data.chat.project_id || '';
     }
     renderChatThreads();
+    window.__spoerg?.set(cid, data.asks);
     renderMessages();
     window.__tellSeen?.();
     if (prevCid !== cid) window.__story.toEnd();
@@ -746,7 +829,7 @@
   window.__homeSurface = homeSurface;
   function useHomePick() {
     const pick = savedPick() || chatState.chats[0];
-    showUltracode(false); // gælder kun den samtale, det er slået til i, ligesom hos Claude
+    showUltracode(chatState.lastUltracode);
     if (onPhone()) showSurface(homeSurface());
     if (!pick || !chatState.catalog.providers.length) return;
     if (!onPhone()) showSurface(window.__kind?.now() || pick.surface);
@@ -862,7 +945,7 @@
     const project_id = $('chat-project-sel')?.value || '';
     const cwd = $('chat-cwd')?.value || '/home/aihub/projects';
     // En besked fra forsiden må ikke havne oven i en kladde, der ligger i en tom samtale.
-    const id = await reuseOrCreateChat({ provider, model, effort, mode, project_id, cwd, surface, ultracode: atHome && wantsUltracode() }, atHome);
+    const id = await reuseOrCreateChat({ provider, model, effort, mode, project_id, cwd, surface, ultracode: atHome ? wantsUltracode() : chatState.lastUltracode }, atHome);
     await loadChats();
     await window.__openChat(id);
     $('chat-input')?.focus();
@@ -905,14 +988,20 @@
     }
     if (box.querySelector('.chat-empty')) box.replaceChildren();
     const rows = window.__story.rows(chatState.activeChat?.messages || [], {
-      run: activeRun, queue: waiting, info: providerInfo, cwd: chatState.chats.find((c) => c.id === chatState.activeChatId)?.cwd || '', surface: chatState.activeChat?.surface,
+      run: activeRun, queue: waiting, info: providerInfo, cwd: chatState.chats.find((c) => c.id === chatState.activeChatId)?.cwd || '', surface: chatState.activeChat?.surface, resume: chatState.activeChat?.resume,
     });
     // En meget lang samtale tegnes ikke på én gang. De ældre hentes frem med knappen øverst.
     if (older.chat !== chatState.activeChatId) Object.assign(older, { chat: chatState.activeChatId, shown: PAGE });
     const hidden = rows.length - older.shown;
+    const ask = window.__spoerg?.row(chatState.activeChatId);
+    if (ask) rows.splice(rows.findIndex((r) => r.q) < 0 ? rows.length : rows.findIndex((r) => r.q), 0, ask);
+    const crew = window.__agenter?.row();
+    if (crew) rows.splice(rows.findIndex((r) => r.q) < 0 ? rows.length : rows.findIndex((r) => r.q), 0, crew);
     window.__story.paint(hidden > 0
       ? [{ key: 'older', cls: 'older', html: `<button type="button" class="older-btn">Vis ældre beskeder (${hidden})</button>` }, ...rows.slice(hidden)]
       : rows);
+    window.__spoerg?.fill();
+    window.__agenter?.fill();
   }
   const PAGE = 200;
   const older = { chat: null, shown: PAGE };
@@ -921,7 +1010,7 @@
     older.shown += PAGE;
     renderMessages();
   });
-  window.__repaint = () => renderMessages();
+  window.__repaint = () => { syncComposerControls(); renderMessages(); };
   window.__modelName = (pid, id) => {
     const m = modelsFor(providerInfo(pid) || {}).find((x) => x.id === id || x.id?.replace(/\[.*\]$/, '') === id || x.id === id.replace(/-(low|medium|high)$/, ''));
     return (m?.label || id).replace(/^Claude (?=.)/, '').replace(/^claude-([a-z]+)-(\d+)-(\d+).*$/, (_, n, a, b) => `${n[0].toUpperCase()}${n.slice(1)} ${a}.${b}`);
@@ -1040,6 +1129,17 @@
     if (asking) return;
     // Feltet følger først med, når samtalen er hentet. Indtil da hører teksten til den forrige samtale eller forsiden.
     if (!spoken && opening && opening.cid !== chatState.activeChatId && window.__draftKey()) { window.__ui.toast('Samtalen hentes stadig. Prøv igen om lidt.'); return; }
+    // Venter Claude på et svar, er beskeden svaret.
+    if (!want.edit && window.__spoerg?.open(want.cid)) {
+      const files = chatState.attachments;
+      input.value = '';
+      chatState.attachments = [];
+      renderAttachments();
+      window.__husk?.capture();
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      if (!(await window.__spoerg.text(want.cid, prompt, files))) giveBack(want.cid, { prompt, attachments: files });
+      return;
+    }
     if (!canAnswer()) {
       // Man kan være logget ind et andet sted fra, siden listen blev hentet
       asking = true;
@@ -1085,6 +1185,7 @@
       skill_ids: [...chatState.selectedSkillIds],
       attachments: [...attachments],
       pick: window.__actions?.shown(targetChatId),
+      ultracode: unsavedUltra[targetChatId]?.v,
       spoken,
     };
 
@@ -1117,7 +1218,7 @@
       runChatId = chatState.activeChatId;
     }
 
-    const { prompt, provider, model, effort, mode, cwd, skill_ids, attachments, surface: sf, variant, panel, spoken, pick } = payload;
+    const { prompt, provider, model, effort, mode, cwd, skill_ids, attachments, surface: sf, variant, panel, spoken, pick, ultracode } = payload;
     // Beskedens eget nummer. Sendes den igen, efter at forbindelsen har været væk, kan hubben se, at den allerede har den.
     const messageId = payload.messageId || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
     chatState.sendCount[runChatId] = (chatState.sendCount[runChatId] || 0) + 1;
@@ -1188,7 +1289,7 @@
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message_id: messageId, prompt, provider, model, effort, mode, surface: sf, cwd, skill_ids, attachments, panel, spoken, pick, variant: variant && { of: variant.of, alt: variant.alt, kind: variant.kind, from: variant.from } }),
+        body: JSON.stringify({ message_id: messageId, prompt, provider, model, effort, mode, surface: sf, cwd, skill_ids, attachments, panel, spoken, pick, ultracode, variant: variant && { of: variant.of, alt: variant.alt, kind: variant.kind, from: variant.from } }),
         signal: ac.signal,
       });
       if (!res.ok) {
@@ -1299,6 +1400,11 @@
     if (ev.type === 'part') {
       run.parts[ev.at] = ev.part;
       run.status = ev.status || run.status;
+      const chat = chatState.activeChat;
+      if (ev.part.t === 'said' && chat?.queue?.some((q) => q.id === ev.part.id)) { // den er læst og står nu i svaret
+        chat.queue = chat.queue.filter((q) => q.id !== ev.part.id);
+        renderMessages();
+      }
     } else if (ev.type === 'step') { // ét trin i en gruppe, siden allerede har
       const part = run.parts[ev.at];
       if (!part?.steps) return false;
@@ -1312,6 +1418,10 @@
     } else if (ev.type === 'panel') { // flere agenter: hvor langt hver af dem er
       run.panel = ev.panel;
       run.status = ev.status;
+    } else if (ev.type === 'asks') { // Claude spørger om noget, eller der er svaret
+      run.asks = ev.asks;
+      run.status = ev.status;
+      window.__spoerg?.set(ev.chat, ev.asks, ev.mode);
     } else if (ev.type === 'thinking') {
       run.status = 'Tænker';
     } else if (ev.type === 'phases' && ev.status) {
@@ -1335,7 +1445,7 @@
 
   const runFrom = (r) => ({
     provider: r.provider, model: r.model, mode: r.mode || 'auto', surface: r.surface, variant: r.variant, panel: r.panel, external: !!r.external,
-    startedAt: (r.started_at || (Date.now() / 1000)) * 1000, status: r.status === 'Analyserer opgave...' ? 'Tænker' : r.status || 'Arbejder', thinking: r.thinking || '',
+    startedAt: (r.started_at || (Date.now() / 1000)) * 1000, status: r.status === 'Analyserer opgave...' ? 'Tænker' : r.status || 'Arbejder', thinking: r.thinking || '', asks: r.asks,
     parts: r.parts?.length ? r.parts : (r.partial_text ? [{ t: 'text', text: r.partial_text }] : []), instant: true,
   });
 
@@ -1420,7 +1530,7 @@
   window.__send = (over) => {
     const payload = {
       chatId: chatState.activeChatId, provider: $('chat-provider').value, model: $('chat-model').value, effort: $('chat-effort').value, mode: $('chat-mode')?.value || 'auto',
-      surface, cwd: $('chat-cwd').value, skill_ids: [], attachments: [], pick: window.__actions?.shown(chatState.activeChatId), ...over,
+      surface, cwd: $('chat-cwd').value, skill_ids: [], attachments: [], pick: window.__actions?.shown(chatState.activeChatId), ultracode: unsavedUltra[chatState.activeChatId]?.v, ...over,
     };
     return isChatBusy(payload.chatId) ? enqueue(payload.chatId, payload) : sendMessagePayload(payload);
   };
@@ -1435,7 +1545,8 @@
   async function stopMessage(targetChatId) {
     const cid = (typeof targetChatId === 'string' && targetChatId) ? targetChatId : chatState.activeChatId;
     if (cid) {
-      await api(`/api/chats/${cid}/cancel`, { method: 'POST' }).catch(() => {});
+      const done = await api(`/api/chats/${cid}/cancel`, { method: 'POST' }).catch(() => null);
+      if (done?.cancelled) window.__spoerg?.set(cid, []);
       const ac = chatState.abortByChat[cid];
       if (ac) {
         ac.userStopped = true;
@@ -1617,17 +1728,14 @@
     const settings = { surface, provider: $('chat-provider').value, model: $('chat-model').value, effort: $('chat-effort').value };
     if (chatState.activeChat) Object.assign(chatState.activeChat, settings);
     if (chatState.activeChatId) {
-      api(`/api/chats/${chatState.activeChatId}`, { method: 'PATCH', body: JSON.stringify(settings) }).then(loadChats).catch(() => {});
+      savePick(chatState.activeChatId, settings).then(loadChats).catch(() => {});
     }
     if (e.isTrusted && !e.target.closest('.sh-choices')) $('chat-input')?.focus(); // ellers dækker telefonens tastatur valgene
   });
 
   $('chat-mode')?.addEventListener('change', () => {
     if (chatState.activeChatId) {
-      api(`/api/chats/${chatState.activeChatId}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ mode: $('chat-mode').value }),
-      }).catch(() => {});
+      savePick(chatState.activeChatId, { mode: $('chat-mode').value }).catch(() => {});
     }
   });
 
@@ -1873,39 +1981,39 @@
       chatState.activeChat.effort = $('chat-effort').value;
     }
     if (chatState.activeChatId) {
-      api(`/api/chats/${chatState.activeChatId}`, {
-        method: 'PATCH',
-        body: JSON.stringify({
+      savePick(chatState.activeChatId, {
           provider: $('chat-provider').value,
           model: $('chat-model').value,
           effort: $('chat-effort').value,
-        }),
-      }).catch(() => {});
+        }).catch(() => {});
     }
   });
 
   $('chat-model')?.addEventListener('change', () => {
     const prov = providerInfo($('chat-provider')?.value);
     syncEffortSelector(prov, $('chat-model').value, $('chat-effort')?.value);
+    window.__agenter?.mark();
     if (chatState.activeChat) {
       chatState.activeChat.model = $('chat-model').value;
       chatState.activeChat.effort = $('chat-effort').value;
     }
     if (chatState.activeChatId) {
-      api(`/api/chats/${chatState.activeChatId}`, {
-        method: 'PATCH',
-        body: JSON.stringify({
+      savePick(chatState.activeChatId, {
           model: $('chat-model').value,
           effort: $('chat-effort').value,
-        }),
-      }).catch(() => {});
+        }).catch(() => {});
     }
   });
 
   $('chat-ultracode').addEventListener('change', () => {
-    const ultracode = wantsUltracode();
+    const ultracode = wantsUltracode(), cid = chatState.activeChatId;
+    chooseUltra('', ultracode, chatState.lastUltracode);
+    keepUltracode(ultracode);
+    window.__agenter?.mark();
     if (chatState.activeChat) chatState.activeChat.ultracode = ultracode;
-    if (chatState.activeChatId) api(`/api/chats/${chatState.activeChatId}`, { method: 'PATCH', body: JSON.stringify({ ultracode }) }).catch(() => {});
+    if (!cid) return;
+    chatState.sendCount[cid] = (chatState.sendCount[cid] || 0) + 1; // et svar, der allerede er på vej, har det gamle valg med
+    chooseUltra(cid, ultracode, chatState.activeChat?.ultracode_at || 0);
   });
 
   $('chat-effort')?.addEventListener('change', () => {
@@ -1913,19 +2021,13 @@
       chatState.activeChat.effort = $('chat-effort').value;
     }
     if (chatState.activeChatId) {
-      api(`/api/chats/${chatState.activeChatId}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ effort: $('chat-effort').value }),
-      }).catch(() => {});
+      savePick(chatState.activeChatId, { effort: $('chat-effort').value }).catch(() => {});
     }
   });
 
   $('chat-cwd')?.addEventListener('change', () => {
     if (chatState.activeChatId) {
-      api(`/api/chats/${chatState.activeChatId}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ cwd: $('chat-cwd').value }),
-      }).catch(() => {});
+      savePick(chatState.activeChatId, { cwd: $('chat-cwd').value }).catch(() => {});
     }
   });
 
@@ -2065,10 +2167,11 @@
       });
       netState(true);
       window.__seenVersion?.(listData.version);
-      tellWorking(listData.working);
+      tellWorking(listData.working, listData.at_work);
       const newChats = listData.chats || chatState.chats;
       window.__husk?.list({ prefs: listData.prefs, chats: newChats });
       if (listData.chats) takeNews(newChats);
+      window.__spoerg?.list(newChats);
       newChats.forEach((c) => {
         const prevCount = chatState.lastMsgCountByChat[c.id];
         if (prevCount !== undefined && c.message_count > prevCount && c.id !== chatState.activeChatId) {
@@ -2082,7 +2185,7 @@
         if (c.running || c.id === chatState.activeChatId || chatState.streamingChats.has(c.id)) return;
         if (chatState.activeRuns[c.id]) ended = delete chatState.activeRuns[c.id];
       });
-      const sigOf = (list) => list.map((c) => `${c.id}:${c.updated_at}:${c.message_count}:${c.running}:${c.queued}:${c.doing}:${c.title}:${c.pinned}:${c.draft}:${c.unread}`).join('|');
+      const sigOf = (list) => list.map((c) => `${c.id}:${c.updated_at}:${c.message_count}:${c.running}:${c.behind}:${c.queued}:${c.doing}:${c.title}:${c.pinned}:${c.draft}:${c.unread}`).join('|');
       const prevSig = sigOf(chatState.chats);
       const nextSig = sigOf(newChats);
       if (prevSig !== nextSig || ended) {
@@ -2109,9 +2212,9 @@
         if (cdata.chat?.deleted) return goneElsewhere(cid, cdata.chat.forGood);
         if (cdata.chat) {
           const was = chatState.activeChat;
-          chatState.activeChat = cdata.chat;
+          chatState.activeChat = withUnsaved(cdata.chat);
           // Skiftet model et andet sted (fx i Claude-appen): vælgeren skal vise den samme.
-          if (was && cdata.chat.model && (was.model !== cdata.chat.model || was.effort !== cdata.chat.effort || Boolean(was.ultracode) !== Boolean(cdata.chat.ultracode))) showUltracode(cdata.chat.ultracode), populateModelSelectors(cdata.chat.provider, cdata.chat.model, cdata.chat.effort);
+          if (was && cdata.chat.model && (was.model !== cdata.chat.model || was.effort !== cdata.chat.effort || wantsUltracode() !== ultraOf(cdata.chat.ultracode))) showUltracode(cdata.chat.ultracode), populateModelSelectors(cdata.chat.provider, cdata.chat.model, cdata.chat.effort);
           chatState.sigs[cid] = cdata.sig;
           chatState.lastMsgCountByChat[cid] = cdata.chat.messages?.length || 0;
           changed = true;

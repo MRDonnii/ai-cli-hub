@@ -42,6 +42,8 @@
   const moreHtml = (n) => `<button type="button" class="code-more" data-code="fold"><span>Vis alle ${nr(n)} linjer</span><span>Vis færre</span></button>`;
   const lengthOf = (n) => (n > SIZE[0] + SIZE[1] ? ' long longer' : n > SIZE[0] ? ' long' : '');
   function block(info, code) {
+    const asked = /^\s*spoerg\s*$/i.test(info) && window.__spoerg?.slot(code);
+    if (asked) return asked;
     const { id, file, label } = read(info);
     const look = /^(html|svg|xml)$/.test(id) || /^\s*<(svg|!doctype html|html)[\s>]/i.test(code);
     const all = code.split('\n');

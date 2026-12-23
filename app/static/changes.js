@@ -252,7 +252,7 @@
       const note = project() ? (info.repo ? '' : 'Mappen er ikke et git-projekt, så hubben kan ikke se, hvad der er ændret i den.')
         : info.commands ? (info.repo ? 'Har agenten ændret filer med en kommando, står de kun under Hele projektet.' : 'Har agenten ændret filer med en kommando, vises de ikke her.') : '';
       scroll.replaceChildren(...files.map((f) => f.el),
-        ...(files.length ? [] : [say(project() && !info.repo ? note : project() ? 'Alt i projektet er gemt. Der er ingen nye ændringer.' : 'Svaret har ikke ændret nogen filer.')]),
+        ...(files.length ? [] : [say(project() && !info.repo ? note : project() ? 'Alt i projektet er gemt. Der er ingen nye ændringer.' : src.m === 'alle' ? 'Der er ikke ændret nogen filer i samtalen.' : 'Svaret har ikke ændret nogen filer.')]),
         ...(info.more ? [say(`${nr(info.more)} ${info.more === 1 ? 'fil' : 'filer'} mere vises ikke her.`)] : []), ...(note && files.length ? [say(note)] : []));
       nav.hidden = files.length < 2;
       const aim = files.find((f) => f.p === src.file);
@@ -266,7 +266,7 @@
       const both = info.repo && src.m;
       modes.hidden = !both;
       if (!both) return;
-      modes.replaceChildren(...[['svar', 'Dette svar'], ['projekt', 'Hele projektet']].map(([id, label]) => {
+      modes.replaceChildren(...[['svar', src.m === 'alle' ? 'Denne samtale' : 'Dette svar'], ['projekt', 'Hele projektet']].map(([id, label]) => {
         const b = button('', label, null, () => { if (src.mode !== id) show({ mode: id }); }, true);
         b.setAttribute('aria-pressed', src.mode === id);
         return b;
@@ -352,7 +352,7 @@
       const { data } = f;
       const list = h('div', 'chg-menu', item('Kopiér stien', 'sti', () => copy(f.p, 'Stien er kopieret')),
         data?.text != null ? item('Kopiér filen', 'kopi', () => copy(data.text, 'Filen er kopieret')) : null,
-        !project() && data?.undo && data.undo !== 'gjort' ? item('Fortryd ændringen i denne fil', 'fortryd', () => ask(f), data.undo === 'nej' ? data.reason : '', data.undo === 'nej') : null);
+        !project() && src.m !== 'alle' && data?.undo && data.undo !== 'gjort' ? item('Fortryd ændringen i denne fil', 'fortryd', () => ask(f), data.undo === 'nej' ? data.reason : '', data.undo === 'nej') : null);
       Object.assign(list, { from: at, at: scroll.scrollTop });
       box.append(list);
       const a = at.getBoundingClientRect(), b = box.getBoundingClientRect();

@@ -125,6 +125,8 @@ a.msg-att-file:hover { background:var(--hover); }
 .oops > svg { flex:none; width:20px; height:20px; margin-top:3px; color:var(--err-text); }
 .oops > .md-body { flex:1; min-width:0; font-family:inherit; font-size:15px; line-height:1.5; }
 .oops .code-wrap { margin-bottom:0; }
+/* Hubben selv: arbejdet blev afbrudt og er gået i gang igen */
+.carry-on { margin:14px 0; font-size:14px; line-height:20px; color:var(--muted); }
 
 /* Arbejdstrin: én rolig grå linje, der kan åbnes */
 .wk { margin:2px 0 10px; font-size:15px; line-height:1.4; color:var(--muted); }
@@ -217,3 +219,8 @@ details[open] > summary > .chev { transform:rotate(90deg); }
 /* Appens ikon ved navnet i menuen */
 .sh-brand::before, .logo-dot { content: ""; display: inline-block; flex: none; width: 22px; height: 22px; border-radius: 6px; background: url(/static/icon.svg) center / cover; box-shadow: none; }
 .sh-brand::before { margin-right: 8px; vertical-align: -5px; }
+
+/* Det, brugeren skrev, mens der blev arbejdet. Det står inde i svaret og ligner brugerens andre beskeder. */
+.said { display:flex; flex-direction:column; align-items:flex-end; margin:18px 0; font-family:var(--font-ui, inherit); }
+.msg-row.assistant .said .msg-bubble { width:auto; max-width:85%; padding:10px 16px; border-radius:20px; background:var(--bubble); color:var(--text); line-height:1.5; }
+.said .msg-att-grid { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:6px; max-width:min(100%, 354px); margin:0 0 8px auto; }

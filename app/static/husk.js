@@ -214,6 +214,7 @@
       rev = data.rev;
       picks = data.favorites;
       seen = data.seen;
+      window.__takeUltracode?.(data.ultracode);
       let changed = false;
       for (const [key, remote] of Object.entries(data.drafts)) {
         const mine = drafts[key];
@@ -255,21 +256,32 @@
   // ==================== Dine valg ====================
   const EFFORT = { low: 'Lav', medium: 'Mellem', high: 'Høj', xhigh: 'Ekstra høj', max: 'Maks', ultra: 'Ultra', persistent: 'Vedholdende' };
   const usable = () => picks.filter((p) => [...$('chat-provider').options].some((o) => o.value === p.provider));
+  const MANY = { small: 'få', medium: 'normal', large: 'mange', unrestricted: 'uden grænse' };
+  // Slår valget Ultracode fra, skal det stå der.
+  const dropsUltra = (p) => p.ultracode === '' && !$('chat-ultracode').disabled && $('chat-ultracode').value;
   const describe = (p) => ({
     key: p.key, provider: p.provider, model: p.model, effort: p.effort, pinned: Boolean(p.pin), agent: agentName(p.provider),
-    label: window.__modelName?.(p.provider, p.model) || p.model, effortName: EFFORT[p.effort] || p.effort,
+    label: window.__modelName?.(p.provider, p.model) || p.model, effortName: [EFFORT[p.effort] || p.effort, p.ultracode ? `Ultracode, ${MANY[p.ultracode] || 'mange'}` : dropsUltra(p) && 'uden Ultracode'].filter(Boolean).join(' · '), ultracode: p.ultracode,
     color: S.catalog.providers.find((x) => x.id === p.provider)?.color || '',
   });
   function choose(p) {
     setSelect('chat-provider', p.provider);
     setSelect('chat-model', p.model);
     setSelect('chat-effort', p.effort);
+    if (p.ultracode !== undefined && !$('chat-ultracode').disabled) setSelect('chat-ultracode', p.ultracode); // ældre valg siger intet om Ultracode
   }
+  const inUse = (p) => {
+    const ultra = $('chat-ultracode'), at = (x) => x.provider === $('chat-provider').value && x.model === $('chat-model').value && x.effort === $('chat-effort').value;
+    if (!at(p) || ultra.disabled) return at(p) && !p.ultracode;
+    // Et valg, der intet siger om Ultracode, er kun i brug, når der ikke er et, der passer helt.
+    return p.ultracode === undefined ? !usable().some((x) => at(x) && x.ultracode === ultra.value) : p.ultracode === ultra.value;
+  };
   async function changePick(key, action) {
     try { picks = (await api('/api/prefs/favorites', { key, action })).favorites; } catch {}
   }
   window.__favorites = {
     list: () => usable().map(describe),
+    inUse,
     use: (i) => { const p = usable()[i]; if (p) choose(p); },
     pin: (i, on = true) => { const p = usable()[i]; return p && changePick(p.key, on ? 'pin' : 'unpin'); },
     remove: (i) => { const p = usable()[i]; return p && changePick(p.key, 'remove'); },
@@ -283,7 +295,7 @@
       const b = button('husk-pick', () => { if (long) { long = false; return; } choose(p); again(); },
         el('i', 'husk-color'), el('span', '', el('b', '', p.label), el('small', '', [p.agent, p.effortName].filter(Boolean).join(' · '))), p.pinned && icon('pin'));
       b.firstChild.style.background = p.color || 'currentColor';
-      b.setAttribute('aria-pressed', String(p.provider === $('chat-provider').value && p.model === $('chat-model').value && p.effort === $('chat-effort').value));
+      b.setAttribute('aria-pressed', String(inUse(p)));
       const menu = () => {
         long = true;
         const act = (action) => async () => { await changePick(p.key, action); again(); };
@@ -345,7 +357,7 @@
     const busy = others(chats);
     const news = finished.filter((d) => !d.seen && Date.now() - d.at < 600000 && d.id !== S.activeChatId && !window.__since?.shown()); // så står det på forsidens linje
     const one = news.length === 1 && chats.find((c) => c.id === news[0].id);
-    const words = busy.length ? `${busy.length} arbejder` : one ? `${titleOf(one)} er færdig` : news.length ? `${news.length} er færdige` : '';
+    const words = busy.length ? `${busy.length} arbejder` : one ? `${titleOf(one)} ${one.behind ? 'har svaret' : 'er færdig'}` : news.length ? `${news.length} er færdige` : '';
     // Står den samme samtale allerede på forsidens linje, siges det ikke to gange.
     const line = document.querySelector('#mb-home .mb-resume:not([hidden])');
     const twice = phone.matches && document.documentElement.dataset.mb === 'home' && busy.length + news.length === 1 && line?.dataset.id === (busy[0]?.id || news[0].id);
@@ -408,7 +420,7 @@
   function banner(c) {
     shown?.remove();
     const node = shown = el('div', 'husk-banner',
-      icon('check'), el('span', 'husk-row-text', el('b', '', titleOf(c)), el('small', '', `${agentName(c.by)} er færdig`)));
+      icon('check'), el('span', 'husk-row-text', el('b', '', titleOf(c)), el('small', '', c.behind ? `${agentName(c.by)} har svaret og arbejder videre` : `${agentName(c.by)} er færdig`)));
     node.setAttribute('role', 'status');
     node.tabIndex = 0;
     let from = null, dy = 0, timer = 0;
@@ -451,7 +463,7 @@
   function windowsOf(pid, model) {
     const sub = usage?.subscriptions?.find((s) => s.chat_provider === pid && s.status === 'ok');
     const family = /claude|gpt/i.test(model) ? 'Claude' : 'Gemini';
-    return (sub?.windows || []).filter((w) => !/sonnet|opus/i.test(w.id) && (pid !== 'agy' || w.label.includes(family)) && !(Date.parse(w.resets_at) < Date.now()));
+    return (sub?.windows || []).filter((w) => window.__ui.counts(w) && (pid !== 'agy' || w.label.includes(family)) && !(Date.parse(w.resets_at) < Date.now()));
   }
   function when(iso) {
     const t = new Date(iso);

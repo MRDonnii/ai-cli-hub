@@ -11,7 +11,7 @@ import secrets
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -112,25 +112,27 @@ def forget(chat_id: str) -> None:
             _save(data)
 
 
-def count_pick(provider: str, model: str, effort: str) -> None:
-    """Tæller hver sendt besked på kombinationen af agent, model og indsats."""
+def count_pick(provider: str, model: str, effort: str, ultracode: str | None = None) -> None:
+    """Tæller hver sendt besked på kombinationen af agent, model, indsats og Ultracode. None: det kunne ikke vælges, fx i Chat."""
     if not provider or not model:
         return
     effort = "xhigh" if effort == "ultracode" else effort
     try:
-        _count(provider, model, effort)
+        _count(provider, model, effort, ultracode)
     except OSError:
         pass  # beskeden skal sendes alligevel
 
 
-def _count(provider: str, model: str, effort: str) -> None:
+def _count(provider: str, model: str, effort: str, ultracode: str | None) -> None:
     with _LOCK:
         data = _edit()
-        key = "|".join((provider, model, effort or ""))[:200]
+        key = "|".join((provider, model, effort or "", *([ultracode] if ultracode else [])))[:200]
         picks = data["favorites"]
         pick = picks.setdefault(key, {"provider": provider, "model": model, "effort": effort or "", "n": 0, "pin": 0})
         pick["n"] += 1
         pick["last"] = _now()
+        if ultracode is not None:
+            pick["ultracode"] = ultracode
         for old in sorted((k for k in picks if not picks[k]["pin"] and k != key), key=lambda k: picks[k]["last"])[:max(0, len(picks) - 40)]:
             del picks[old]
         _save(data)
@@ -144,7 +146,7 @@ def top_picks(data: dict[str, Any]) -> list[dict[str, Any]]:
     shown = {}
     for p in picks:
         p["effort"] = "xhigh" if p["effort"] == "ultracode" else p["effort"]
-        shown.setdefault((p["provider"], p["model"], p["effort"]), p)
+        shown.setdefault((p["provider"], p["model"], p["effort"], p.get("ultracode") or ""), p)
     return list(shown.values())[:4]
 
 
@@ -191,6 +193,10 @@ class PickBody(BaseModel):
     action: str
 
 
+class UltracodeBody(BaseModel):
+    value: Literal["", "small", "medium", "large", "unrestricted"]
+
+
 class SeenBody(BaseModel):
     chat: str
     device: str
@@ -206,7 +212,7 @@ def _check(key: str) -> None:
 def api_prefs(_user: str = Depends(get_current_user)):
     with _LOCK:
         data = _load()
-        return {"now": _now(), "rev": data["rev"], "drafts": data["drafts"], "favorites": top_picks(data), "seen": data["seen"]}
+        return {"now": _now(), "rev": data["rev"], "drafts": data["drafts"], "favorites": top_picks(data), "seen": data["seen"], "ultracode": data.get("ultracode", "")}
 
 
 @router.get("/api/prefs/drafts/{chat}")
@@ -241,6 +247,17 @@ def api_pick(body: PickBody, _user: str = Depends(get_current_user)):
             pick["pin"] = _now() if body.action == "pin" else 0
         _save(data)
         return {"favorites": top_picks(data)}
+
+
+@router.put("/api/prefs/ultracode")
+def api_ultracode(body: UltracodeBody, _user: str = Depends(get_current_user)):
+    """Det, man sidst valgte. En ny samtale begynder med det, på alle enheder."""
+    with _LOCK:
+        if _load().get("ultracode", "") != body.value:
+            data = _edit()
+            data["ultracode"] = body.value
+            _save(data)
+        return {"rev": _load()["rev"]}
 
 
 @router.put("/api/prefs/seen")

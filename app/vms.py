@@ -34,13 +34,14 @@ DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
 KEY_FILE = DATA_DIR / "vm-key"
 KNOWN_HOSTS = DATA_DIR / "vm-known-hosts"
 STATE_FILE = DATA_DIR / "vm-state.json"
+SETTINGS_FILE = DATA_DIR / "vm-settings.json"  # den fælles tid for alle testmaskiner
 PREFIX = "aihub-vm-"
 LABEL = "dk.aihub.vm"
 WIN_IMAGE = "dockurr/windows"
 LINUX_IMAGE = "qemux/qemu"
 USBIP_IMAGE = "aihub-usbip"
 QMP_SOCK = "/run/aihub-qmp.sock"
-IDLE_MINUTES = 30  # så længe må en testmaskine stå ubrugt, før den slukker selv. Kan ændres for hver enkelt.
+IDLE_MINUTES = 30  # så længe må en testmaskine stå ubrugt, før den slukker selv, til der er valgt en anden fælles tid
 FORGOTTEN = 4 * 3600  # en skærm eller terminal, der ikke er rørt så længe, tæller som glemt
 WAKE = 300
 RECENT = 600  # så længe efter en kommando regnes den, der gav den, stadig for at være i gang
@@ -278,12 +279,12 @@ def overview(mid: str) -> list[dict[str, Any]]:
                 else:
                     busy = job["action"]
         out.append({**{k: vm.get(k) for k in _PUBLIC}, "ready": vm["ready"] and not busy, "step": step, "progress": progress, "error": error, "saved": saved, "busy": busy,
-                    "idle": _idle(note), "auto_off": vm["state"] == "exited" and note.get("auto_off") == vm["started_at"]})
+                    "idle": _idle(note), "own_idle": "idle" in note, "auto_off": vm["state"] == "exited" and note.get("auto_off") == vm["started_at"]})
     for name, job in jobs.items():
         if job["action"] in ("create", "delete"):  # containeren findes ikke endnu, eller den er lige fjernet
             busy = "" if job["done"] or job["action"] == "create" else "delete"
             out.append({**{k: job["vm"].get(k) for k in _PUBLIC}, "name": name, "state": "creating", "ready": False, "step": "" if job["done"] else job["step"],
-                        "progress": None, "error": job["error"], "saved": False, "busy": busy, "idle": _idle(known.get(name, {})), "auto_off": False})
+                        "progress": None, "error": job["error"], "saved": False, "busy": busy, "idle": _idle(known.get(name, {})), "own_idle": "idle" in known.get(name, {}), "auto_off": False})
     return sorted(out, key=lambda v: str(v["title"] or v["name"]).lower())
 
 
@@ -519,7 +520,7 @@ def _old_connection(name: str) -> bool:
 def stop_if_free(mid: str, name: str, force: bool = False) -> str:
     """Agentens `stop`. Slukker kun, hvis ingen andre er i gang med den. Ellers fås grunden."""
     idle = _idle(_state(mid).get(name, {}))
-    later = f"så den er stadig tændt. {f'Den slukker selv, når den ikke har været brugt i {idle} minutter.' if idle else 'Den er sat til aldrig at slukke selv.'}"
+    later = f"så den er stadig tændt. {f'Den slukker selv, når den ikke har været brugt i {idle_text(idle)}.' if idle else 'Den er sat til aldrig at slukke selv.'}"
     with open(_use_file(mid, name), "a") as used:
         try:
             fcntl.flock(used, fcntl.LOCK_EX | fcntl.LOCK_NB)  # holdes, til den er slukket, så ingen begynder midt i det
@@ -584,14 +585,50 @@ def wake(mid: str, name: str, guest: bool = True) -> None:
             return
 
 
+def _common() -> tuple[int, float]:
+    """Den fælles tid i minutter, og hvornår den sidst blev ændret."""
+    try:
+        data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+        return int(data["idle"]), float(data.get("at", 0))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return IDLE_MINUTES, 0.0
+
+
+def common_idle() -> int:
+    return _common()[0]
+
+
 def _idle(note: dict[str, Any]) -> int:
-    return note.get("idle", IDLE_MINUTES)
+    """Maskinens egen tid, hvis den har en. Ellers den fælles."""
+    return note["idle"] if "idle" in note else common_idle()
 
 
-def set_idle(mid: str, name: str, minutes: int) -> None:
-    """Hvor længe den må stå ubrugt. 0: den slukker aldrig selv."""
+def idle_text(minutes: int) -> str:
+    hours, rest = divmod(minutes, 60)
+    parts = [f"{hours} {'time' if hours == 1 else 'timer'}"] if hours else []
+    if rest:
+        parts.append(f"{rest} {'minut' if rest == 1 else 'minutter'}")
+    return " og ".join(parts)
+
+
+def _check_minutes(minutes: int) -> None:
     if minutes and not 5 <= minutes <= 1440:
-        raise ValueError("Vælg mellem 5 minutter og et døgn")
+        raise ValueError("Vælg mellem 5 minutter og 24 timer")
+
+
+def set_common_idle(minutes: int) -> None:
+    """Gælder alle testmaskiner uden deres egen tid, også nye. 0: de slukker aldrig selv."""
+    _check_minutes(minutes)
+    if minutes != common_idle():
+        with mm.edit_json(SETTINGS_FILE, {}) as data:
+            data.update(idle=minutes, at=time.time())  # for dem, der følger den, tæller tiden fra nu
+    sync_agent_skill()  # også når tiden er den samme: gik det galt sidst, rettes teksten nu
+
+
+def set_idle(mid: str, name: str, minutes: int | None) -> None:
+    """Hvor længe den må stå ubrugt. 0: den slukker aldrig selv. None: som de andre."""
+    if minutes is not None:
+        _check_minutes(minutes)
     _vm(mid, name)
     _use_file(mid, name).touch()  # tiden tæller fra nu
     _remember(mid, name, idle=minutes)
@@ -642,7 +679,16 @@ def _turn_off_if_unused(mid: str, vm: dict[str, Any]) -> None:
         if started != vm["started_at"]:  # lige tændt. Hubbens eget ur bruges, for serverens kan gå forkert.
             _seen[(mid, name)] = (vm["started_at"], time.monotonic())
             return still_used()
-        if not _idle(note):
+
+        def left() -> tuple[int, float]:
+            """Grænsen og hvor længe den har stået stille, i sekunder. Læses forfra hver gang: tiden kan være rettet."""
+            own, (common, changed) = _state(mid).get(name, {}), _common()
+            quiet = time.time() - os.fstat(used.fileno()).st_mtime
+            if "idle" not in own and 0 <= time.time() - changed < quiet:
+                quiet = time.time() - changed  # den fælles tid er lige ændret
+            return own.get("idle", common) * 60, quiet
+
+        if not left()[0]:
             return
         try:
             fcntl.flock(used, fcntl.LOCK_EX | fcntl.LOCK_NB)  # holdes, til den er slukket, så ingen begynder midt i det
@@ -659,8 +705,8 @@ def _turn_off_if_unused(mid: str, vm: dict[str, Any]) -> None:
             return still_used()
         if not note.get("installed") and (_guest_ready(mid, vm) or time.monotonic() - since < FORGOTTEN):
             return still_used()  # den er ved at blive installeret. Tiden tæller først, når den er færdig.
-        quiet = time.time() - os.fstat(used.fileno()).st_mtime
-        if quiet < _idle(note) * 60:
+        limit, quiet = left()
+        if not limit or quiet < limit:
             return
         if _old_connection(name):
             return still_used()
@@ -668,13 +714,16 @@ def _turn_off_if_unused(mid: str, vm: dict[str, Any]) -> None:
             if _usb_in_use(mid, name):
                 return still_used()
         except (RuntimeError, ValueError, LookupError):
-            if quiet < _idle(note) * 60 + 1800:  # prøv igen lidt endnu, men den må ikke stå tændt for altid
+            if quiet < limit + 1800:  # prøv igen lidt endnu, men den må ikke stå tændt for altid
                 return
         if not handover.is_active() or handover.resting():
             return
         live = _vm(mid, name)  # listen kan være minutter gammel, hvis en anden maskine lige er slukket
         if (live["state"], live["started_at"]) != (vm["state"], vm["started_at"]):
             return still_used()
+        limit, quiet = left()  # tjekkene tager tid, og imens kan tiden være rettet
+        if not limit or quiet < limit:
+            return
         _start_job(mid, vm, "stop").join()
         used.truncate(0)
         if not _state(mid).get(name, {}).get("job"):
@@ -1197,13 +1246,17 @@ def sync_agent_skill() -> None:
 Testmaskinerne skal kun være tændt, mens de bliver brugt:
 - Du behøver ikke at starte den først. Er den slukket, tænder den af sig selv, når du bruger en af kommandoerne. Det kan tage et par minutter.
 - Sluk den altid med `testmaskine stop <navn>`, når du er færdig, også hvis noget gik galt. Lad den kun være tændt, hvis den allerede var tændt, da du begyndte, eller brugeren selv vil se på den.
-- Den slukker selv, når den ikke har været brugt et stykke tid. Det, du sætter i gang i baggrunden på den, tæller ikke med. Kør lange ting direkte: `testmaskine exec <navn> "<kommando>" <sekunder>` venter så længe, du skriver (ellers 600).
+- @@SLUK@@ En maskine kan have sin egen tid. `testmaskine list` viser tiden for hver. Det, du sætter i gang i baggrunden på den, tæller ikke med. Kør lange ting direkte: `testmaskine exec <navn> "<kommando>" <sekunder>` venter så længe, du skriver (ellers 600).
 - Det samme gælder andre testmiljøer, du selv starter, f.eks. containere og servere: start dem først, når de skal bruges, og luk dem, når du er færdig.
 
 Regler:
 - Spørg brugeren, før du bruger `save` eller `reset`: `save` overskriver den gemte tilstand, og `reset` sletter alt nyt på maskinen.
 - Opret og slet maskiner sker i hubben under Maskiner. Gør det kun, når brugeren beder om det.
 - Læg aldrig brugerens adgangskoder eller nøgler på en testmaskine."""
+    minutes = common_idle()
+    off = (f"Den slukker normalt selv, når den ikke har været brugt i {idle_text(minutes)}." if minutes
+           else "Brugeren har valgt, at testmaskiner normalt ikke slukker selv, så husk det.")
+    prompt = prompt.replace("@@SLUK@@", off)
     description = "Brug når noget skal afprøves på Windows eller Linux, f.eks. en app, en installation eller en USB-enhed."
     mm.sync_skill(SKILL_ID, "Testmaskiner", description, prompt if any(m.get("docker") for m in mm._load()) else "")
 
@@ -1234,7 +1287,9 @@ def main(argv: list[str]) -> int:
     cmd, *rest = argv
     if cmd == "list":
         for vm in _all_vms(probe=True):
-            print(f"{vm['name']}\t{vm.get('title')}\t{vm.get('system_name', '')}\t{vm['state']}\t{'klar' if vm['ready'] else 'ikke klar'}")
+            idle = _idle(_state(vm["host"]).get(vm["name"], {}))
+            off = f"slukker efter {idle_text(idle)} uden brug" if idle else "slukker ikke selv"
+            print(f"{vm['name']}\t{vm.get('title')}\t{vm.get('system_name', '')}\t{vm['state']}\t{'klar' if vm['ready'] else 'ikke klar'}\t{off}")
         return 0
     mid, name = _find(rest[0])
     args = rest[1:]

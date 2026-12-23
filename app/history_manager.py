@@ -14,7 +14,7 @@ from typing import Any
 from urllib.parse import unquote
 
 from app import changes as file_changes
-from app import account_names, branch, flow, handover, media, plain_text, sources
+from app import account_names, branch, flow, handover, media, plain_text, sources, spoerg
 from app.chat_manager import CHATS_DIR, _save_chat, load_chat
 
 HOME = Path(os.environ.get("HOME", "/home/aihub"))
@@ -360,7 +360,41 @@ def _codex_setup(src: Path) -> dict[str, str]:
     return {}
 
 
-def followed(chat: dict[str, Any], fresh: list[dict[str, Any]], src: Path | None) -> dict[str, str]:
+def _ultracode_there(chat: dict[str, Any], src: Path | None) -> dict[str, Any]:
+    """Er Ultracode slået til i Claude-appen eller en terminal, gælder det også her. Claude skriver det i samtalens fil.
+
+    Slået fra dér tæller kun, når det ikke er valgt i hubben: appen begynder altid uden, når den overtager en samtale."""
+    if not src:
+        return {}
+    try:
+        with src.open("rb") as fh:
+            fh.seek(max(0, src.stat().st_size - 8_000_000))
+            lines = [ln for ln in fh.read().split(b"\n") if b'"type":"ultra_effort_' in ln]
+    except OSError:
+        return {}
+    for line in reversed(lines):
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        kind = (ev.get("attachment") or {}).get("type") if ev.get("type") == "attachment" and not ev.get("isSidechain") else ""
+        if kind not in ("ultra_effort_enter", "ultra_effort_exit"):
+            continue
+        picked, on = chat.get("ultracode_at") or 0, kind == "ultra_effort_enter"
+        if picked and (not on or _stamp(ev) <= picked) or on == bool(chat.get("ultracode")):
+            return {}
+        return {"ultracode": "large" if on else False}
+    return {}
+
+
+def _stamp(ev: dict[str, Any]) -> float:
+    try:
+        return datetime.fromisoformat(str(ev.get("timestamp")).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def followed(chat: dict[str, Any], fresh: list[dict[str, Any]], src: Path | None) -> dict[str, Any]:
     """Er der svaret uden for hubben med en anden model, skifter samtalen med, så næste besked bruger den samme."""
     provider = str(chat.get("provider") or "")
     if provider == "auto":
@@ -373,7 +407,7 @@ def followed(chat: dict[str, Any], fresh: list[dict[str, Any]], src: Path | None
     if provider.startswith("codex"):
         return _codex_setup(src) if src else {}
     model = str(new[-1].get("model") or "")
-    return {"model": model} if model and not model.startswith("<") else {}
+    return {**({"model": model} if model and not model.startswith("<") else {}), **(_ultracode_there(chat, src) if provider.startswith("claude") else {})}
 _MSG_CHARS = 100_000
 _MSG_MAX_BYTES = 96_000_000
 _msg_cache: dict[tuple[str, str], dict[str, Any]] = {}
@@ -462,7 +496,7 @@ def _parse_messages(provider: str, lines: list[str], item: dict[str, Any]) -> li
                 if results:
                     edit = file_changes.claude_edit(ev.get("toolUseResult"))
                     done = next((i for i, bad in results.items() if not bad), "")
-                    msgs.append({"role": "result", "ids": results, "files": {done: [file_changes.summary(edit["p"], [edit])]} if edit else {}})
+                    msgs.append({"role": "result", "ids": results, "files": {done: [file_changes.summary(edit["p"], [edit])]} if edit else {}, "told": {done: spoerg.told(ev, done)} if done else {}})
                 raw = _raw_claude_text(m.get("content"), notes=etype == "assistant")
                 txt = plain_text.clean(raw) if etype == "user" else raw.strip()  # agentens tekst står, som den er
                 atts = [*plain_text.files(raw), *media.pictures(blocks)] if etype == "user" else []
@@ -700,10 +734,12 @@ def _source_changes(chat: dict[str, Any]) -> dict[str, Any]:
     # Et halvt svar findes også kun i hubben. Det bliver stående, til kilden har mere at vise eller samtalen er gået videre.
     cut = next((m for m in chat.get("messages", [])[-1:] if (m.get("interrupted") or m.get("stopped")) and m not in team), None)
     question = next((m for m in reversed(chat.get("messages", [])) if m["role"] == "user"), None) if cut else None
-    asked = max((i for i, m in enumerate(fresh_msgs) if m["role"] == "user"), default=-1)
+    # Det, brugeren skrev, mens svaret blev til, står inde i det halve svar og er ikke spørgsmålet.
+    under_way = min((p["at"] for p in (cut or {}).get("parts") or [] if p.get("t") == "said" and p.get("at")), default=float("inf"))
+    asked = max((i for i, m in enumerate(fresh_msgs) if m["role"] == "user" and (m.get("created_at") or 0) < under_way), default=-1)
     if question and (asked < 0 or fresh_msgs[asked]["created_at"] < question["created_at"]):
         fresh_msgs = [*fresh_msgs, question, cut]  # stoppet, før spørgsmålet nåede at komme med i kilden
-    elif cut and asked >= 0 and fresh_msgs[asked]["created_at"] <= cut["created_at"] and sum(len(m["content"]) for m in fresh_msgs[asked + 1:]) < len(cut["content"]):
+    elif cut and asked >= 0 and fresh_msgs[asked]["created_at"] <= cut["created_at"] and sum(len(m["content"]) for m in fresh_msgs[asked + 1:] if m["role"] == "assistant") < len(cut["content"]):
         fresh_msgs = [*fresh_msgs[:asked + 1], cut]
     only_here = [*team, *(m for m in _never_sent(chat.get("messages", []), fresh_msgs) if m not in team and m not in fresh_msgs)]
     if only_here:
@@ -913,6 +949,7 @@ def _import_item(item: dict[str, Any], project_id: str, auto: bool = False) -> d
         "provider": item["provider"],
         "model": "",
         "effort": "medium",
+        **(_ultracode_there({}, Path(item["source_path"])) if str(item["provider"]).startswith("claude") and item.get("source_path") else {}),
         "project_id": project_id,
         "created_at": item["updated_at"],
         "updated_at": int(messages[-1].get("created_at") or item["updated_at"]),

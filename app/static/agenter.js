@@ -136,7 +136,7 @@
   };
   function line(a, chat) {
     const top = el('span', 'ag-who', el('b', ''), el('span', ''), el('time', ''));
-    const node = el('div', `ag-line ag-${a.kind}${a.wait ? ' wait' : ''}`, el('i', 'ag-dot'), el('div', 'ag-text', top, el('span', 'ag-do', '')),
+    const node = el('div', `ag-line ag-${a.kind}${a.wait ? ' wait' : ''}${a.ask ? ' ask' : ''}`, el('i', 'ag-dot'), el('div', 'ag-text', top, el('span', 'ag-do', '')),
       a.task && chat.stop ? stop(`Stop hjælperen: ${a.name}`, chat, a.task) : null);
     node.firstChild.style.setProperty('--agent', color(a.provider || chat.provider));
     return node;
@@ -152,22 +152,23 @@
     return node;
   }
   // Teksterne skiftes på stedet, så intet hopper under musen eller fingeren
+  function fillLine(l, a, chat) {
+    const [name, more] = who(a, chat), top = l.querySelector('.ag-who').children, now = doing(a);
+    setText(top[0], name);
+    setText(top[1], more);
+    setText(top[2], since(a));
+    setText(l.querySelector('.ag-do'), now);
+    l.querySelector('.ag-do').title = now;
+  }
   function fill(node, chat) {
     node.classList.toggle('here', Boolean(chat.id) && chat.id === S.activeChatId && !ui.phone.matches);
-    node.querySelectorAll('.ag-line').forEach((l, i) => {
-      const a = chat.agents[i], [name, more] = who(a, chat), top = l.querySelector('.ag-who').children, now = doing(a);
-      setText(top[0], name);
-      setText(top[1], more);
-      setText(top[2], since(a));
-      setText(l.querySelector('.ag-do'), now);
-      l.querySelector('.ag-do').title = now;
-    });
+    node.querySelectorAll('.ag-line').forEach((l, i) => fillLine(l, chat.agents[i], chat));
     const [out, queue] = node.querySelectorAll('.ag-note');
     const q = chat.queued, text = chat.next?.text;
     setText(out, chat.outside && chat.agents.length ? 'Kører uden for hubben og kan kun stoppes dér' : '');
     setText(queue, !q ? '' : `${chat.next?.error ? 'Kunne ikke sendes' : q === 1 ? '1 besked i kø' : `${q} beskeder i kø`}${text ? `: ${text}` : ''}`);
   }
-  const shape = (c) => JSON.stringify([c.title, c.stop, c.provider, c.agents.map((a) => [a.kind, a.provider, a.wait, a.task, a.kind === 'helper' && a.name])]);
+  const shape = (c) => JSON.stringify([c.title, c.stop, c.provider, c.agents.map((a) => [a.kind, a.provider, a.wait, a.ask, a.task, a.kind === 'helper' && a.name])]);
   function draw() {
     if (!list) return;
     const here = list;
@@ -188,10 +189,34 @@
     nodes.forEach((x, i) => { if (here.children[i] !== x) here.insertBefore(x, here.children[i] || null); });
   }
 
+  // --- Hjælperne i den åbne samtale. De står i selve samtalen og kan stoppes hver for sig ---
+  const working = () => n !== null && S.activeChatId && (window.__atWork?.[S.activeChatId] || 0) > 0;
+  const mine = () => (working() && chats?.find((c) => c.id === S.activeChatId)) || null;
+  const crewOf = (c) => (c ? c.agents.filter((a) => a.kind === 'helper') : []);
+  const crewNode = el('div', 'ag-here', el('h3', 'ag-h', ''), el('div', ''));
+  let crewFor = '';
+  const row = () => (crewOf(mine()).length ? { key: 'crew', cls: 'crew', html: '<div class="ag-slot"></div>' } : null);
+  function fillCrew() {
+    const slot = document.querySelector('.msg-row.crew .ag-slot');
+    if (!slot) return;
+    const c = mine(), crew = crewOf(c);
+    if (!crew.length) return;
+    const now = JSON.stringify([c.id, c.stop, crew.map((a) => [a.task, a.name, a.wait])]);
+    if (now !== crewFor) { crewFor = now; crewNode.lastChild.replaceChildren(...crew.map((a) => line(a, c))); }
+    setText(crewNode.firstChild, crew.length === 1 ? '1 hjælper arbejder' : `${crew.length} hjælpere arbejder`);
+    [...crewNode.lastChild.children].forEach((l, i) => fillLine(l, crew[i], c));
+    if (crewNode.parentNode !== slot) slot.replaceChildren(crewNode);
+  }
+  let crewShown = false;
+  function drawCrew() {
+    const on = Boolean(row());
+    if (on !== crewShown || (on && !document.querySelector('.msg-row.crew'))) { crewShown = on; window.__repaint?.(); } else fillCrew();
+  }
+
   // --- Holdes frisk, men kun mens nogen ser på den ---
   let asking = false;
   async function load() {
-    if (!list || asking || document.hidden) return;
+    if (!(list || working()) || asking || document.hidden) { if (crewShown && !working()) drawCrew(); return; }
     asking = true;
     try {
       const d = await ui.api(`/api/working?have=${chats ? sig : ''}`);
@@ -205,11 +230,30 @@
       chats = null; // en gammel liste ville se ud, som om de stadig arbejder
     } finally { asking = false; }
     draw();
+    drawCrew();
   }
   setInterval(load, 2000);
-  setInterval(() => { if (list && chats && !document.hidden) draw(); }, 1000);
+  setInterval(() => { if (document.hidden || !chats) return; if (list) draw(); if (crewShown) fillCrew(); }, 1000);
   document.addEventListener('visibilitychange', load);
 
-  window.__agenter = { count, open: openSheet, words, get n() { return n; } };
+  // --- Mærket over skrivefeltet: Ultracode er slået til, og hvor mange der arbejder i den åbne samtale ---
+  const badge = el('button', 'ag-mark', el('i', 'ag-dot'), el('b', ''), el('span', ''));
+  badge.type = 'button';
+  badge.hidden = true;
+  badge.addEventListener('mousedown', (e) => e.preventDefault()); // ellers folder skrivefeltet sig ud og flytter mærket væk under fingeren
+  badge.addEventListener('click', () => (ui.phone.matches ? openSheet() : open(true)));
+  document.querySelector('.composer-shell')?.before(badge);
+  function mark() {
+    const sel = document.getElementById('chat-ultracode'), size = sel && !sel.disabled && (S.ultraSizes || []).find(([id]) => id === sel.value);
+    const at = window.__atWork?.[S.activeChatId] || 0, busy = at > 1 || (size && at === 1);
+    badge.hidden = n === null || !(size || busy);
+    badge.classList.toggle('on', Boolean(busy));
+    setText(badge.children[1], size ? 'Ultracode' : '');
+    setText(badge.lastChild, busy ? `${at} ${at === 1 ? 'agent' : 'agenter'} arbejder` : size ? (size[0] === 'unrestricted' ? 'Så mange agenter der er brug for' : `${size[2]} agenter`) : '');
+    badge.title = 'Vis agenter i gang';
+  }
+
+  window.__agenter = { count, mark, row, fill: fillCrew, open: openSheet, words, get n() { return n; } };
   if (window.__working !== undefined) count(window.__working);
+  mark();
 })();

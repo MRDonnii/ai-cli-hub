@@ -233,7 +233,9 @@ def first_line(content: str, limit: int = 140) -> str:
 
 async def notify(chat_id: str, title: str, answer: dict[str, Any], failed: bool = False, planned: bool = False) -> None:
     steps = [s for p in answer.get("parts") or [] for s in p.get("steps") or []]
-    asks = bool(steps) and steps[-1].get("kind") == "ask"
+    from app import spoerg
+    asked = spoerg.in_text(str(answer.get("content") or ""))
+    asks = bool(asked) or (bool(steps) and steps[-1].get("kind") == "ask" and not steps[-1].get("qa"))
     at = int(answer.get("created_at") or time.time())
     with _state() as data:
         _add(data, chat_id, failed, asks, at)
@@ -245,7 +247,7 @@ async def notify(chat_id: str, title: str, answer: dict[str, Any], failed: bool 
     if failed:
         text = f"Noget gik galt. {first_line(str(answer.get('content', '')).replace('⚠️', ''), 110)}".strip()
     elif asks:
-        text = f"Venter på dit svar. {text}".strip()
+        text = f"Venter på dit svar. {asked or text}".strip()
     message = {"title": first_line(title, 60) or "AI CLI Hub", "body": text or "Svaret er klar", "chat": chat_id}
     # Står samtalen fremme på en skærm, siger den til, når svaret er set. Er en skærm faldet ud, får den beskeden lidt senere.
     done: set[str] = set()

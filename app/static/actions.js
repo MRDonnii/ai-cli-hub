@@ -474,7 +474,7 @@
 
   function plan(row) {
     const { msg } = row.__row, c = S.activeChat || {}, first = msg.content.trim().split('\n')[0];
-    window.__plan({ name: first.length > 40 ? `${first.slice(0, 39).trimEnd()}…` : first, prompt: msg.content.trim(), provider: msg.provider || c.provider, model: msg.model || c.model, mode: msg.mode || c.mode, surface: isChat(msg) ? 'chat' : 'agent', cwd: c.cwd, chat_id: c.id });
+    window.__plan({ name: first.length > 40 ? `${first.slice(0, 39).trimEnd()}…` : first, prompt: msg.content.trim(), provider: msg.provider || c.provider, model: msg.model || c.model, mode: msg.mode || c.mode, surface: isChat(msg) ? 'chat' : 'agent', cwd: c.cwd, chat_id: c.id, ultracode: c.ultracode === true ? 'large' : c.ultracode || '' });
   }
 
   // ==================== Spørg en anden ====================
@@ -495,8 +495,9 @@
     if (list.length) api('/api/usage', 'GET').then(({ subscriptions = [] }) => {
       for (const s of subscriptions) {
         const b = sub[s.chat_provider];
-        if (!b || !s.windows?.length) continue;
-        const full = s.windows.reduce((a, w) => (w.used_percent > a.used_percent ? w : a));
+        const mine = (s.windows || []).filter((w) => window.__ui.counts(w, list.find((p) => p.id === s.chat_provider)?.default_model));
+        if (!b || !mine.length) continue;
+        const full = mine.reduce((a, w) => (w.used_percent > a.used_percent ? w : a));
         const spent = full.used_percent >= 100;
         b.disabled = spent;
         const back = spent && full.resets_at ? new Date(full.resets_at) : null;
