@@ -255,7 +255,8 @@ async def static_bundle_js():
     return Response(content=_page("\n".join(parts)), media_type="application/javascript; charset=utf-8")
 
 
-app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+# Efter en opdatering er vendor-mappen (skærm og terminal) en genvej til filerne i Docker-billedet. Den skal følges.
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR), follow_symlink=True), name="static")
 
 
 # Telefoner leder også efter ikonet på disse faste adresser, når siden lægges på hjemmeskærmen.
