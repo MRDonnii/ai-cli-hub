@@ -74,6 +74,8 @@ jobs:
             mnt="$(mktemp -d)"
             hdiutil attach "$f" -nobrowse -readonly -mountpoint "$mnt"
             codesign --verify --deep --strict --verbose=2 "$mnt/AI CLI Hub.app"
+            # Mikrofonen skal med i signaturen, ellers kan man ikke diktere.
+            codesign -d --entitlements - "$mnt/AI CLI Hub.app" | grep -q com.apple.security.device.audio-input
             hdiutil detach "$mnt" || hdiutil detach "$mnt" -force
           done
       - name: Upload macOS Tauri DMGs to Release
