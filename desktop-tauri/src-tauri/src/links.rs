@@ -3,6 +3,8 @@
 //! Links to other places open in the user's own browser. Links to the hub itself need the login, so
 //! they open in a window here: a page or a picture is shown, and anything else becomes a download.
 
+#[cfg(windows)]
+mod retry;
 mod rules;
 
 use std::path::PathBuf;
@@ -32,6 +34,9 @@ struct Inner {
     /// has closed them while they were downloading.
     waiting: Vec<String>,
     running: Vec<Download>,
+    /// Windows where new tries are watched for.
+    #[cfg(windows)]
+    watched: Vec<String>,
     /// What "Vis i mappen" shows.
     last: Option<PathBuf>,
     /// Counts the messages, so an old one does not take a newer one with it.
@@ -213,6 +218,8 @@ fn download(view: Webview, event: DownloadEvent<'_>) -> bool {
     let (app, window) = (view.app_handle().clone(), view.label().to_string());
     match event {
         DownloadEvent::Requested { url, destination } => {
+            #[cfg(windows)]
+            retry::watch(&view);
             let Some(dir) = app.path().download_dir().ok().or_else(|| destination.parent().map(PathBuf::from)) else {
                 return false;
             };
