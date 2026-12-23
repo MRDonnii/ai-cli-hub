@@ -325,6 +325,7 @@
       openChat(id).then(() => { if (!seen) window.__ui.toast('Samtalen ligger klar bag vinduet'); }).catch(() => {});
     } else if (tries < 100) setTimeout(() => openWhenReady(id, tries + 1), 200);
   }
+  window.__openWhenReady = openWhenReady; // computer-appen åbner samtalen fra spørgelinjen
   const wanted = new URLSearchParams(location.search).get('samtale');
   if (wanted) {
     store.set('aihub_active_chat_id', wanted);

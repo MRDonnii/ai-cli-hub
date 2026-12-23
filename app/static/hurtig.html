@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="da">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Hurtigt spørgsmål</title>
+<style>
+  :root { color-scheme:dark; --card:#262624; --line:rgba(222,220,209,.16); --text:#faf9f5; --muted:#b0ada3; --hover:rgba(222,220,209,.1); --lead:#c6613f; --bad:#f0a08c; }
+  :root[data-theme="light"] { color-scheme:light; --card:#fff; --line:#dcd9d2; --text:#1c1b19; --muted:#6b6862; --hover:#f0eee8; --bad:#a8321a; }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  html, body { height:100%; margin:0; background:transparent; overflow:hidden; }
+  /* Vinduet er gennemsigtigt og større end kortet, så kortet kan vokse opad. */
+  body { display:flex; align-items:flex-end; justify-content:center; padding:16px 20px 22px; color:var(--text); font:15px/1.45 -apple-system, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+  main { width:100%; max-width:760px; border:1px solid var(--line); border-radius:20px; background:var(--card); box-shadow:0 8px 22px rgba(0,0,0,.34); }
+  main.over { border-color:var(--lead); }
+  .top { display:flex; align-items:flex-end; gap:12px; padding:12px 12px 12px 18px; }
+  .mark { flex:none; width:24px; height:24px; margin-bottom:8px; color:var(--lead); }
+  textarea { flex:1; min-width:0; height:40px; max-height:190px; padding:8px 0; border:0; outline:0; resize:none; background:none; color:inherit; font:inherit; font-size:17px; line-height:24px; }
+  textarea::placeholder { color:var(--muted); }
+  button, select { font:inherit; color:inherit; cursor:pointer; }
+  :is(button, select):focus-visible { outline:2px solid var(--lead); outline-offset:1px; }
+  .send { flex:none; width:40px; height:40px; display:grid; place-items:center; border:0; border-radius:11px; background:var(--lead); color:#fff; }
+  .send:disabled, .row :disabled { opacity:.4; cursor:default; }
+  .row { display:flex; align-items:center; gap:6px; padding:8px 12px; border-top:1px solid var(--line); }
+  .row > button { min-height:32px; display:inline-flex; align-items:center; gap:7px; padding:0 10px; border:0; border-radius:9px; background:none; color:var(--muted); font-size:13.5px; white-space:nowrap; }
+  .row > button:hover, select:hover { background-color:var(--hover); color:var(--text); }
+  .row svg { width:17px; height:17px; }
+  .space { flex:1; }
+  select { field-sizing:content; appearance:none; -webkit-appearance:none; min-width:0; max-width:210px; height:32px; padding:0 26px 0 10px; border:0; border-radius:9px; background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23999' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='m7 10 5 5 5-5'/%3E%3C/svg%3E") no-repeat right 6px center / 16px; color:var(--muted); font-size:13.5px; text-overflow:ellipsis; }
+  option, optgroup { background:var(--card); color:var(--text); }
+  .files { display:flex; flex-wrap:wrap; gap:8px; padding:14px 16px 0; }
+  .file { position:relative; display:flex; align-items:center; height:56px; max-width:200px; border-radius:11px; background:var(--hover); }
+  .file img { width:76px; height:56px; object-fit:cover; border-radius:11px; }
+  .file span { padding:0 28px 0 12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; }
+  .file button { position:absolute; top:4px; right:4px; width:20px; height:20px; padding:0; border:0; border-radius:50%; background:rgba(0,0,0,.65); color:#fff; font-size:14px; line-height:20px; }
+  .note { margin:0; padding:0 18px 12px; font-size:13.5px; color:var(--muted); }
+  .note.bad { color:var(--bad); }
+</style>
+</head>
+<body>
+<main>
+  <div class="files" id="files" hidden></div>
+  <form class="top" id="form">
+    <svg class="mark" viewBox="80 70 360 380" fill="currentColor" aria-hidden="true"><path d="M292.3 268.7L143.8 148.5A38 38 0 0 1 197.5 94.8L317.7 243.3A18 18 0 0 1 292.3 268.7ZM305.0 274.0L135.0 294.0A38 38 0 0 1 135.0 218.0L305.0 238.0A18 18 0 0 1 305.0 274.0ZM317.7 268.7L197.5 417.2A38 38 0 0 1 143.8 363.5L292.3 243.3A18 18 0 0 1 317.7 268.7ZM308 374H388A27 27 0 0 1 388 428H308A27 27 0 0 1 308 374Z"/></svg>
+    <textarea id="text" rows="1" placeholder="Hvad kan jeg hjælpe med?" aria-label="Dit spørgsmål" autofocus></textarea>
+    <button class="send" id="send" aria-label="Send" disabled><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
+  </form>
+  <p class="note" id="note" role="status" hidden></p>
+  <div class="row">
+    <button type="button" id="pick"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m20 11-8.5 8.5a5 5 0 0 1-7-7L13 4a3.4 3.4 0 0 1 4.8 4.8L9.5 17a1.7 1.7 0 0 1-2.4-2.4l7.400-7.400"/></svg>Billede eller fil</button>
+    <button type="button" id="shot" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.700" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8V5.500A1.500 1.500 0 0 1 5.500 4H8M16 4h2.500A1.500 1.500 0 0 1 20 5.500V8M20 16v2.500a1.500 1.500 0 0 1-1.500 1.500H16M8 20H5.500A1.500 1.500 0 0 1 4 18.500V16"/></svg>Skærmbillede</button>
+    <span class="space"></span>
+    <select id="agent" aria-label="Hvem svarer"></select>
+    <select id="where" aria-label="Hvor skal det hen"></select>
+  </div>
+  <input type="file" id="file" multiple hidden>
+</main>
+<script src="/static/hurtig.js?v=42400"></script>
+</body>
+</html>

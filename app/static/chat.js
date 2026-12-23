@@ -762,7 +762,7 @@
     const prevCid = chatState.activeChatId;
     // Fra forsiden til en ny, tom samtale følger teksten med. Ellers bliver den på forsiden.
     const own = chatState.draftsByChat[cid];
-    const from = prevCid || (atHome && (data.chat.messages?.length || own) ? HOME : '');
+    const from = prevCid || (atHome && (data.chat.messages?.length || data.chat.queue?.length || own) ? HOME : '');
     if (from === HOME) keepHomePick();
     if (atHome && !from) window.__husk?.set(HOME, '');
     atHome = false;

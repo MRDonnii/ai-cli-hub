@@ -461,6 +461,12 @@ async def index():
     return Response(content=_page((STATIC_DIR / "index.html").read_text(encoding="utf-8")), media_type="text/html; charset=utf-8")
 
 
+@app.get("/hurtig", include_in_schema=False)
+async def quick_page():
+    """Den lille spørgelinje, som computer-appen åbner fra sit ikon. Siden rummer ingen data og viser selv, om man er logget ind."""
+    return FileResponse(STATIC_DIR / "hurtig.html", headers={"Cache-Control": "no-store"})
+
+
 @app.get("/api/health")
 async def health():
     return {"ok": True, "version": APP_VERSION, "uptime_s": int(time.time() - BOOT_TIME)}
