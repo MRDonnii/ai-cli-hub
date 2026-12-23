@@ -69,7 +69,9 @@ Open **Machines** (*Maskiner*) and add a computer with its address, user and pas
 
 **Unraid with an API key.** Choose *Unraid: adresse og nøgle* to connect an Unraid server without SSH. Create the key in Unraid under **Settings → Management Access → API Keys**. You see status, containers and logs and can start, stop and restart containers, and your agents can use it through the `maskine` command. A key with read-only rights is enough if nothing should be changed. The key is stored only in the hub's data folder and is never shown again. Plain `http` is accepted only on a private network.
 
-**This server and test machines.** From the same page you can create Windows and Linux test machines and see their screen. They need a Linux server with Docker and hardware virtualization (`/dev/kvm`). Either add the server over SSH as above, or give the hub access to its own server:
+**This server and test machines.** From the same page you can create Windows and Linux test machines and see their screen. They need a Linux server with Docker and hardware virtualization (`/dev/kvm`). Press **Installer** next to Windows 11 or Ubuntu and the hub picks the server, disk and size. An agent that needs one asks you first and then installs it itself. The machine runs in its own container next to the hub, so it survives hub updates. It starts when it is used and turns itself off again: after 30 minutes without use, or 10 minutes when only agents used it.
+
+Either add the server over SSH as above, or give the hub access to its own server:
 
 ```bash
 echo 'AI_HUB_DOCKER_SOCK=/var/run/docker.sock' >> .env && docker compose up -d

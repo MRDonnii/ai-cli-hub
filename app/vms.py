@@ -44,6 +44,7 @@ QMP_SOCK = "/run/aihub-qmp.sock"
 IDLE_MINUTES = 30  # så længe må en testmaskine stå ubrugt, før den slukker selv, til der er valgt en anden fælles tid
 FORGOTTEN = 4 * 3600  # en skærm eller terminal, der ikke er rørt så længe, tæller som glemt
 WAKE = 300
+AGENT_IDLE = 600  # har kun agenter brugt den, siden den blev tændt, slukker den så hurtigt efter dem
 RECENT = 600  # så længe efter en kommando regnes den, der gav den, stadig for at være i gang
 _MARK = "aihub-brug"  # står på forbindelser, der selv holder maskinen tændt. Dem fra før, maskinerne selv slukkede, har det ikke.
 
@@ -137,8 +138,8 @@ def host_info(mid: str) -> dict[str, Any]:
                 continue
             seen.add(mount)
             info["disks"].append({"path": mount, "fs": fs, "free_gb": int(free / 1e9), "size_gb": int(size / 1e9)})
-    # Hurtige lokale drev først, samlede netværksvisninger som Unraids /mnt/user til sidst.
-    info["disks"].sort(key=lambda d: (d["fs"].startswith("fuse") or d["fs"] in ("nfs", "nfs4", "cifs"), "nvme" not in d["path"], -d["free_gb"]))
+    # Hurtige lokale drev først, samlede netværksvisninger som Unraids /mnt/user til sidst. Et drev til midlertidige ting er et dårligt sted at blive boende.
+    info["disks"].sort(key=lambda d: (d["fs"].startswith("fuse") or d["fs"] in ("nfs", "nfs4", "cifs"), bool(re.search(r"te?mp|cache|scratch", d["path"].lower())), "nvme" not in d["path"], -d["free_gb"]))
     for d in info["disks"]:
         base = "/domains" if d["path"].startswith("/mnt/") and "/user" not in d["path"] else ""
         d["suggest"] = f"{d['path'].rstrip('/')}{base}/AI-Testmaskiner"
@@ -498,6 +499,12 @@ def _used_by_others(mid: str, name: str) -> bool:
     return False
 
 
+def _only_agents(mid: str, name: str) -> bool:
+    """Om det kun er agenter, der har brugt den, siden den blev tændt. Så er der ingen, der sidder og kigger på den."""
+    who = [line.partition(" ")[2] for line in _use_file(mid, name).read_text().splitlines()]
+    return bool(who) and "-" not in who
+
+
 def _old_connection(name: str) -> bool:
     """Om en terminal, en kommando eller en skærm fra før, maskinerne selv slukkede, stadig er i gang. De har ingen lås, så de findes på deres proces."""
     for proc in Path("/proc").glob("[0-9]*"):
@@ -686,7 +693,8 @@ def _turn_off_if_unused(mid: str, vm: dict[str, Any]) -> None:
             quiet = time.time() - os.fstat(used.fileno()).st_mtime
             if "idle" not in own and 0 <= time.time() - changed < quiet:
                 quiet = time.time() - changed  # den fælles tid er lige ændret
-            return own.get("idle", common) * 60, quiet
+            limit = own.get("idle", common) * 60
+            return (min(limit, AGENT_IDLE) if _only_agents(mid, name) else limit), quiet
 
         if not left()[0]:
             return
@@ -809,7 +817,8 @@ def _cloud_init(cfg: dict[str, Any], key: str) -> dict[str, str]:
     return {"user-data": "#cloud-config\n" + json.dumps(data, ensure_ascii=False), "meta-data": json.dumps({"instance-id": cfg["name"]})}
 
 
-def create_vm(mid: str, spec: dict[str, Any]) -> dict[str, Any]:
+def create_vm(mid: str, spec: dict[str, Any], later: bool = False) -> dict[str, Any]:
+    """`later`: hubben selv laver den om lidt. Til kommandoer, der kører uden for hubben og kan blive stoppet."""
     system = SYSTEMS.get(str(spec.get("system")))
     if not system:
         raise ValueError("Vælg et system")
@@ -844,8 +853,24 @@ def create_vm(mid: str, spec: dict[str, Any]) -> dict[str, Any]:
     cfg = {"title": title, "system": spec["system"], "family": system["family"], "system_name": system["name"], "name": name,
            "language": language, "ram": ram, "disk": disk, "cpu": cpu, "storage": f"{base}/{name.removeprefix(PREFIX)}",
            "user": "tester", "password": secrets.token_hex(6), "desktop": bool(spec.get("desktop")), "iso": iso, "created_at": int(time.time())}
-    _start_job(mid, cfg, "create")
+    if later:
+        _remember(mid, name, job={"action": "create", "vm": cfg, "error": ""})
+    else:
+        _start_job(mid, cfg, "create")
     return {"name": name}
+
+
+def start_ordered() -> None:
+    """Går i gang med de maskiner, en agent har bestilt fra en kommando."""
+    for mid in [m["id"] for m in mm._load() if m.get("docker")]:
+        for name in list(_state(mid)):
+            with _jobs_lock:
+                if not _jobs.get((mid, name), {"done": True})["done"]:
+                    continue
+            # Læses igen: en opgave, der lige er blevet færdig, fjerner først sin linje i filen og så sig selv fra _jobs.
+            job = _state(mid).get(name, {}).get("job")
+            if job and job["action"] == "create" and not job["error"] and _NAME_RE.match(name):
+                _start_job(mid, job["vm"], "create")
 
 
 def _helper(name: str) -> str:
@@ -877,17 +902,19 @@ def _create(mid: str, cfg: dict[str, Any], job: dict[str, Any]) -> None:
     else:
         job["step"] = "Henter " + cfg["system_name"]
         script = ("set -e; mkdir -p /tmp/seed; tar x -C /tmp/seed; genisoimage -quiet -output /storage/seed.iso -volid cidata -joliet -rock /tmp/seed; "
-                  f"wget -nv --tries=5 --timeout=30 -O /storage/cloud.tmp {q(SYSTEMS[cfg['system']]['url'])} || {{ echo {q(cfg['system_name'] + ' kunne ikke hentes. Har serveren adgang til internettet?')} >&2; exit 1; }}; mv /storage/cloud.tmp /storage/cloud.qcow2")
+                  f"wget -nv --tries=5 --timeout=30 -O /storage/cloud.tmp {q(SYSTEMS[cfg['system']]['url'])} || {{ echo {q(cfg['system_name'] + ' kunne ikke hentes. Har serveren adgang til internettet?')} >&2; exit 1; }}; qemu-img resize -q -f qcow2 /storage/cloud.tmp {cfg['disk']}G; mv /storage/cloud.tmp /storage/cloud.qcow2")  # systemet fylder selv disken ud første gang
         _run(mid, f"{_helper(name)} -v {q(cfg['storage'] + ':/storage')} --entrypoint bash {image} -c {q(script)}", _tar(_cloud_init(cfg, key)), timeout=3600)
         mounts.append(f"{cfg['storage']}/cloud.qcow2:/boot.qcow2")
+        env["DISK_SIZE"] = "1G"  # billedet laver altid også en tom disk ved siden af
         env["ARGUMENTS"] = "-drive file=/storage/seed.iso,format=raw,if=virtio,readonly=on"
     args = ["docker", "create", "--name", name, "--device", "/dev/kvm", "--device", "/dev/net/tun",
             "--device-cgroup-rule", "c 189:* rwm", "--cap-add", "NET_ADMIN", "--stop-timeout", "120", "--restart", "no"]
     for m in mounts:
         args += ["-v", m]
     # Koden står i env og label. De sendes som filer, så den ikke kan ses i serverens proceslister.
+    icon = "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/" + ("windows-11" if windows else "linux") + ".png"
     label = json.dumps({k: v for k, v in cfg.items() if k != "name"}, ensure_ascii=False)
-    files = {"env": "".join(f"{k}={v}\n" for k, v in env.items()), "label": f"{LABEL}={label}\n"}
+    files = {"env": "".join(f"{k}={v}\n" for k, v in env.items()), "label": f"{LABEL}={label}\nnet.unraid.docker.icon={icon}\n"}
     job["step"] = "Opretter maskinen"
     _run(mid, f"umask 077; d=$(mktemp -d) && tar x -C \"$d\" && {shlex.join(args)} --env-file \"$d/env\" --label-file \"$d/label\" {image}; r=$?; rm -rf \"$d\"; exit $r", _tar(files))
     if windows:
@@ -1235,6 +1262,8 @@ def sync_agent_skill() -> None:
     prompt = """Du kan afprøve ting på rigtige Windows- og Linux-maskiner i stedet for på brugerens pc. Brug kommandoen `testmaskine` i hubben:
 
 - `testmaskine list` viser maskinerne, og om de er klar.
+- `testmaskine install windows` eller `testmaskine install linux`, når den, du mangler, ikke er på listen. Den siger, hvad du skal spørge brugeren om. Først når brugeren har sagt ja, skriver du det samme med `--ja`.
+- `testmaskine wait <navn> [sekunder]` venter, til en ny maskine er installeret. Er den ikke klar, når tiden er gået, så skriv det til brugeren, eller lav noget andet imens, og vent igen.
 - `testmaskine exec <navn> "<kommando>"` kører PowerShell på Windows og bash på Linux.
 - `testmaskine put <navn> <lokal fil> <mål>` og `testmaskine get <navn> <fil> <lokal mappe>` kopierer.
 - `testmaskine open <navn> "<program>"` starter et program synligt på skrivebordet.
@@ -1251,14 +1280,14 @@ Testmaskinerne skal kun være tændt, mens de bliver brugt:
 
 Regler:
 - Spørg brugeren, før du bruger `save` eller `reset`: `save` overskriver den gemte tilstand, og `reset` sletter alt nyt på maskinen.
-- Opret og slet maskiner sker i hubben under Maskiner. Gør det kun, når brugeren beder om det.
+- Installer aldrig en maskine uden et ja fra brugeren, og foreslå det kun, når opgaven ikke kan prøves ordentligt af uden. Den, der er der, bliver brugt igen næste gang. Slet kun en maskine, når brugeren beder om det. Det sker i hubben under Maskiner.
 - Læg aldrig brugerens adgangskoder eller nøgler på en testmaskine."""
     minutes = common_idle()
-    off = (f"Den slukker normalt selv, når den ikke har været brugt i {idle_text(minutes)}." if minutes
+    off = (f"Den slukker normalt selv, når den ikke har været brugt i {idle_text(minutes)}, og allerede efter {idle_text(min(minutes, AGENT_IDLE // 60))}, når kun agenter har brugt den." if minutes
            else "Brugeren har valgt, at testmaskiner normalt ikke slukker selv, så husk det.")
     prompt = prompt.replace("@@SLUK@@", off)
     description = "Brug når noget skal afprøves på Windows eller Linux, f.eks. en app, en installation eller en USB-enhed."
-    mm.sync_skill(SKILL_ID, "Testmaskiner", description, prompt if any(m.get("docker") for m in mm._load()) else "")
+    mm.sync_skill(SKILL_ID, "Testmaskiner", description, prompt if any(m.get("docker") for m in mm._load()) or mm.local_available() else "")
 
 
 def _all_vms(probe: bool) -> list[dict[str, Any]]:
@@ -1282,7 +1311,7 @@ def _find(name: str) -> tuple[str, str]:
 
 def main(argv: list[str]) -> int:
     if not argv or argv[0] in ("-h", "--help"):
-        print("testmaskine list | exec | put | get | open | screenshot | click | type | key | start | stop | save | reset")
+        print("testmaskine list | install | wait | exec | put | get | open | screenshot | click | type | key | start | stop | save | reset")
         return 0
     cmd, *rest = argv
     if cmd == "list":
@@ -1291,6 +1320,8 @@ def main(argv: list[str]) -> int:
             off = f"slukker efter {idle_text(idle)} uden brug" if idle else "slukker ikke selv"
             print(f"{vm['name']}\t{vm.get('title')}\t{vm.get('system_name', '')}\t{vm['state']}\t{'klar' if vm['ready'] else 'ikke klar'}\t{off}")
         return 0
+    if cmd in ("install", "wait"):
+        return _install(cmd, rest)
     mid, name = _find(rest[0])
     args = rest[1:]
     if cmd == "terminal":
@@ -1306,6 +1337,23 @@ def main(argv: list[str]) -> int:
         vm_action(mid, name, cmd)
     else:
         raise ValueError(f"Ukendt kommando: {cmd}")
+    return 0
+
+
+def _install(cmd: str, args: list[str]) -> int:
+    from app import test_setup
+
+    if cmd == "wait":
+        ready = test_setup.wait(args[0], min(3600, int(args[1])) if len(args) > 1 else 540, lambda step: print(step, flush=True))
+        print("Den er klar." if ready else f"Den er ikke klar endnu. Vent igen med: testmaskine wait {args[0]}")
+        return 0 if ready else 75
+    family = test_setup.family_of(args[0])
+    have = test_setup._existing(family)
+    if not have and "--ja" not in args:
+        print(test_setup.question(family))
+        return 0
+    made = test_setup.install(family, later=True)
+    print(f"Den findes allerede: {made['name']}" if not made["new"] else f"{made['name']} bliver installeret nu. Følg den med: testmaskine wait {made['name']}")
     return 0
 
 

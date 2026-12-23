@@ -29,13 +29,14 @@
   const STEPS = {
     agents: { title: 'Hvem vil du arbejde med?', text: 'Log ind med en konto, du allerede har. Én er nok, og du kan altid tilføje flere.', make: agentsStep },
     password: { title: 'Vælg din egen adgangskode', text: 'Hubben bruger stadig den kode, den blev sat op med. Med din egen er det kun dig, der kan komme ind.', make: passwordStep },
+    tests: { title: 'Vil du have en Windows eller Linux at prøve ting af i?', text: 'Så kan dine agenter teste i et rigtigt system uden at røre din computer. Det kører kun, når det bliver brugt.', make: testsStep },
     phone: { title: 'Læg den på din telefon', text: 'Så åbner den som en rigtig app.', make: phoneStep },
   };
 
   function welcome(me) {
     if (shell) return;
     const all = Object.keys(STEPS);
-    const names = all.filter((n) => (n !== 'password' || me.first_password) && (n !== 'phone' || !onHomeScreen()));
+    const names = all.filter((n) => n !== 'tests' && (n !== 'password' || me.first_password) && (n !== 'phone' || !onHomeScreen()));
     let at = Math.max(0, names.findIndex((n) => all.indexOf(n) >= all.indexOf(me.welcome_step)));
     if (me.welcome_step && !names.some((n) => all.indexOf(n) >= all.indexOf(me.welcome_step))) return finish();
 
@@ -49,6 +50,14 @@
     document.body.append(shell);
     $('app-shell').inert = true;
     show(at, true);
+    // Kan der laves testmaskiner her, kommer det som et ekstra trin til sidst.
+    window.__testSetup?.load().then((o) => {
+      if (!shell || !o?.possible) return;
+      names.push('tests');
+      dots.append(el('i', ''));
+      dots.hidden = false;
+      dots.setAttribute('aria-label', `Trin ${at + 1} af ${names.length}`);
+    }).catch(() => {});
 
     function show(i, first) {
       if (i >= names.length) return finish();
@@ -140,6 +149,19 @@
       } finally { save.disabled = false; }
     });
     return [form];
+  }
+
+  function testsStep(next) {
+    const box = el('div', 'wl-agents'), go = ui.button('Ikke nu', next, { cls: 'full' }), asked = new Set();
+    const paint = () => box.replaceChildren(ui.list(...window.__testSetup.rows().map((x) => {
+      const ok = asked.has(x.family);
+      const r = row({ icon: 'screen', title: x.name, sub: ok ? 'Bliver installeret' : `Fylder ${x.size}`, value: ok ? ' ' : 'Installer', arrow: false,
+        run: ok ? undefined : () => window.__testSetup.install(x, () => { asked.add(x.family); go.lastChild.textContent = 'Færdig'; go.classList.add('lead'); paint(); }) });
+      if (ok) { r.querySelector('.u-v').replaceChildren(ui.icon('check')); r.classList.add('wl-ok'); }
+      return r;
+    })));
+    paint();
+    return [box, note('Du kan også altid gøre det senere under Maskiner.', 'soft'), el('div', 'wl-foot', go)];
   }
 
   function phoneStep(next) {

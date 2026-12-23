@@ -358,7 +358,7 @@
       title: v ? `Hvornår skal ${v.title || v.name} slukke?` : 'Sluk testmaskiner efter',
       fields: [when.box, own,
         !v && note('Gælder alle testmaskiner, også nye. Dem, du har givet deres egen tid, beholder den.', 'soft'),
-        note('Den slukker ikke, mens du ser på skærmen, en agent arbejder på den, eller den bruger en USB-enhed. Har ingen rørt skærmen eller terminalen i 4 timer, tæller den ikke med længere.', 'soft')].filter(Boolean),
+        note('Den slukker ikke, mens du ser på skærmen, en agent arbejder på den, eller den bruger en USB-enhed. Har kun agenter brugt den, slukker den allerede 10 minutter efter dem. Har ingen rørt skærmen eller terminalen i 4 timer, tæller den ikke med længere.', 'soft')].filter(Boolean),
       submit: async () => {
         const idle = chosen();
         if (!v) {
@@ -377,6 +377,26 @@
     });
   }
   window.__vmIdle = { edit: () => editIdle().catch((e) => toast(e.message, true)), load: loadCommon };
+
+  // --- Den faste Windows og Linux: ét tryk, og hubben vælger server og størrelse ---
+  const loadOffer = async () => { S.offer = await api('/api/test-setup'); };
+  // `done` kaldes, når den er bestilt. Bruges også af velkomsten.
+  const install = (x, done) => ask({
+    title: `Installer ${x.name}?`, yes: 'Installer',
+    text: `Så kan du og dine agenter prøve ting af i en rigtig ${x.family === 'windows' ? 'Windows' : 'Linux'}. Den fylder ${x.size} og er klar om ${x.time}. Den tænder kun, når den skal bruges, og slukker selv igen.`,
+    more: S.offer?.needs_ok ? [note('Dine agenter får samtidig lov til at styre Docker og køre kommandoer på den server, hubben kører på.', 'soft')] : [],
+    submit: async (f) => {
+      f.say('Gør klar …', 'work');
+      await api('/api/test-setup', { family: x.family, use_local: Boolean(S.offer?.needs_ok) });
+      await loadOffer().catch(() => {});
+      toast(`${x.name} bliver installeret. Du kan følge med under Maskiner.`);
+      done?.();
+      again();
+    },
+  });
+  const offers = (vms) => (S.offer?.possible ? S.offer.systems : []).filter((x) => !vms.some((v) => v.family === x.family))
+    .map((x) => row({ lead: picture({ icon: x.family === 'windows' ? 'windows-11' : 'linux' }, false, true), title: x.name, sub: `Ikke installeret. Fylder ${x.size}`, value: 'Installer', arrow: false, run: () => install(x), key: `get ${x.family}` }));
+  window.__testSetup = { load: async () => { await loadOffer(); return S.offer; }, rows: () => S.offer.systems, install };
 
   // Under hver testmaskine: tiden, som kan trykkes direkte
   function vmCard(v) {
@@ -414,23 +434,24 @@
   }
 
   function renderVms() {
-    if (!S.machines.length) { ui.draw(test, 'ingen', () => []); return; }
+    if (!S.machines.length && !S.offer?.possible) { ui.draw(test, 'ingen', () => []); return; }
     const vms = allVms(), able = hosts(), reachable = able.some((m) => m.online);
     const errors = able.filter((m) => m.online && S.vmErrors[m.id]).map((m) => `${m.name}: ${S.vmErrors[m.id]}`);
     const waiting = able.some((m) => m.online && !S.vms[m.id] && !S.vmErrors[m.id]);
-    ui.draw(test, [S.common, vms.map((v) => [{ ...v, step: '', progress: 0 }, vmState(v)[0]]), able.length, reachable, errors, waiting, S.local], () => {
+    ui.draw(test, [S.common, vms.map((v) => [{ ...v, step: '', progress: 0 }, vmState(v)[0]]), able.length, reachable, errors, waiting, S.local, S.offer], () => {
       // Teksten må ikke love, at de slukker, når nogle er sat til aldrig
       const stay = vms.filter((v) => !v.idle).length;
       const off = (vms.length ? stay === vms.length : S.common === 0) ? '. Du skal selv slukke dem igen.'
         : stay || S.common === 0 ? '. På hver maskine står der, om den slukker selv.' : ', og slukker selv igen.';
       const about = `Her kan du og dine agenter prøve ting af i Windows og Linux uden at røre dine rigtige maskiner. De tænder, når de skal bruges${off}`;
       if (!able.length) {
-        return [group('Testmaskiner', [S.local.available && !S.local.added ? row({ icon: 'plus', title: 'Brug serveren her', arrow: false, run: useLocal, key: 'local' }) : row({ title: 'Kræver en server med Docker', quiet: true })], about), !S.local.available && localHelp()];
+        return [group('Testmaskiner', S.offer?.possible ? offers([]) : [row({ title: 'Kræver en server med Docker', quiet: true })], about), !S.offer?.possible && localHelp()];
       }
       return [group('Testmaskiner', [
         S.common !== undefined && row({ icon: 'clock', title: 'Sluk testmaskiner efter', value: S.common ? idleText(S.common) : 'Aldrig', run: () => editIdle(), key: 'vm idle' }),
         ...vms.map(vmCard),
-        reachable && !waiting && row({ icon: 'plus', title: 'Ny testmaskine', arrow: false, run: newVm, key: 'new vm' }),
+        ...(reachable && !waiting && !errors.length ? offers(vms) : []),
+        reachable && !waiting && row({ icon: 'plus', title: vms.length ? 'Ny testmaskine' : 'Vælg selv system og størrelse', arrow: false, run: newVm, key: 'new vm' }),
         waiting && row({ title: 'Henter testmaskiner …', quiet: true }),
         !reachable && row({ title: 'Serveren kan ikke nås lige nu', quiet: true }),
       ].filter(Boolean), about), ...errors.map((e) => note(e, 'bad'))];
@@ -689,7 +710,7 @@
 
   // --- Containere ---
   // Programmets ikon med en prik for, om det kører. Uden ikon vises en kasse.
-  function picture(c, big) {
+  function picture(c, big, plain) {
     const pic = el('span', `cont-pic${big ? ' big' : ''}`), box = () => { const i = ui.icon('box'); i.classList.add('cont-none'); return i; };
     if (c.icon || c.self) {
       const img = el('img', '');
@@ -697,7 +718,7 @@
       img.addEventListener('error', () => img.replaceWith(box()), { once: true });
       pic.append(img);
     } else pic.append(box());
-    if (!big) pic.append(el('i', `u-dot ${c.state === 'running' ? 'ok' : 'off'}`));
+    if (!big && !plain) pic.append(el('i', `u-dot ${c.state === 'running' ? 'ok' : 'off'}`));
     return pic;
   }
 
@@ -788,7 +809,7 @@
       }
       status.textContent = '';
       ui.setValue('machines', String(S.machines.length || 'Ingen'));
-      await loadCommon().catch(() => {});
+      await Promise.all([loadCommon(), S.offer && Date.now() - S.fetched > 5000 ? null : loadOffer()]).catch(() => {});
       if (mine !== run) return;
       renderMachines();
       renderVms();

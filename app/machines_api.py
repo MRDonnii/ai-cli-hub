@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from app import machines_manager as mm
-from app import container_looks, handover, vms
+from app import container_looks, handover, test_setup, vms
 from app.auth import _own_page, get_current_user, get_ws_user
 from app.session_manager import create_session
 
@@ -68,6 +68,11 @@ class VmPatch(BaseModel):
     idle: int | None  # None: som de andre
 
 
+class InstallBody(BaseModel):
+    family: str
+    use_local: bool = False  # brugeren har sagt ja til, at hubben må styre den server, den selv kører på
+
+
 class IdleBody(BaseModel):
     idle: int
 
@@ -100,12 +105,16 @@ async def startup(first: bool = True) -> None:
 
 async def turn_off_unused() -> None:
     """Testmaskiner, ingen bruger, slukker af sig selv."""
+    turn = 0
     while True:
-        await asyncio.sleep(60)
+        await asyncio.sleep(10)
         if not handover.is_active() or handover.resting():
             continue
+        turn = (turn + 1) % 6
         try:
-            await asyncio.to_thread(vms.turn_off_unused)
+            await asyncio.to_thread(vms.start_ordered)
+            if not turn:
+                await asyncio.to_thread(vms.turn_off_unused)
         except Exception as exc:
             print(f"[AI-CLI-Hub] Testmaskiner: {exc}", flush=True)
 
@@ -201,6 +210,16 @@ async def api_machine_host(mid: str, _user: str = Depends(get_current_user)):
     systems = [{"id": k, **{f: s[f] for f in ("name", "family", "ram", "disk", "cpu")}} for k, s in vms.SYSTEMS.items()]
     names = {"da": "Dansk", "en": "Engelsk", "de": "Tysk", "sv": "Svensk", "nb": "Norsk"}
     return {**info, "systems": systems, "languages": [{"id": k, "name": names.get(k, v[0])} for k, v in vms.LANGUAGES.items()]}
+
+
+@router.get("/api/test-setup")
+async def api_test_setup(_user: str = Depends(get_current_user)):
+    return await _call(test_setup.offer)
+
+
+@router.post("/api/test-setup")
+async def api_test_setup_install(body: InstallBody, _user: str = Depends(get_current_user)):
+    return await _call(test_setup.install, body.family, "da", body.use_local)
 
 
 @router.get("/api/vm-idle")
