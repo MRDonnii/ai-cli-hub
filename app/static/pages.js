@@ -20,6 +20,7 @@
     ja: '<path d="m5.5 12.5 4.2 4.2 8.8-9.2"/>',
     naal: '<path d="M9 4h6l-.8 6 3.3 3.3V15h-11v-1.7L9.8 10zM12 15v5"/>',
     ret: '<path d="m4.5 19.5.9-4L16 4.9a1.8 1.8 0 0 1 2.6 0l.5.5a1.8 1.8 0 0 1 0 2.6L8.5 18.6z"/>',
+    arkiv: '<path d="M4 5h16v4H4zM5.5 9v10h13V9M10 13h4"/>',
     slet: '<path d="M4.5 7h15M9.5 7V4.8h5V7M6.5 7l.9 12.2h9.2L17.5 7M10.3 10.5v5.2M13.7 10.5v5.2"/>',
     kopi: '<rect x="8.5" y="8.5" width="11" height="11" rx="2.5"/><path d="M15.5 8.5V7A2.5 2.5 0 0 0 13 4.5H7A2.5 2.5 0 0 0 4.5 7v6A2.5 2.5 0 0 0 7 15.5h1.5"/>',
     hent: '<path d="M12 4.5v11M7 11l5 4.7L17 11M5 19.5h14"/>',
@@ -63,7 +64,7 @@
 
   // --- Fælles viden om samtaler og projekter ---
   const AGENTS = [[/^claude/, 'Claude'], [/^codex/, 'ChatGPT'], [/^(agy|anti)/, 'Gemini'], [/^ollama/, 'Ollama']];
-  const agentOf = (c) => AGENTS.find(([r]) => r.test(c.provider || ''))?.[1] || 'Andre';
+  const agentOf = (c) => AGENTS.find(([r]) => r.test(c.by || ''))?.[1] || 'Andre';
   const projectOf = (c) => S.chatProjects.find((p) => p.id === c.project_id);
   const running = (c) => Boolean(c.running || S.activeRuns[c.id] || S.streamingChats.has(c.id));
   const unread = (c) => S.unreadChatIds.has(c.id) && c.id !== S.activeChatId;
@@ -115,13 +116,13 @@
     toastEl = null;
     if (t) t.animate([{ opacity: 1 }, { opacity: 0, transform: 'translate(-50%,8px)' }], { duration: calm.matches ? 0 : 180, fill: 'forwards' }).finished.then(() => t.remove(), () => t.remove());
   }
-  function toast(text, action, run) {
+  function toast(text, action, run, ms = 5000) {
     clearTimeout(toastTimer);
     toastEl?.remove();
     toastEl = h('div', 'pg-toast', h('span', '', text), action ? button('', action, null, run) : null);
     toastEl.setAttribute('role', 'status');
     document.body.append(toastEl);
-    toastTimer = setTimeout(closeToast, 5000);
+    toastTimer = setTimeout(closeToast, ms);
   }
 
   const leaving = new Map();
@@ -147,7 +148,7 @@
     }
     redraw();
   }
-  const removeChat = (c) => remove(c.id, 'Samtalen', (away) => (away ? api(`/api/chats/${c.id}`, 'DELETE', null, { keepalive: true }) : window.__deleteChat(c.id)));
+  const removeChat = (c) => window.__away.remove(c);
   const removeProject = (p) => remove(p.id, 'Projektet', async (away) => {
     await api(`/api/chat-projects/${p.id}`, 'DELETE', null, { keepalive: !!away });
     S.chatProjects = S.chatProjects.filter((x) => x.id !== p.id);
@@ -305,7 +306,9 @@
     { icon: 'mappe', label: 'Flyt til projekt', more: () => moveMenu(at, c) },
     { icon: 'kopi', label: 'Kopiér samtalen', run: () => copyChat(c) },
     /^https:\/\/claude\.ai\//.test(c.app_url || '') && { icon: 'ud', label: 'Åbn i Claude-appen', run: () => window.open(c.app_url, '_blank', 'noopener') },
+    { icon: 'hent', label: 'Hent samtalen', run: () => window.__away.save(c.id) },
     '-',
+    { icon: 'arkiv', label: 'Arkivér', run: () => window.__away.archive(c) },
     { icon: 'slet', label: 'Slet', danger: true, run: () => removeChat(c) },
   ]);
 

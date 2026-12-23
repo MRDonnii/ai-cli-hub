@@ -24,7 +24,7 @@
   async function call(path, opts) {
     const res = await fetch(path, { credentials: 'same-origin', ...opts });
     if (res.status === 401) window.__showLogin?.();
-    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || `HTTP ${res.status}`);
+    if (!res.ok) throw Object.assign(new Error((await res.json().catch(() => ({}))).detail || `HTTP ${res.status}`), { status: res.status });
     return res;
   }
 
@@ -43,17 +43,20 @@
     }
     if (closed && text.slice(from).trim()) out.push(text.slice(from).trim());
     // Meget lange sætninger deles ved et komma, for ellers går nogle telefoner i stå.
-    return out.flatMap((s) => (s.length < 240 ? [s] : s.match(/.{100,220}?[,;–]\s|.{1,240}(?:\s|$)/g) || [s]));
+    return out.flatMap((s) => (s.length < 240 ? [s] : s.match(/.{100,220}?[,;–]\s|.{1,240}(?:\s|$)|.{1,240}/g)));
   }
+  const TAG = /<\/?(?:a|abbr|b|blockquote|br|center|code|del|details|div|em|font|h[1-6]|hr|i|img|ins|kbd|li|mark|ol|p|pre|s|small|span|strong|sub|summary|sup|table|tbody|td|th|thead|tr|u|ul)(?:\s+[\w:-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'<>]+))*\s*\/?>|<!--.*?-->/gi;
   const plain = (s) => s
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/<[^>\s][^>]*>/g, '')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/<(https?:[^>\s]+)>/g, '$1').replace(TAG, '')
     .replace(/`+([^`]+)`+/g, '\uE000$1\uE001').replace(/\*\*|__|~~|`/g, '').replace(/(^|[\s(])[*_](?=\S)|(\S)[*_](?=[\s.,!?:;)]|$)/g, '$1$2')
     .replace(/[\u{1F000}-\u{1FAFF}\u2600-\u27BF\uFE0F]/gu, '');
   const show = (s) => s.replace(/[\uE000\uE001]/g, '').trim();
   const PATH = /(?:~|\.{1,2})?(?:\/[\w.@+-]+){2,}\/?|\b[\w@+-][\w.@+-]*(?:\/[\w.@+-]+)+\.\w{1,6}\b/g;
   const base = (p) => p.replace(/\/$/, '').split('/').pop();
-  const UNITS = [[/°C?/g, ' grader'], [/(\d)\s?%/g, '$1 procent'], [/\bkWh\b/g, 'kilowattimer'], [/\bkW\b/g, 'kilowatt'], [/m³/g, 'kubikmeter'], [/m²/g, 'kvadratmeter'], [/\bkr\.?\/(?=[a-zæøå])/gi, 'kroner pr. '],
-    [/(\d)\s?[–-]\s?(?=\d)/g, '$1 til '], [/\s*(?:→|->|=>)\s*/g, ' til '], [/\s&\s/g, ' og '], [/[~≈]\s?(?=\d)/g, 'cirka '], [/(\d)\s?×\s?(?=\d)/g, '$1 gange '], [/["“”«»*#|\\]/g, ''], [/\s[–—]\s/g, ', ']];
+  const MONTHS = ['januar', 'februar', 'marts', 'april', 'maj', 'juni', 'juli', 'august', 'september', 'oktober', 'november', 'december'];
+  const date = (all, y, m, d) => (MONTHS[m - 1] && d > 0 && d < 32 ? `${Number(d)}. ${MONTHS[m - 1]} ${y}` : all);
+  const UNITS = [[/\b(\d{4})-(\d\d)-(\d\d)\b/g, date], [/\b(\d{1,2})-(\d{1,2})-(\d{4})\b/g, (all, d, m, y) => date(all, y, m, d)], [/°C?/g, ' grader'], [/(\d)\s?%/g, '$1 procent'], [/\bkWh\b/g, 'kilowattimer'], [/\bkW\b/g, 'kilowatt'], [/m³/g, 'kubikmeter'], [/m²/g, 'kvadratmeter'], [/\bkr\.?\/(?=[a-zæøå])/gi, 'kroner pr. '],
+    [/(\d)\s?[–-]\s?(?=\d)/g, '$1 til '], [/\s*(?:→|->|=>)\s*/g, ' til '], [/\s*(?:<=|≤)\s*(?=-?\d)/g, ' højst '], [/\s*(?:>=|≥)\s*(?=-?\d)/g, ' mindst '], [/\s*<\s*(?=-?\d)/g, ' under '], [/\s*>\s*(?=-?\d)/g, ' over '], [/\s&\s/g, ' og '], [/[~≈]\s?(?=\d)/g, 'cirka '], [/(\d)\s?×\s?(?=\d)/g, '$1 gange '], [/["“”«»*#|\\<>]/g, ''], [/\s[–—]\s/g, ', ']];
   function aloud(s) {
     let t = s.replace(/(?:https?:\/\/|www\.)[^\s)]+[^\s).,!?:;]/g, 'linket')
       .replace(/\uE000([^\uE001]*)\uE001/g, (_, c) => { const word = c.replace(PATH, base); return word.length < 40 && /^[\p{L}\d ._-]+$/u.test(word) && !/(^|\s)-/.test(word) ? word : 'det, der står på skærmen'; })
@@ -233,21 +236,65 @@
     ear.got = null;
     if (g.voiced < .25) { nothing(); return; } // et host eller en dør
     setMode('skriver');
-    const text = g.early && !g.early.failed ? g.early.done : write(wav(g.bufs));
-    deliver(text, g.bufs);
+    record(g);
+    pump();
   }
-  async function deliver(text, bufs) {
-    const mine = ui;
-    try {
-      const said = await text;
-      if (ui !== mine) { keep(said); return; }
-      if (!said || mouth.isEcho(said)) nothing(); else done(said);
-    } catch (err) {
-      if (ui !== mine) return;
+  // Det, der er sagt, men endnu ikke skrevet ud: ældste først, så det altid bliver sendt i den rækkefølge, det blev sagt.
+  const takes = [];
+  // Det samme fra en samtale, der er lukket. Det ender i kladden i den samtale, hvor det blev sagt.
+  const saved = new Set();
+  function record(g) {
+    const t = { sound: wav(g.bufs), text: g.early && !g.early.failed ? g.early.done : null };
+    t.text ||= write(t.sound);
+    t.text.catch(() => {});
+    takes.push(t);
+  }
+  const offline = (err) => err instanceof TypeError || err.name === 'TimeoutError' || [401, 502, 503, 504].includes(err.status);
+  async function pump() {
+    const t = takes[0];
+    if (!t || t.busy) return;
+    t.busy = true;
+    let said = '', failed = null;
+    try { said = await (t.text ||= write(t.sound)); } catch (err) { failed = err; t.text = null; }
+    t.busy = false;
+    if (takes[0] !== t) return; // samtalen er lukket imens
+    if (failed) {
+      if (ear.got) return; // der tales igen, og bagefter prøves der igen
       setMode('hviler', 'Det gik ikke');
-      tell(err instanceof TypeError || err.name === 'TimeoutError' ? 'Der er ingen forbindelse til hubben lige nu. Det, du sagde, er gemt.' : 'Det, du sagde, kunne ikke skrives ud. Det er gemt.', 'Prøv igen', () => { setMode('skriver'); deliver(write(wav(bufs)), bufs); });
+      tell(offline(failed) ? 'Der er ingen forbindelse til hubben lige nu. Det, du sagde, er gemt, så længe appen er åben.' : 'Det, du sagde, kunne ikke skrives ud. Det er gemt, så længe appen er åben.', 'Prøv igen', () => { setMode('skriver'); pump(); });
+      return;
     }
+    takes.shift();
+    if (!said || mouth.isEcho(said)) nothing(); else done(said);
+    pump();
   }
+  const here = () => chatId || window.__draftKey?.() || 'forside';
+  function aside(key) {
+    for (const t of takes.splice(0)) saved.add(Object.assign(t, { key }));
+    rescue();
+  }
+  let rescuing = false;
+  async function rescue() {
+    if (rescuing) return;
+    rescuing = true;
+    for (const t of saved) {
+      try { keep(await (t.text ||= write(t.sound)), t.key); } catch (err) {
+        t.text = null;
+        if (offline(err)) {
+          if (!ui && !t.told) window.__ui?.toast('Det, du sagde, bliver lagt i skrivefeltet, når der er forbindelse til hubben igen.');
+          t.told = true;
+          break;
+        }
+        t.tries = (t.tries || 0) + 1;
+        if (t.tries < 3) break; // det næste venter, så rækkefølgen holder
+        window.__ui?.toast('Noget af det, du sagde, kunne ikke skrives ud. Sig det igen.', true);
+      }
+      saved.delete(t);
+    }
+    rescuing = false;
+  }
+  addEventListener('online', rescue);
+  setInterval(() => { if (saved.size) rescue(); }, 15000);
   function wav(bufs) {
     const step = ctx?.sampleRate / 16000 || 3, all = bufs.reduce((n, b) => n + b.length, 0), n = Math.floor(all / step);
     const flat = new Float32Array(all);
@@ -383,6 +430,7 @@
   function nothing() {
     if (!live()) return;
     ui.box.classList.remove('hearing');
+    if (takes.length) { setMode('skriver'); pump(); return; }
     if (held) { done(''); return; }
     ui.you.textContent = turn?.asked || '';
     ui.you.classList.remove('part');
@@ -391,16 +439,17 @@
   }
   function done(text) {
     held = [held, text].filter(Boolean).join(' ');
-    if (ear.got) { heard(held, true); return; } // man er begyndt at tale igen
+    if (ear.got || takes.length) { heard(held, true); return; } // man er begyndt at tale igen
     const all = held;
     held = '';
     mouth.stop();
     ui.box.classList.remove('hearing');
-    if (/^(?:stop|stop nu|stop det|hold op|ti stille|vær stille)\W*$/i.test(all)) {
+    if (/^(?:stop|stop nu|stop det|hold op|ti stille|vær stille)\W*$/i.test(text || all)) {
       if (busy()) $('chat-stop-btn')?.click();
       if (turn) turn.quiet = true;
       heard(all, false);
       setMode('lytter');
+      keep(all.slice(0, all.length - (text || all).length).trim(), here()); // det, der blev sagt før "stop", smides ikke væk
       return;
     }
     ask(all);
@@ -421,17 +470,24 @@
     blip();
     input.value = text;
     // I en ren samtale afbryder man svaret, som når man taler sammen. Arbejder agenten, venter beskeden i køen.
-    (wasBusy && isChat() ? $('chat-send-now-btn') : sendBtn).click();
+    window.__sendSpoken(wasBusy && isChat());
     input.value = draft;
     input.dispatchEvent(new Event('input', { bubbles: true }));
     setMode('venter');
     watch();
   }
-  // Blev der lukket, mens der blev talt, ligger det sagte i skrivefeltet.
-  function keep(text) {
-    if (!text || input.value.trim()) return;
-    input.value = text;
-    input.dispatchEvent(new Event('input', { bubbles: true }));
+  // Blev der lukket, mens der blev talt, ligger det sagte i skrivefeltet i den samtale, hvor det blev sagt, efter det, der stod der.
+  function keep(text, key) {
+    if (!text) return;
+    const both = (now) => [now?.trimEnd(), text].filter(Boolean).join(' ');
+    if (key === window.__draftKey?.()) {
+      input.value = both(input.value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      return;
+    }
+    S.draftsByChat[key] = both(S.draftsByChat[key]);
+    window.__husk?.set(key, S.draftsByChat[key], S.attachmentsByChat[key]);
+    window.__renderThreads?.();
   }
 
   const textOf = (parts) => (parts || []).filter((p) => p?.t === 'text').map((p) => p.text).join('\n\n');
@@ -475,6 +531,7 @@
   function feed(text, final) {
     if (!text) return;
     const list = pieces(text, final);
+    if (!final && list.length < turn.n) return; // en halv tabel kan et øjeblik skjule det, der allerede er delt ud
     let from = turn.n;
     // Er teksten hentet på ny, findes stedet igen ud fra det sidste, der blev delt ud.
     const last = turn.all[turn.n - 1];
@@ -505,7 +562,15 @@
 
   function rest(why) {
     if (!live()) return;
+    // Ryger mikrofonen midt i en sætning, ender det, der blev sagt, i skrivefeltet.
+    const half = ear.got;
     ear.got = null;
+    if (half?.voiced > .6) {
+      keep(held, here());
+      held = '';
+      record(half);
+      aside(here());
+    }
     mouth.stop();
     closeEar();
     setMode('hviler');
@@ -618,7 +683,7 @@
 
   function tap() {
     if (mode === 'hviler') { wakeUp(); return; }
-    if (mode === 'hoerer') { finish(); return; }
+    if (mode === 'hoerer') { tell(''); finish(); return; }
     if (mode === 'taler') { if (turn) turn.quiet = true; mouth.stop(); ui.reply.querySelectorAll('span').forEach((s) => { s.className = 'said'; }); setMode('lytter'); }
   }
   function mute(on) {
@@ -627,7 +692,11 @@
     ear.before = []; ear.loud = 0; ear.level = 0;
     ui.mic.setAttribute('aria-pressed', String(on));
     ui.mic.setAttribute('aria-label', on ? 'Slå mikrofonen til' : 'Slå mikrofonen fra');
-    if (ear.got) finish(); else setMode(mode, mode === 'venter' ? ui.now.textContent : undefined);
+    const g = ear.got;
+    if (g && on && g.voiced < .25) { ear.got = null; nothing(); return; }
+    // Er man midt i en sætning, venter den. Den sendes ikke halv.
+    if (g) { g.silent = 0; tell(on ? 'Det, du nåede at sige, venter. Slå mikrofonen til for at tale videre, eller tryk på stjernen for at sende det.' : ''); }
+    setMode(mode, mode === 'venter' ? ui.now.textContent : undefined);
   }
   // Et lille lydtegn: det er hørt.
   function blip() {
@@ -674,7 +743,8 @@
       tell(no ? `Hubben må ikke bruge mikrofonen endnu. ${ALLOW}` : none ? 'Sæt en mikrofon til, og prøv igen.' : 'Måske bruger en anden app den lige nu. Luk den, og prøv igen.', 'Prøv igen', start);
     }
   }
-  function wakeUp() { tell(''); ear.stream ? (ctx.resume(), setMode('lytter')) : start(); }
+  // Går man videre uden at prøve igen, kommer det sagte i skrivefeltet i stedet.
+  function wakeUp() { if (takes[0] && !takes[0].busy) { keep(held, here()); held = ''; aside(here()); } tell(''); ear.stream ? (ctx.resume(), setMode('lytter')) : start(); }
 
   function open() {
     if (ui) return;
@@ -687,18 +757,21 @@
     start();
     timer = setInterval(watch, 120);
     release = window.__mobile?.layer(() => close());
+    rescue();
     navigator.wakeLock?.request('screen').then((w) => { if (ui) wake = w; else w.release(); }).catch(() => {});
   }
   function close() {
     if (!ui) return;
-    const { box } = ui, half = ear.got, words = held;
+    const { box } = ui, half = ear.got, key = here();
+    keep(held, key);
+    if (half?.voiced > .6) record(half);
     ear.got = null; held = '';
     mouth.stop();
     closeEar();
     clearInterval(timer);
     cancelAnimationFrame(frameNo);
     ui = null; mode = '';
-    if (half && half.voiced > .6) write(wav(half.bufs)).then((t) => keep([words, t].filter(Boolean).join(' '))).catch(() => {}); else keep(words);
+    aside(key);
     ctx?.close().catch(() => {});
     ctx = null;
     try { navigator.audioSession.type = 'auto'; } catch {}

@@ -50,7 +50,7 @@
       credentials: 'same-origin', signal: AbortSignal.timeout(10000), ...opts,
       ...(body ? { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
     });
-    if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { status: res.status });
+    if (!res.ok) throw Object.assign(new Error((await res.json().catch(() => ({}))).detail || `HTTP ${res.status}`), { status: res.status });
     return res.json();
   }
   const chatById = (id) => S.chats.find((c) => c.id === id);
@@ -71,10 +71,11 @@
   }
 
   // ==================== Kladder ====================
-  const drafts = load('aihub_drafts', {}); // {samtale: {text, att, at, dirty}}
+  const drafts = load('aihub_drafts', {}); // {samtale: {text, att, at, dirty, here}}. here: hvorfor kladden kun ligger på denne enhed
   const waiting = {}; // nyere tekst fra en anden enhed, mens der skrives her
   let skew = load('aihub_skew', 0); // serverens ur minus vores, så "nyeste" kan sammenlignes mellem enheder
-  let typedAt = 0, lastKey = '', pushTimer = 0, pushing = false, retryAt = 0;
+  let typedAt = 0, pushTimer = 0, pushing = false;
+  let retryAt = Object.values(drafts).some((d) => d.dirty) ? 1 : 0; // det, der ikke nåede op sidst
   const now = () => Date.now() + skew;
   const full = (d) => Boolean(d && (d.text.trim() || d.att?.length));
   const same = (a, b) => JSON.stringify(a || []) === JSON.stringify(b || []);
@@ -83,26 +84,30 @@
 
   function saveDrafts() {
     // Kun de nyeste 50 gemmes, ligesom på serveren.
-    Object.keys(drafts).sort((a, b) => drafts[b].at - drafts[a].at).filter((k) => !drafts[k].dirty).slice(100).forEach((k) => delete drafts[k]);
+    Object.keys(drafts).sort((a, b) => drafts[b].at - drafts[a].at).filter((k) => !drafts[k].dirty && !drafts[k].here).slice(100).forEach((k) => delete drafts[k]);
     keep('aihub_drafts', drafts);
   }
   function set(key, text, att = []) {
     const old = drafts[key];
     if (!old && !text && !att.length) return;
     if (old && old.text === text && same(old.att, att)) return;
-    drafts[key] = { text, att: [...att], at: Math.max(now(), (old?.at || 0) + 1), dirty: true };
+    drafts[key] = { text, att: [...att], at: Math.max(now(), (old?.at || 0) + 1), dirty: true, here: text || att.length ? old?.here : '' };
     delete waiting[key];
     saveDrafts();
     clearTimeout(pushTimer);
     pushTimer = setTimeout(push, text ? 700 : 0);
   }
+  const onlyHere = el('div', 'husk-here');
+  onlyHere.setAttribute('role', 'status');
+  onlyHere.hidden = true;
+  document.querySelector('.chat-composer-wrap .composer-shell').before(onlyHere);
   function capture() {
     const key = current();
     if (!key || !loggedIn()) return;
-    // Teksten fra forsiden fulgte med ind i en ny samtale, så den skal ikke også blive liggende på forsiden.
-    if (lastKey === HOME && key !== HOME && input.value && drafts[HOME]?.text === input.value) set(HOME, '');
-    lastKey = key;
     set(key, input.value, key === HOME ? [] : S.attachments);
+    const why = drafts[key]?.here || '';
+    if (onlyHere.textContent !== why) onlyHere.textContent = why;
+    onlyHere.hidden = !why;
   }
   async function push() {
     if (pushing || !loggedIn()) return;
@@ -110,11 +115,19 @@
     try {
       for (const [key, d] of Object.entries(drafts)) {
         if (!d.dirty) continue;
-        const res = await api(`/api/prefs/drafts/${key}`, { text: d.text.slice(0, 20000), attachments: d.att || [], at: d.at, device });
+        const res = await api(`/api/prefs/drafts/${key}`, { text: d.text, attachments: d.att || [], at: d.at, device }).catch((err) => {
+          if (err.status !== 413) throw err;
+          return { here: err.message };
+        });
+        if (res.here) {
+          // For stor til at følge med. Den bliver her i sin fulde længde, og hubben viser hvorfor.
+          if (drafts[key] === d) { d.dirty = false; d.here = res.here; capture(); }
+          continue;
+        }
         learnClock(res.now);
         noteRev(res.rev);
         if (drafts[key] !== d) continue; // skrevet videre imens
-        if (res.ok) { d.dirty = false; continue; }
+        if (res.ok) { d.dirty = false; d.here = ''; continue; }
         // En anden enhed har skrevet senere, og den nyeste vinder. Skriver man her lige nu, bliver skærmen stående,
         // og den næste tast gør ens egen tekst til den nyeste (take venter så længe).
         d.dirty = false;
@@ -173,7 +186,7 @@
   const flush = () => {
     capture();
     for (const [key, d] of Object.entries(drafts)) {
-      if (d.dirty) api(`/api/prefs/drafts/${key}`, { text: d.text.slice(0, 20000), attachments: d.att || [], at: d.at, device }, { keepalive: true }).catch(() => {});
+      if (d.dirty) api(`/api/prefs/drafts/${key}`, { text: d.text, attachments: d.att || [], at: d.at, device }, { keepalive: true }).catch(() => {});
     }
   };
   window.addEventListener('pagehide', flush);
@@ -204,7 +217,8 @@
       let changed = false;
       for (const [key, remote] of Object.entries(data.drafts)) {
         const mine = drafts[key];
-        if (mine && mine.at >= remote.at) continue;
+        // Det, der ikke er sendt op endnu, afgør push(). En kladde, der kun findes her, må aldrig skrives over.
+        if (mine && (mine.dirty || mine.here || mine.at >= remote.at)) continue;
         if (!mine && !remote.text && !remote.attachments?.length) continue;
         changed = take(key, remote) || changed;
       }
@@ -329,7 +343,7 @@
   const others = (chats) => chats.filter((c) => c.running && c.id !== S.activeChatId);
   function paintPill(chats = S.chats) {
     const busy = others(chats);
-    const news = finished.filter((d) => !d.seen && Date.now() - d.at < 600000 && d.id !== S.activeChatId);
+    const news = finished.filter((d) => !d.seen && Date.now() - d.at < 600000 && d.id !== S.activeChatId && !window.__since?.shown()); // så står det på forsidens linje
     const one = news.length === 1 && chats.find((c) => c.id === news[0].id);
     const words = busy.length ? `${busy.length} arbejder` : one ? `${titleOf(one)} er færdig` : news.length ? `${news.length} er færdige` : '';
     // Står den samme samtale allerede på forsidens linje, siges det ikke to gange.
@@ -351,7 +365,7 @@
     const what = live ? (c.doing || 'Arbejder').replace(/[.…]+$/, '') : '';
     return button('husk-row', () => { closeCard(); openChat(c.id); },
       live ? el('i', 'husk-live') : icon('check'),
-      el('span', 'husk-row-text', el('b', '', titleOf(c)), el('small', '', [agentName(c.provider), project].filter(Boolean).join(' · ')), what && el('small', 'husk-doing', what)),
+      el('span', 'husk-row-text', el('b', '', titleOf(c)), el('small', '', [agentName(c.by), project].filter(Boolean).join(' · ')), what && el('small', 'husk-doing', what)),
       el('span', 'husk-time', live ? (c.since ? span(now() - c.since * 1000) : '') : Date.now() - at < 60000 ? 'nu' : `${span(Date.now() - at)} siden`));
   }
   function fillCard(chats = S.chats) {
@@ -394,7 +408,7 @@
   function banner(c) {
     shown?.remove();
     const node = shown = el('div', 'husk-banner',
-      icon('check'), el('span', 'husk-row-text', el('b', '', titleOf(c)), el('small', '', `${agentName(c.provider)} er færdig`)));
+      icon('check'), el('span', 'husk-row-text', el('b', '', titleOf(c)), el('small', '', `${agentName(c.by)} er færdig`)));
     node.setAttribute('role', 'status');
     node.tabIndex = 0;
     let from = null, dy = 0, timer = 0;

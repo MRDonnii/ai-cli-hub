@@ -351,7 +351,7 @@ def _read_from(src: Path, start: int, stop: int | None = None) -> tuple[list[str
         begin = fh.tell()
         raw = fh.read() if stop is None else fh.read(max(0, stop - begin))
     end = raw.rfind(b"\n") + 1
-    lines = [ln.decode("utf-8", errors="replace") for ln in raw[:end].split(b"\n") if any(w in ln for w in (b'"text"', b'"content"', b'"queued_command"', b'"FileChange"', b'"tool_calls"'))]
+    lines = [ln.decode("utf-8", errors="replace") for ln in raw[:end].split(b"\n") if any(w in ln for w in (b'"text"', b'"content"', b'"queued_command"', b'"FileChange"', b'"tool_calls"', b'_call"', b'_call_output"'))]
     return lines, begin + end
 
 
@@ -422,9 +422,10 @@ def _parse_messages(provider: str, lines: list[str], item: dict[str, Any]) -> li
                 results = {str(b.get("tool_use_id")): bool(b.get("is_error")) for b in blocks if b.get("type") == "tool_result"}
                 if results:
                     edit = file_changes.claude_edit(ev.get("toolUseResult"))
-                    msgs.append({"role": "result", "ids": results, "files": {i: [file_changes.summary(edit["p"], [edit])] for i in results} if edit else {}})
+                    done = next((i for i, bad in results.items() if not bad), "")
+                    msgs.append({"role": "result", "ids": results, "files": {done: [file_changes.summary(edit["p"], [edit])]} if edit else {}})
                 raw = _raw_claude_text(m.get("content"))
-                txt = plain_text.clean(raw)
+                txt = plain_text.clean(raw) if etype == "user" else raw.strip()  # agentens tekst står, som den er
                 atts = [*plain_text.files(raw), *media.pictures(blocks)] if etype == "user" else []
                 if (txt or atts) and not plain_text.from_machine(m.get("model") or "", txt):
                     msgs.append({
@@ -473,9 +474,9 @@ def _parse_messages(provider: str, lines: list[str], item: dict[str, Any]) -> li
                 if role in ("user", "assistant"):
                     parts = [str(c.get("text") or "").strip() for c in (p.get("content") or []) if isinstance(c, dict) and c.get("text")]
                     raw = "\n".join(parts)
-                    txt = plain_text.clean(raw)
+                    txt = plain_text.clean(raw) if role == "user" else raw.strip()
                     atts = plain_text.files(raw) if role == "user" else []
-                    if (txt or atts) and not txt.startswith("# AGENTS") and not txt.startswith("<environment"):
+                    if (txt or atts) and not (role == "user" and txt.startswith(("# AGENTS", "<environment"))):
                         msgs.append({
                             **({"attachments": atts} if atts else {}),
                             "id": secrets.token_hex(4),
@@ -603,6 +604,23 @@ def _save_sync(chat: dict[str, Any], changes: dict[str, Any]) -> dict[str, Any]:
         return save_changes(chat["id"], changes) or now
 
 
+def _never_sent(messages: list[dict[str, Any]], source: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Beskeder skrevet i hubben, som aldrig nåede kilden, fx fordi agenten ikke kunne startes, og fejlen under dem."""
+    out: list[dict[str, Any]] = []
+    for i, q in enumerate(messages):
+        if q["role"] != "user" or not q.get("surface") or q["created_at"] < source[0]["created_at"]:
+            continue
+        end = next((n for n in range(i + 1, len(messages)) if messages[n]["role"] == "user"), len(messages))
+        until = max(m["created_at"] for m in messages[i:end])
+        text = q["content"].strip()[:200]
+        if end > i + 1 and not any(
+            q["created_at"] <= s["created_at"] <= until or (s["role"] == "user" and s["created_at"] >= q["created_at"] and text in s["content"])
+            for s in source
+        ):
+            out += messages[i:end]
+    return out
+
+
 def _source_changes(chat: dict[str, Any]) -> dict[str, Any]:
     """Det, der er nyt i kildefilen, uden at gemme noget."""
     from app.chat_manager import is_running
@@ -646,8 +664,9 @@ def _source_changes(chat: dict[str, Any]) -> dict[str, Any]:
         fresh_msgs = [*fresh_msgs, question, cut]  # stoppet, før spørgsmålet nåede at komme med i kilden
     elif cut and asked >= 0 and fresh_msgs[asked]["created_at"] <= cut["created_at"] and sum(len(m["content"]) for m in fresh_msgs[asked + 1:]) < len(cut["content"]):
         fresh_msgs = [*fresh_msgs[:asked + 1], cut]
-    if team:
-        fresh_msgs = sorted([*fresh_msgs, *team], key=lambda m: m.get("created_at") or 0)
+    only_here = [*team, *(m for m in _never_sent(chat.get("messages", []), fresh_msgs) if m not in team and m not in fresh_msgs)]
+    if only_here:
+        fresh_msgs = sorted([*fresh_msgs, *only_here], key=lambda m: m.get("created_at") or 0)
     return {
         "messages": fresh_msgs,
         # Sorteres efter seneste besked. En genstart, der blot rører filen, flytter ikke samtalen.
@@ -684,7 +703,7 @@ def _chat_metas() -> list[dict[str, Any]]:
             hit = _chat_meta.get(key)
             if not hit or hit[0] != st.st_mtime_ns or hit[1] != st.st_size:
                 c = json.loads(f.read_text(encoding="utf-8"))
-                meta = {k: c.get(k) for k in ("id", "title", "custom_title", "project_id", "project_manual", "imported_uid", "source_path", "source_mtime", "sync_hidden", "text_version")}
+                meta = {k: c.get(k) for k in ("id", "title", "custom_title", "project_id", "project_manual", "imported_uid", "source_path", "source_mtime", "sync_hidden", "text_version", "deleted")}
                 meta["uids"] = _chat_owned_uids(c)
                 # Gemt, før de interne tekster blev sorteret fra, eller af en ældre udgave, der skar lange svar over.
                 meta["cut"] = c.get("text_version") != plain_text.VERSION or any(len(str(m.get("content") or "")) == 8000 for m in c.get("messages") or [])
@@ -718,7 +737,7 @@ def auto_sync_latest_to_chats(limit: int = 300) -> dict[str, int]:
             count[provider] = count.get(provider, 0) + 1
             meta = owners.get(uid)
             if meta:
-                if meta["imported_uid"] != uid or is_running(meta["id"]):
+                if meta.get("deleted") or meta["imported_uid"] != uid or is_running(meta["id"]):
                     continue
                 try:
                     mtime = Path(it["source_path"]).stat().st_mtime
@@ -780,6 +799,9 @@ async def _history_sync_loop() -> None:
         try:
             if handover.is_active():
                 await asyncio.to_thread(auto_sync_latest_to_chats)
+                from app import putaway
+
+                await asyncio.to_thread(putaway.purge)
         except Exception as exc:
             print(f"Synkronisering fejlede: {exc!r}", flush=True)
         await asyncio.sleep(5)
@@ -794,6 +816,10 @@ def start_history_sync_loop() -> None:
 def import_history_item(uid: str) -> dict[str, Any]:
     existing = _find_existing_imported_chat(uid)
     if existing:
+        if existing.get("deleted"):  # bedt om fra historikken: hent den frem
+            from app.chat_manager import save_changes
+
+            existing = save_changes(existing["id"], {"deleted": 0}) or {**existing, "deleted": 0}
         return sync_chat_from_disk(existing)
 
     items = {it["uid"]: it for it in get_history_index(force_refresh=False)}

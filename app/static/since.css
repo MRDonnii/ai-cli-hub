@@ -1,0 +1,12 @@
+/* "Siden sidst" */
+.since .u-dot { align-self:flex-start; margin-top:7px; }
+.since .u-dot.new { background:var(--blue, var(--focus)); }
+.since .u-row { min-height:64px; padding-block:12px; }
+.since .u-s { margin-top:1px; color:var(--muted); }
+.since { display:flex; flex-direction:column; gap:20px; }
+.since .u-group { margin:0; }
+.since-line::before { content:""; flex:none; width:8px; height:8px; border-radius:50%; background:var(--blue, var(--focus)); }
+.since-line svg { display:none; }
+.sh-starters .since-line { color:var(--text); }
+.sh-starters .since-line > span:last-child { max-width:300px; }
+.since-when { flex:none; color:var(--faint); font-size:13px; }

@@ -29,8 +29,9 @@
     mcp: '<rect x="4" y="12.500" width="7.500" height="7.500" rx="1.500"/><rect x="4" y="5" width="7.500" height="7.500" rx="1.500"/><rect x="11.500" y="12.500" width="7.500" height="7.500" rx="1.500"/><rect x="14.500" y="4" width="6" height="6" rx="1.500"/>',
     screen: '<rect x="3.500" y="5" width="17" height="11.500" rx="2"/><path d="M9 20h6M12 16.500V20"/>',
     team: '<circle cx="9" cy="8.500" r="3"/><path d="M3.500 19c.6-3.400 2.700-5 5.500-5s4.900 1.600 5.500 5M15.500 5.800a3 3 0 0 1 0 5.400M17 14.300c1.900.6 3.100 2.200 3.500 4.700"/>',
-    compare: '<rect x="4" y="5" width="6.500" height="14" rx="1.800"/><rect x="13.500" y="5" width="6.500" height="14" rx="1.800"/>',
+    all: '<circle cx="6.2" cy="7" r="2.300"/><circle cx="17.8" cy="7" r="2.300"/><circle cx="12" cy="17.500" r="2.300"/><path d="M8.500 7h7M7.400 9l3.400 6.400M16.600 9l-3.400 6.400"/>',
     edit: '<path d="m4.500 19.500 1-4L16 5l3 3L8.500 18.500z"/>',
+    archive: '<path d="M4 5h16v4H4zM5.5 9v10h13V9M10 13h4"/>',
     trash: '<path d="M5 7h14M9.500 7V5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v2M7 7l.8 11.200a2 2 0 0 0 2 1.800h4.400a2 2 0 0 0 2-1.800L17 7"/>',
     folder: '<path d="M3.500 7.500a2 2 0 0 1 2-2h4l2 2.500h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/>',
     terminal: '<path d="m6 8 4 4-4 4M12.500 16.500h6"/>',
@@ -108,25 +109,9 @@
     if (days === 1) return 'i går';
     return then.toLocaleDateString('da-DK', days < 7 ? { weekday: 'long' } : { day: 'numeric', month: 'short' });
   }
-  const statusOf = (c) => (busy(c) ? 'Svarer' : fresh(c) ? 'Nyt svar' : draftOf(c) ? `Kladde: ${draftOf(c)}` : ago(c.updated_at));
+  const newsOf = (c) => { const w = window.__since?.word(c) || 'nyt svar'; return w[0].toUpperCase() + w.slice(1); };
+  const statusOf = (c) => (busy(c) ? 'Svarer' : fresh(c) ? newsOf(c) : draftOf(c) ? `Kladde: ${draftOf(c)}` : ago(c.updated_at));
   const chatItem = (c) => ({ icon: kindOf(c), text: titleOf(c), sub: statusOf(c), dot: fresh(c), live: busy(c), run: () => openChat(c.id) });
-
-  // Svar, der er blevet færdige, mens appen var lukket, skal også have en blå prik.
-  let waiting = {};
-  try { waiting = JSON.parse(localStorage.getItem('aihub_waiting') || '{}'); } catch {}
-  function watchAnswers() {
-    const before = JSON.stringify(waiting);
-    for (const c of state.chats) {
-      if (c.id === state.activeChatId && !document.hidden && !busy(c)) delete waiting[c.id];
-      else if (busy(c)) waiting[c.id] = c.message_count;
-      else if (c.id in waiting) {
-        if (c.message_count > waiting[c.id]) state.unreadChatIds.add(c.id);
-        delete waiting[c.id];
-      }
-    }
-    const now = JSON.stringify(waiting);
-    if (now !== before) try { localStorage.setItem('aihub_waiting', now); } catch {}
-  }
 
   // --- Lag: alt, der kan lukkes med tilbage-stryg. Browserens historik følger antallet af åbne lag. ---
   const overlays = [];
@@ -198,7 +183,7 @@
   let leaving = false;
   let lastActive = null;
 
-  const activeRow = () => state.chats.find((c) => c.id === state.activeChatId);
+  const activeRow = () => state.chats.find((c) => c.id === state.activeChatId) || state.activeChat;
   const talking = () => Boolean(state.activeChatId && (state.activeChat?.messages?.length || state.activeRuns[state.activeChatId] || state.activeChat?.queue?.length));
   function where() {
     const open = document.querySelector('.main > .view.active')?.id.slice(5) || 'chat';
@@ -301,8 +286,20 @@
         homeProj.append(svg('projects'), el('span', '', proj.name), off);
       }
     }
-    // Én rolig linje: det, der svares på nu, et nyt svar, eller det, man sidst var i gang med.
+    // Én rolig linje: det, der er sket siden sidst, det, der svares på nu, et nyt svar, eller det, man sidst var i gang med.
     const all = listed();
+    const news = proj ? '' : window.__since?.line();
+    resume.classList.toggle('since-line', Boolean(news));
+    if (news) {
+      resume.hidden = false;
+      if (resume.dataset.key === news) return;
+      resume.dataset.key = news;
+      resume.dataset.id = '';
+      resume.classList.remove('from');
+      resume.replaceChildren(el('span', 'mb-resume-t', news));
+      resume.onclick = () => window.__since.open();
+      return;
+    }
     // Har man lige siddet ved en anden enhed, er det den samtale, man vil videre med.
     const from = proj ? null : window.__husk?.elsewhere();
     const c = proj ? null : from?.chat || all.find(busy) || all.find(fresh) || all.find((x) => Date.now() / 1000 - x.updated_at < 86400);
@@ -314,7 +311,7 @@
     resume.classList.toggle('from', Boolean(from));
     resume.dataset.id = c.id;
     if (from) resume.replaceChildren(svg(from.icon), el('span', 'mb-resume-s', `Fortsæt fra ${from.kind}:`), el('span', 'mb-resume-t', titleOf(c)));
-    else resume.replaceChildren(busy(c) ? star() : fresh(c) ? el('i', 'mb-dot') : svg(kindOf(c)), el('span', 'mb-resume-t', titleOf(c)), el('span', 'mb-resume-s', busy(c) ? 'svarer nu' : fresh(c) ? 'nyt svar' : ago(c.updated_at)));
+    else resume.replaceChildren(busy(c) ? star() : fresh(c) ? el('i', 'mb-dot') : svg(kindOf(c)), el('span', 'mb-resume-t', titleOf(c)), el('span', 'mb-resume-s', busy(c) ? 'svarer nu' : fresh(c) ? newsOf(c).toLowerCase() : ago(c.updated_at)));
     resume.onclick = () => openChat(c.id);
   }
 
@@ -358,7 +355,6 @@
       lastActive = state.activeChatId;
       if (lastActive && !talking() && !pending) tab = 'chat'; // en ny, tom samtale er forsiden
     }
-    watchAnswers();
     const next = where();
     paintGhost();
     if (next !== shown || tab !== shownTab) go2(next);
@@ -577,28 +573,22 @@
     card({
       dim: 'soft', origin: '100% 0', place: under(anchor, 'right'),
       items: [
+        { icon: 'search', text: 'Find i samtalen', run: () => window.__find.open() },
         { icon: 'edit', text: 'Omdøb', run: () => window.__renameChat(c.id) },
         { icon: 'projects', text: 'Flyt til projekt', run: () => projectPicker(c) },
         '-',
         agent && { icon: 'file', text: 'Filer og ændringer', run: () => $('chat-git-toggle').click() },
         agent && { icon: 'terminal', text: 'Åbn i terminal', run: () => $('chat-open-term-btn').click() },
         { icon: 'meter', text: 'Forbrug lige nu', run: usageSheet },
-        { icon: 'save', text: 'Gem som fil', run: () => $('chat-export-btn').click() },
+        { icon: 'save', text: 'Hent samtalen', run: () => window.__away.save(c.id) },
         '-',
+        archiveItem(c),
         removeItem(c),
       ],
     });
   }
-  const removeItem = (c) => ({
-    icon: 'trash', text: 'Slet samtalen', danger: true, keep: true,
-    run: (b) => {
-      if (!b.dataset.sure) { b.dataset.sure = '1'; b.querySelector('.mb-item-t').textContent = 'Tryk igen for at slette'; return; }
-      closeAll();
-      const mine = c.id === state.activeChatId;
-      if (mine) leave();
-      window.__deleteChat(c.id).catch(() => note('Samtalen kunne ikke slettes. Prøv igen.'));
-    },
-  });
+  const archiveItem = (c) => ({ icon: 'archive', text: window.__away.archived(c) ? 'Hent frem fra arkivet' : 'Arkivér', run: () => window.__away.toggle(c) });
+  const removeItem = (c) => ({ icon: 'trash', text: 'Slet samtalen', danger: true, run: () => window.__away.remove(c) });
 
   // Menuen bag + vokser ud af skrivefeltet
   const files = $('chat-file-input');
@@ -614,8 +604,7 @@
       { icon: 'back', text: 'Tilbage', keep: true, run: () => me.fill(first) }, '-',
       !pc.classList.contains('hidden') && { icon: 'screen', text: 'Billede af din pc', run: () => pc.click() },
 { icon: 'meter', text: 'Forbrug lige nu', run: usageSheet },
-      agent && { icon: 'team', text: 'Flere agenter på opgaven', run: () => $('chat-team-btn').click() },
-      agent && { icon: 'compare', text: 'Sammenlign to agenter', run: () => $('chat-compare-btn').click() },
+      agent && { icon: 'team', text: 'Flere agenter på opgaven', run: () => window.__raad.openTeam() },
     ];
     const first = [
       { icon: 'camera', text: 'Kamera', run: () => pickFiles('image/*', true) },
@@ -625,6 +614,7 @@
       '-',
       { icon: 'mcp', text: 'Forbindelser', run: connections },
       { icon: 'skills', text: 'Skills', run: skillSheet },
+      { icon: 'all', text: 'Spørg alle', run: () => window.__raad.openAsk() },
       { icon: 'more', text: 'Mere', keep: true, run: () => me.fill(more) },
     ];
     const me = card({
@@ -804,12 +794,10 @@
     const me = sheet({
       title: titleOf(c),
       body: group('', row({ icon: 'chat', text: 'Åbn', run: () => { me.close(); openChat(c.id); } }), row({ icon: 'edit', text: 'Omdøb', run: () => { me.close(); window.__renameChat(c.id); } }),
-        row({ icon: 'projects', text: 'Flyt til projekt', run: () => { me.close(); projectPicker(c); } }), row({ icon: 'trash', text: 'Slet samtalen', danger: true, run: (b) => {
-          if (!b.dataset.sure) { b.dataset.sure = '1'; b.querySelector('.mb-row-t').textContent = 'Tryk igen for at slette'; return; }
-          me.close();
-          if (c.id === state.activeChatId) leave(true);
-          window.__deleteChat(c.id).then(paintSide, () => note('Samtalen kunne ikke slettes. Prøv igen.'));
-        } })),
+        row({ icon: 'projects', text: 'Flyt til projekt', run: () => { me.close(); projectPicker(c); } }),
+        row({ icon: 'save', text: 'Hent samtalen', run: () => { me.close(); window.__away.save(c.id); } }),
+        row({ icon: 'archive', text: 'Arkivér', run: () => { me.close(); window.__away.archive(c).then(paintSide); } }),
+        row({ icon: 'trash', text: 'Slet samtalen', danger: true, run: () => { me.close(); window.__away.remove(c).then(paintSide); } })),
     });
   }
 
@@ -1112,7 +1100,7 @@
     if (key === sideKey) return;
     sideKey = key;
     sideList.replaceChildren(
-      el('div', 'mb-group', el('h3', '', 'Seneste'), ...show.map(sideChat), !sideAll && all.length > 5 && row({ text: 'Vis flere', quiet: true, run: () => { sideAll = true; paintSide(); } })),
+      el('div', 'mb-group', el('h3', '', 'Seneste'), ...show.map(sideChat), !sideAll && all.length > 5 && row({ text: 'Vis flere', quiet: true, run: () => { sideAll = true; paintSide(); } }), row({ icon: 'archive', text: 'Arkiverede', quiet: true, run: () => { closeSide(); window.__away.open(); } })),
       el('div', 'mb-group', el('h3', '', 'Projekter'), ...projectsByUse().slice(0, 4).map((p) => row({ icon: 'projects', color: colorOf(p), text: p.name, run: () => { closeSide(); openProject(p.id); } })), projects.length > 4 && row({ text: 'Vis alle', quiet: true, run: () => { closeSide(); go('projects'); } })),
       el('div', 'mb-group', el('h3', '', 'Sider'), ...PAGES.map(pageRow), row({ icon: 'exit', text: 'Log ud', run: () => { closeSide(true); $('logout-btn').click(); } })),
     );

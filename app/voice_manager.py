@@ -83,8 +83,8 @@ def transcribe_audio_bytes(data: bytes, filename: str = "voice.webm", language: 
     tmp_path: str | None = None
     try:
         with tempfile.NamedTemporaryFile(prefix="aihub-voice-", suffix=ext, delete=False) as tf:
+            tmp_path = tf.name  # kendes før der skrives, så filen også ryddes op, når disken er fuld
             tf.write(data)
-            tmp_path = tf.name
 
         lang = (language or "da").strip().lower() or None
         if lang == "auto":

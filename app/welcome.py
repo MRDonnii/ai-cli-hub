@@ -6,7 +6,9 @@ import os
 import re
 import shlex
 import subprocess
+import threading
 import time
+from collections import defaultdict
 from pathlib import Path
 from typing import Any, Literal
 
@@ -28,6 +30,7 @@ INSTALL = {
 }
 ENDED = "[Session afsluttet"  # skrives af session_manager, når programmet er færdigt
 MAX_AGE = 900
+_locks: defaultdict[str, threading.Lock] = defaultdict(threading.Lock)  # ét "find eller opret" ad gangen pr. konto
 _done = False
 
 router = APIRouter()
@@ -80,10 +83,6 @@ def _account(account_id: str) -> dict[str, Any]:
     return acc
 
 
-def _title(acc: dict[str, Any]) -> str:
-    return f"Login · {acc['name']}"
-
-
 def _screen(sid: str) -> str:
     # -J samler en adresse, der er brudt over flere linjer
     out = subprocess.run(["tmux", "capture-pane", "-J", "-p", "-S", "-200", "-t", f"={PREFIX}{sid}:"], capture_output=True, text=True)
@@ -91,27 +90,33 @@ def _screen(sid: str) -> str:
 
 
 def _session(acc: dict[str, Any], sid: str) -> dict[str, Any]:
-    found = next((s for s in list_sessions() if s["id"] == sid and s["kind"] == "login" and s["title"] == _title(acc)), None)
+    found = next((s for s in list_sessions() if s["id"] == sid and s["kind"] == "login" and s["account"] == acc["id"]), None)
     if not found:
         raise HTTPException(status_code=404, detail="Loginnet er lukket. Prøv igen.")
     return found
 
 
+class LoginBody(BaseModel):
+    restart: bool = False  # "Prøv igen": det login, der gik i stå, skal ikke bruges igen
+
+
 @router.post("/api/accounts/{account_id}/login")
-def api_account_login(account_id: str, _user: str = Depends(get_current_user)):
+def api_account_login(account_id: str, body: LoginBody | None = None, _user: str = Depends(get_current_user)):
     acc = _account(account_id)
-    session = None
-    # Et login, der allerede venter, bruges igen, så en kode fra den side, man lige har åbnet, stadig passer.
-    for old in [s for s in list_sessions() if s["kind"] == "login" and s["title"] == _title(acc)]:
-        if session is None and time.time() - old["created_at"] < MAX_AGE and ENDED not in _screen(old["id"]):
-            session = old
-        else:
-            kill_session(old["id"])
-    if session is None:
-        command = acc["login_cmd"]
-        if acc["cli"] in INSTALL and not _find_bin(acc["cli"]):
-            command = f"echo {shlex.quote('Henter programmet …')}; {INSTALL[acc['cli']]} && hash -r && {{ {command}; }}"
-        session = create_session(preset="bash", cwd=str(HOME), title=_title(acc), custom_cmd=command, kind="login")
+    with _locks[acc["id"]]:
+        session = None
+        # Et login, der allerede venter, bruges igen, så en kode fra den side, man lige har åbnet, stadig passer.
+        for old in [s for s in list_sessions() if s["kind"] == "login" and s["account"] == acc["id"]]:
+            if session is None and not (body and body.restart) and time.time() - old["created_at"] < MAX_AGE and ENDED not in _screen(old["id"]):
+                session = old
+            else:
+                kill_session(old["id"])
+        if session is None:
+            command = acc["login_cmd"]
+            if acc["cli"] in INSTALL and not _find_bin(acc["cli"]):
+                command = f"echo {shlex.quote('Henter programmet …')}; {INSTALL[acc['cli']]} && hash -r && {{ {command}; }}"
+            session = create_session(preset="bash", cwd=str(HOME), title=f"Login · {acc['name']}", custom_cmd=command,
+                                     kind="login", account=acc["id"])
     return {"session": session}
 
 
@@ -141,6 +146,7 @@ def api_login_code(account_id: str, sid: str, body: CodeBody, _user: str = Depen
     if ENDED in _screen(sid):  # her venter en kommandolinje og ikke et login
         raise HTTPException(status_code=409, detail="Loginnet er lukket. Prøv igen.")
     target = f"={PREFIX}{sid}:"
-    subprocess.run(["tmux", "send-keys", "-t", target, "-l", "--", code], capture_output=True)
-    subprocess.run(["tmux", "send-keys", "-t", target, "Enter"], capture_output=True)
+    for keys in (["-l", "--", code], ["Enter"]):
+        if subprocess.run(["tmux", "send-keys", "-t", target, *keys], capture_output=True).returncode:
+            raise HTTPException(status_code=409, detail="Loginnet er lukket. Prøv igen.")
     return {"ok": True}

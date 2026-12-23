@@ -160,9 +160,9 @@
         }
         next = n;
       });
-      if (all && hunks.length && next <= all.length && data.text !== '') out.push({ from: next, to: all.length, lines: all, last: true, lang, state });
+      if (all && !data.cut && hunks.length && next <= all.length && data.text !== '') out.push({ from: next, to: all.length, lines: all, last: true, lang, state });
     });
-    if (data.cut) out.push(`<p class="chg-say">Resten, ${nr(data.cut)} linjer, vises ikke her.</p>`);
+    if (data.cut) out.push(`<p class="chg-say">Resten, ${nr(data.cut)} ${data.cut === 1 ? 'linje' : 'linjer'}, vises ikke her.</p>`);
     return out;
   }
   function gapNode({ from, to, lines, last, lang, state }) {
@@ -253,7 +253,7 @@
         : info.commands ? (info.repo ? 'Har agenten ændret filer med en kommando, står de kun under Hele projektet.' : 'Har agenten ændret filer med en kommando, vises de ikke her.') : '';
       scroll.replaceChildren(...files.map((f) => f.el),
         ...(files.length ? [] : [say(project() && !info.repo ? note : project() ? 'Alt i projektet er gemt. Der er ingen nye ændringer.' : 'Svaret har ikke ændret nogen filer.')]),
-        ...(info.more ? [say(`${nr(info.more)} filer mere vises ikke her.`)] : []), ...(note && files.length ? [say(note)] : []));
+        ...(info.more ? [say(`${nr(info.more)} ${info.more === 1 ? 'fil' : 'filer'} mere vises ikke her.`)] : []), ...(note && files.length ? [say(note)] : []));
       nav.hidden = files.length < 2;
       const aim = files.find((f) => f.p === src.file);
       const small = files.length <= 6 && (total ? total.a + total.d : 0) <= 400;

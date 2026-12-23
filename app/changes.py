@@ -5,12 +5,14 @@ skriver, hvad der blev byttet ud. Sammen med filen, som den så ud lige efter, g
 from __future__ import annotations
 
 import asyncio
+import errno
 import gzip
 import hashlib
 import json
 import os
 import re
 import secrets
+import stat
 import subprocess
 import tempfile
 import time
@@ -38,11 +40,13 @@ HIDDEN = "Skjulte filer kan indeholde adgangskoder, så indholdet vises ikke."
 UNSEEN = "Ændringen kan ikke vises. Agenten fortalte kun, at filen blev ændret, ikke hvad der blev ændret."
 OLD = "Ændringen kan ikke vises. Svaret er fra før, hubben begyndte at gemme ændringer."
 GONE = "Ændringen kan ikke vises. Den er ikke gemt længere."
+BRIEF = "Filen blev lavet og slettet igen i det samme svar."
 BINARY = "Filen er ikke tekst, så ændringen kan ikke vises."
 BIG = "Filen er for stor til at vise ændringen."
 
 # En ændring af én fil: p (sti), k (add, update, delete, write = skrevet forfra), og det, man ved om den: before og after (None = filen fandtes
-# ikke), h (stykker med linjenumre), swap (tekst byttet ud, [før, efter]), snap (filen, da agenten gik i gang), from (gammelt navn).
+# ikke), h (stykker med linjenumre), swap (tekst byttet ud, [før, efter]), snap (filen, da agenten gik i gang), from (gammelt navn), mode (den
+# slettede fils rettigheder).
 Edit = dict[str, Any]
 Hunk = dict[str, Any]  # o og n = første linje før og efter, r = linjer med " ", "+" eller "-" foran
 
@@ -265,8 +269,8 @@ def resolve(edits: list[Edit], now: Edit) -> list[Edit]:
             e["after"] = now["after"]
         if "before" not in e and isinstance(e.get("after"), str) and (before := _back(e)) is not None:
             e["before"] = before
-        # Filen fra lige før er kun til at stole på, når den er anderledes end bagefter og ikke er halvt skrevet.
-        if "before" not in e and "snap" in e and "after" in e and e["snap"] != e["after"] and e["snap"] != "":
+        # Filen fra lige før er kun til at stole på, når den er anderledes end bagefter.
+        if "before" not in e and "snap" in e and "after" in e and e["snap"] != e["after"]:
             e["before"] = e["snap"]
         now = {"after": e["before"]} if "before" in e else {}
         out.append(e)
@@ -278,6 +282,11 @@ def whole(edits: list[Edit]) -> bool:
     return all("before" in e and "after" in e for e in edits) and all(a["after"] == b["before"] for a, b in zip(edits, edits[1:]))
 
 
+def brief(edits: list[Edit]) -> bool:
+    """Filen fandtes hverken før eller efter."""
+    return len(edits) == 1 and edits[0].get("before", "") is None and edits[0].get("after", "") is None
+
+
 def merge(edits: list[Edit]) -> list[Edit]:
     first, last = edits[0], edits[-1]
     if not whole(edits):
@@ -285,6 +294,8 @@ def merge(edits: list[Edit]) -> list[Edit]:
     one = {"p": last["p"], "k": "update", "before": first["before"], "after": last["after"]}
     if moved := next((e["from"] for e in edits if e.get("from")), ""):
         one["from"] = moved
+    if one["after"] is None and "mode" in last:
+        one["mode"] = last["mode"]
     one["k"] = "add" if one["before"] is None else "delete" if one["after"] is None else "update"
     return [one]
 
@@ -380,7 +391,17 @@ class Recorder:
             return {"why": str(exc)}
 
     def _start(self, key: str, paths: Iterable[str]) -> None:
-        self.snaps[key] = {p: self._snap(p) for p in paths if p}
+        snaps = self.snaps[key] = {p: self._snap(p) for p in paths if p}
+        for path, snap in snaps.items():
+            if snap.get("after") is None:
+                continue
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            if snap["after"] == "" and st.st_mtime > self.began - 2:
+                del snap["after"]  # agenten kan være ved at skrive den
+            snap["mode"] = stat.S_IMODE(st.st_mode)
 
     def _add(self, edits: list[Edit], key: str = "") -> None:
         for e in edits:
@@ -388,6 +409,8 @@ class Recorder:
             snap = self.snaps.get(key, {}).get(e["p"], {})
             if "after" in snap and "before" not in e:
                 e["snap"] = snap["after"]
+            if "mode" in snap and e["k"] == "delete":
+                e["mode"] = snap["mode"]
             self.now[e["p"]] = self._snap(e["p"])
             self.dirty.add(e["p"])
         self.snaps.pop(key, None)
@@ -461,6 +484,11 @@ class Recorder:
         for path in [p for p in groups if p in self.dirty]:
             now = self.now.get(path, {})
             edits = merge(resolve(groups[path], now if "after" in now else {}))
+            self.unsaved = True
+            if brief(edits):
+                self.kept.pop(path, None)
+                self.files.pop(path, None)
+                continue
             used = sum(len(e.get(k) or "") for kept in self.kept.values() for e in kept["edits"] for k in ("before", "after"))
             why = now["why"] if now.get("why") in (OUTSIDE, HIDDEN) else BIG if used > MAX_ANSWER else ""
             if not why and all(shown(e) is None for e in edits):
@@ -469,7 +497,6 @@ class Recorder:
                 edits = [{"p": path, "k": edits[-1]["k"]}]
             self.kept[path] = {"edits": [{k: v for k, v in e.items() if k != "snap"} for e in edits], "why": why}
             self.files[path] = summary(path, edits, why)
-            self.unsaved = True
         self.dirty.clear()
 
     def saved(self) -> dict[str, Any]:
@@ -477,7 +504,7 @@ class Recorder:
         try:
             if self.waiting:
                 self._settle()
-            if self.unsaved:
+            if self.unsaved and (self.files or self.id):
                 self.id = self.id or f"{time.strftime('%y%m%d')}-{secrets.token_hex(6)}"
                 write(self.id, {"cwd": self.cwd, "files": self.kept})
                 self.unsaved = False
@@ -665,6 +692,8 @@ def answer(chat: dict[str, Any], message_ids: list[str]) -> dict[str, dict[str, 
     for path, entry in ordered.items():
         if not entry["why"] and not allowed(path, cwd):
             entry.update(why=refusal(path))
+        if not entry["why"] and brief(entry["edits"]):
+            entry.update(why=BRIEF)
         if not entry["why"] and all(shown(e) is None for e in entry["edits"]):
             entry.update(why=UNSEEN)
     return ordered
@@ -683,6 +712,8 @@ def mark(text: str | None) -> str:
 def undo_state(path: str, entry: dict[str, Any], cwd: str) -> tuple[str, str]:
     """Kan ændringen fortrydes? ("ja" | "gjort" | "nej", forklaring)"""
     edits, file = entry["edits"], allowed(path, cwd)
+    if entry["why"] == BRIEF:
+        return "nej", "Filen fandtes heller ikke før svaret."
     if entry["why"]:
         return "nej", "Hubben ved ikke, hvordan filen så ud før."
     if not file:
@@ -691,6 +722,8 @@ def undo_state(path: str, entry: dict[str, Any], cwd: str) -> tuple[str, str]:
         return "nej", "Filen blev også ændret af noget andet, mens agenten arbejdede. Den kan ikke sættes tilbage uden at miste det."
     if "before" not in edits[0] or "after" not in edits[0]:
         return "nej", "Hubben ved ikke, hvordan hele filen så ud før."
+    if edits[0]["before"] == edits[0]["after"]:
+        return "nej", "Filen endte, som den var før."
     if edits[0].get("from"):
         return "nej", "Filen har også fået et nyt navn. Bed agenten om at sætte den tilbage."
     if Path(path).is_symlink():
@@ -706,31 +739,121 @@ def undo_state(path: str, entry: dict[str, Any], cwd: str) -> tuple[str, str]:
     return "nej", "Filen findes ikke længere." if now is None else "Filen er ændret igen, siden agenten var færdig. Den kan ikke sættes tilbage uden at miste det nye."
 
 
+CHANGED = "Filen er lige blevet ændret af noget andet."
+
+
+def _still(name: str, folder: int, now: bytes) -> None:
+    """Indholdet skal være det, der blev vist. En genvej følges ikke."""
+    try:
+        with open(os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=folder), "rb") as fh:
+            same = fh.read(len(now) + 1) == now
+    except FileNotFoundError:
+        same = False
+    if not same:
+        raise ValueError(CHANGED)
+
+
+def _create(name: str, folder: int, text: bytes, mode: int | None) -> None:
+    """En slettet fil kommer igen. Er der kommet en anden med samme navn, røres den ikke."""
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666 if mode is None else 0o600, dir_fd=folder)
+    try:
+        with open(fd, "wb") as fh:
+            fh.write(text)
+            fh.flush()
+            if mode is not None:
+                os.fchmod(fd, mode & 0o777)
+    except OSError:
+        os.unlink(name, dir_fd=folder)
+        raise
+
+
+def _copy_rights(old: int, new: int) -> None:
+    """Ejer, adgangslister og rettigheder. Fejler, hvis de ikke kan blive de samme."""
+    st, st_new = os.fstat(old), os.fstat(new)
+    if (st.st_uid, st.st_gid) != (st_new.st_uid, st_new.st_gid):
+        os.fchown(new, st.st_uid, st.st_gid)
+    try:
+        attrs = os.listxattr(old)
+    except OSError:  # drevet kender dem ikke
+        attrs = []
+    for attr in attrs:
+        os.setxattr(new, attr, os.getxattr(old, attr))
+    os.fchmod(new, stat.S_IMODE(st.st_mode))
+
+
+def _swap(name: str, folder: int, now: bytes, before: bytes) -> None:
+    """Den gamle tekst skrives færdig i en ny fil ved siden af, som så tager navnet på én gang."""
+    tmp = f".aihub-{secrets.token_hex(8)}.ny"
+    # Åbnes også til at skrive, så en skrivebeskyttet fil forbliver beskyttet.
+    with open(os.open(name, os.O_RDWR | os.O_NOFOLLOW, dir_fd=folder), "r+b", buffering=0) as old:
+        try:
+            if os.fstat(old.fileno()).st_nlink > 1:
+                raise PermissionError(errno.EPERM, "Filen har flere navne")
+            with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=folder), "wb") as fh:
+                fh.write(before)
+                fh.flush()
+                _copy_rights(old.fileno(), fh.fileno())
+                os.fsync(fh.fileno())
+            _still(name, folder, now)
+            os.replace(tmp, name, src_dir_fd=folder, dst_dir_fd=folder)
+        except OSError as exc:
+            if exc.errno not in (errno.EPERM, errno.EACCES, errno.ENOTSUP):
+                raise
+            # Ejeren kan ikke bevares i en ny fil, eller mappen er låst. Så rettes der i selve filen.
+            _still(name, folder, now)
+            _overwrite(old, now, before)
+        finally:
+            try:
+                os.unlink(tmp, dir_fd=folder)
+            except FileNotFoundError:
+                pass
+
+
+def _overwrite(fh: Any, now: bytes, before: bytes) -> None:
+    """Pladsen sikres først, og går det galt undervejs, kommer det, der stod, tilbage."""
+    def put(text: bytes) -> None:
+        at = 0
+        while at < len(text):
+            at += os.pwrite(fh.fileno(), text[at:], at)
+        os.ftruncate(fh.fileno(), len(text))
+
+    try:
+        if len(before) > len(now):
+            os.posix_fallocate(fh.fileno(), 0, len(before))
+        put(before)
+    except OSError:
+        put(now)
+        raise
+
+
 def undo(path: str, entry: dict[str, Any], cwd: str, seen: str) -> None:
-    """Sætter én fil tilbage. Den læses igen i samme åndedrag, som der skrives, så andres ændringer aldrig bliver overskrevet."""
+    """Sætter én fil tilbage. Den læses igen, lige før den skiftes ud, så andres ændringer ikke bliver overskrevet."""
     state, why = undo_state(path, entry, cwd)
     if state != "ja":
         raise ValueError(why)
     edit, file = entry["edits"][0], allowed(path, cwd)
     if mark(edit["after"]) != seen or not file:
         raise ValueError("Det viste er ikke længere det nyeste. Luk visningen, og åbn den igen.")
-    before = None if edit["before"] is None else edit["before"].encode("utf-8")
+    now, before = (None if edit[k] is None else edit[k].encode("utf-8") for k in ("after", "before"))
     try:
-        if edit["after"] is None:
-            with file.open("xb") as fh:
-                fh.write(before or b"")
-            return
-        with file.open("r+b") as fh:
-            if fh.read() != edit["after"].encode("utf-8"):
-                raise ValueError("Filen er lige blevet ændret af noget andet.")
-            if before is None:
-                file.unlink()
-                return
-            fh.seek(0)
-            fh.write(before)
-            fh.truncate()
+        folder = os.open(file.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            # Er mappen i mellemtiden blevet en genvej til et andet sted, peger den ikke længere på sig selv.
+            if os.readlink(f"/proc/self/fd/{folder}") != str(file.parent):
+                raise ValueError(CHANGED)
+            if now is None:
+                _create(file.name, folder, before, edit.get("mode"))
+            elif before is None:
+                _still(file.name, folder, now)
+                os.unlink(file.name, dir_fd=folder)
+            else:
+                _swap(file.name, folder, now, before)
+        finally:
+            os.close(folder)
     except OSError as exc:
-        raise ValueError("Filen kan ikke skrives. Hubben har ikke lov til at ændre den." if isinstance(exc, PermissionError) else f"Filen kunne ikke sættes tilbage: {exc.strerror}") from exc
+        say = {errno.EACCES: "Filen kan ikke skrives. Hubben har ikke lov til at ændre den.", errno.ENOSPC: "Der er ikke plads på drevet. Filen er ikke ændret.", errno.EEXIST: CHANGED, errno.ELOOP: CHANGED}
+        say[errno.EPERM], say[errno.EDQUOT] = say[errno.EACCES], say[errno.ENOSPC]
+        raise ValueError(say.get(exc.errno) or f"Filen kunne ikke sættes tilbage: {exc.strerror}") from exc
 
 
 # --- Til siden ---
@@ -790,7 +913,7 @@ async def api_answer(chat: str, m: str, _user: str = Depends(get_current_user)):
         cwd = str(c.get("cwd") or "")
         files = answer(c, m.split(","))
         ran = any(s.get("kind") == "command" for x in c.get("messages") or () if x.get("id") in m.split(",") for p in x.get("parts") or ({"steps": x.get("work")},) for s in p.get("steps") or ())
-        return {"cwd": cwd, "repo": in_repo(cwd), "commands": ran, "files": [{**summary(p, e["edits"], e["why"]), "why": e["why"]} for p, e in list(files.items())[:MAX_FILES]]}
+        return {"cwd": cwd, "repo": in_repo(cwd), "commands": ran, "more": max(0, len(files) - MAX_FILES), "files": [{**summary(p, e["edits"], e["why"]), "why": e["why"]} for p, e in list(files.items())[:MAX_FILES]]}
 
     return await asyncio.to_thread(work)
 
@@ -890,6 +1013,8 @@ def project_file(cwd: str, path: str) -> dict[str, Any]:
         before = None if old is None else text_of(old)
         if before is None and after is None:
             raise Unreadable("Filen findes ikke længere.")
+        if before == after and (mode := re.search(rb"mode change \d+ => \d{3}(\d)", _git(cwd, "--literal-pathspecs", "diff", "HEAD", "--summary", "--no-renames", "--no-ext-diff", "--no-textconv", "--", path) or b"")):
+            raise Unreadable(f"Filen kan {'nu' if int(mode[1]) & 1 else 'ikke længere'} køres som et program. Indholdet er det samme.")
     except Unreadable as exc:
         return view([{"p": path, "k": "update"}], str(exc))
     return view([{"p": path, "k": "update", "before": before, "after": after}])

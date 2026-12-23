@@ -18,7 +18,8 @@ from app.media import DATA_DIR, KINDS, describe, locate
 
 CHATS_DIR = DATA_DIR / "chats"
 INDEX_FILE = DATA_DIR / "gallery.json"
-VERSION = 1
+VERSION = 2
+WAIT = 7 * 86400  # så længe holdes der øje med en fil, der er nævnt, men ikke findes endnu
 ALL_KINDS = {**KINDS, ".md": "text"}
 GROUPS = {"image": "image", "html": "page", "svg": "diagram", "mermaid": "diagram"}  # resten er dokumenter
 MAX_CODE = 400_000
@@ -93,10 +94,16 @@ def _start(path: Path, size: int = 4000) -> str:
         return f.read(size)
 
 
-def _made_in(chat: dict[str, Any]) -> list[dict[str, Any]]:
+def _item(file: dict[str, Any], at: int) -> dict[str, Any]:
+    return {**file, "id": hashlib.sha256(file["path"].encode()).hexdigest()[:20], "at": min(at, file["mtime"]) or at}
+
+
+def _made_in(chat: dict[str, Any]) -> dict[str, Any]:
+    """Det, der er lavet i samtalen, og de filer, der kun er nævnt endnu (wait)."""
     messages, cwd = chat.get("messages") or [], str(chat.get("cwd") or "")
     begun = min([int(chat.get("created_at") or 0), *(int(m["created_at"]) for m in messages if m.get("created_at"))])
     found: dict[str, dict[str, Any]] = {}
+    wait: dict[str, int] = {}
     for m in messages:
         if m.get("role") != "assistant":
             continue
@@ -110,9 +117,22 @@ def _made_in(chat: dict[str, Any]) -> list[dict[str, Any]]:
             file = _file(name, cwd)
             # En fil, der er ældre end samtalen, er kun nævnt og ikke lavet her.
             if file and (name in own or file["mtime"] >= begun - 120):
-                key = hashlib.sha256(file["path"].encode()).hexdigest()[:20]
-                found[key] = {**file, "id": key, "at": min(at, file["mtime"]) or at}
-    return list(found.values())
+                item = _item(file, at)
+                found[item["id"]] = item
+            elif not file:
+                wait[name] = at
+    return {"made": list(found.values()), "wait": wait, "cwd": cwd, "begun": begun}
+
+
+def _arrived(entry: dict[str, Any]) -> bool:
+    """Filer, der er blevet færdige, efter at samtalen blev læst."""
+    here = {name: file for name in entry["wait"] if (file := _file(name, entry["cwd"]))}
+    for name, file in here.items():
+        at = entry["wait"].pop(name)
+        if file["mtime"] >= entry["begun"] - 120:
+            item = _item(file, at)
+            entry["made"] = [*(i for i in entry["made"] if i["id"] != item["id"]), item]
+    return bool(here)
 
 
 def _read_index() -> dict[str, dict[str, Any]]:
@@ -136,11 +156,14 @@ def _refresh() -> list[dict[str, Any]]:
                 st = f.stat()
                 sig = [st.st_mtime_ns, st.st_size]
                 seen.add(f.stem)
-                if (_index.get(f.stem) or {}).get("sig") == sig:
+                old = _index.get(f.stem) or {}
+                if old.get("sig") == sig:
+                    if old.get("wait") and time.time() - st.st_mtime < WAIT and _arrived(old):
+                        changed = True
                     continue
                 chat = json.loads(f.read_text(encoding="utf-8"))
-                hidden = bool(chat.get("sync_hidden"))
-                _index[f.stem] = {"sig": sig, "title": str(chat.get("title") or "Ny opgave"), "made": [] if hidden else _made_in(chat)}
+                hidden = bool(chat.get("sync_hidden") or chat.get("deleted"))
+                _index[f.stem] = {"sig": sig, "title": str(chat.get("title") or "Ny opgave"), **({"made": []} if hidden else _made_in(chat))}
                 changed = True
             except (OSError, ValueError, TypeError, AttributeError, KeyError):
                 continue

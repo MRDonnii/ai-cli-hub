@@ -173,7 +173,15 @@ async def api_speech_install(_user: str = Depends(get_current_user)):
 async def api_speech_remove(_user: str = Depends(get_current_user)):
     async with _reader.lock:
         _reader.stop()
-        await asyncio.to_thread(shutil.rmtree, HOME, True)
+        gone = HOME.with_suffix(".slettes")
+        try:
+            if HOME.is_dir():
+                shutil.rmtree(gone, ignore_errors=True)  # en rest fra sidst må ikke spærre
+                HOME.rename(gone)  # helt eller slet ikke: en halv stemme må ikke se klar ud
+            if gone.is_dir():
+                await asyncio.to_thread(shutil.rmtree, gone)
+        except OSError:
+            raise HTTPException(status_code=500, detail="Hubbens stemme kunne ikke fjernes. Prøv igen.")
     return _status()
 
 
@@ -195,24 +203,19 @@ SPOKEN = (
     "Brugeren taler med dig og får svaret læst højt. Svar, som man taler: kort, i hele sætninger og uden overskrifter, tabeller og lange lister. "
     "Kode, stier og adresser læses ikke op, så skriv dem kun, når der er brug for dem, og fortæl med ord, hvad de gør. Nævn ikke denne oplysning."
 )
-# Det, talegenkendelsen finder på, når der kun er støj.
-_NOISE = re.compile(r"^\W*(?:danske?\s+)?(?:under)?tekst(?:er|et|ning)\s+(?:af|ved|er lavet)\b|scandinavian text|btistudios|amara\.org|^\W*tak (?:fordi|for at) .{0,12}(?:så|ser|se) med\W*$|^\W*$", re.I)
-_said: dict[str, float] = {}
+# Det, talegenkendelsen finder på, når der kun er støj. Hele teksten skal passe, ellers er det noget, der blev sagt.
+_NOISE = re.compile(
+    r"\W*(?:"
+    r"(?i:(?:danske?\s+)?(?:under)?tekst(?:er|et|ning)\s+(?:er\s+lavet\s+)?(?:af|ved))(?:[\s,:&]+(?:[A-ZÆØÅ\d][\w.-]*|og|for))+"
+    r"|(?i:scandinavian text(?:\s+service)?(?:\s+\d{4})?)"
+    r"|(?i:(?:www\.)?(?:btistudios(?:\.com)?|amara\.org(?:-fællesskabet)?))"
+    r"|(?i:tak (?:fordi|for at) .{0,12}(?:så|ser|se) med)"
+    r")?\W*")
 
 
 def heard(text: str) -> str:
-    """Husker det sagte, så agenten kan få at vide, at svaret skal læses højt. Tomt, når det kun var støj."""
+    """Det sagte, eller tomt, når det kun var støj."""
     text = text.strip()
-    if _NOISE.search(text) or (len(text) > 12 and WHISPER_INITIAL_PROMPT.startswith(text.rstrip(".…"))):
+    if _NOISE.fullmatch(text) or (len(text) > 12 and WHISPER_INITIAL_PROMPT.startswith(text.rstrip(".…"))):
         return ""
-    now = time.time()
-    for old in [t for t, at in _said.items() if now - at > 3600]:
-        del _said[old]
-    _said[text] = now
     return text
-
-
-def hint(prompt: str) -> str:
-    """Oplysning til agenten, når beskeden blev sagt og ikke skrevet."""
-    prompt = prompt.strip()
-    return SPOKEN if prompt in _said or any(len(t) > 15 and prompt.startswith(t) for t in _said) else ""

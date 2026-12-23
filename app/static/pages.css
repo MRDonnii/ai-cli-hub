@@ -171,7 +171,7 @@
 /* Besked med Fortryd */
 .pg-toast { position:fixed; z-index:310; left:50%; bottom:calc(max(var(--sab, 0px), var(--pages-bottom, 0px)) + 20px); transform:translateX(-50%); display:flex; align-items:center; gap:6px; max-width:calc(100vw - 32px); min-height:48px; padding:0 20px; border-radius:99px; background:var(--panel-2); color:var(--text); font-size:15px; white-space:nowrap; box-shadow:0 8px 30px rgba(0,0,0,.35); animation:pg-up .28s cubic-bezier(.32,.72,0,1); }
 .pg-toast > span { overflow:hidden; text-overflow:ellipsis; }
-.pg-toast button { min-height:44px; margin-right:-14px; padding:0 14px; border:0; background:none; color:var(--focus); font-size:15px; font-weight:600; }
+.pg-toast button { min-height:44px; margin-right:-14px; padding:0 14px; border:0; background:none; color:var(--text); font-size:15px; font-weight:600; text-decoration:underline; text-decoration-thickness:1px; text-underline-offset:4px; }
 @keyframes pg-up { from { opacity:0; transform:translate(-50%, 16px); } }
 
 /* Små vinduer og tekstfiler */

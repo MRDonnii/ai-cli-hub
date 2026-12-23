@@ -75,7 +75,7 @@
     const keep = [];
     const hold = (html) => `\x01${keep.push(html) - 1}\x01`;
     let out = txt.replace(/`([^`]+)`/g, (_, c) => hold(`<code>${c}</code>`));
-    out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)\x01]+)\)/g, (_, t, u) => hold(`<a href="${u}" target="_blank" rel="noopener">${t}</a>`));
+    out = out.replace(/\[([^\]]+)\]\((https?:\/\/(?:[^\s()\x01]|\([^\s()\x01]*\))+)\)/g, (_, t, u) => hold(`<a href="${u}" target="_blank" rel="noopener">${t}</a>`));
     out = out.replace(/https?:\/\/[^\s<\x01]+/g, (m) => {
       const url = m.replace(/(?:&(?:quot|gt|lt|#39);|[.,;:!?)\]*])+$/, '');
       return hold(`<a href="${url}" target="_blank" rel="noopener">${url}</a>`) + m.slice(url.length);
@@ -89,8 +89,11 @@
     const out = [];
     const ITEM = /^(\s*)([-*•]|\d+[.)])\s+(.*)$/;
     const AMOUNT = /^(?:<strong>)?(?:ca\. ?|[~≈+−–-] ?)?[$€£]? ?\d[\d.,\s]*(?: ?(?:%|°?[A-Za-zÆØÅæøå°µ/³²]{1,6}\.?))?(?:<\/strong>)?$|^[–—-]$/;
-    const isTable = (i) => /\|/.test(lines[i] || '') && /^\s*\|?\s*:?-{2,}[\s:|-]*$/.test(lines[i + 1] || '') && lines[i + 1].includes('|');
-    const cells = (l) => l.trim().replace(/^\||\|$/g, '').split('|').map((c) => renderInline(c.trim()));
+    // Kun ét sted i mønsteret må sluge mellemrum, ellers går en skæv streg i stå.
+    const isRule = (l) => l.includes('|') && /^\|?[ \t]*:?-{2}/.test(l.trim()) && /^[\s:|-]*$/.test(l);
+    const isTable = (i) => (lines[i] || '').includes('|') && isRule(lines[i + 1] || '');
+    // \| er en lodret streg inde i en celle.
+    const cells = (l) => l.trim().replace(/\\\|/g, '\x02').replace(/^\||\|$/g, '').split('|').map((c) => renderInline(c.trim().replace(/\x02/g, '|')));
     const special = (i) => /^\s*$|^#{1,6} |^\s*(?:-{3,}|\*{3,})\s*$|^&gt; ?|^\s*\x00CODEBLOCK_/.test(lines[i]) || ITEM.test(lines[i]) || isTable(i);
     let i = 0;
     while (i < lines.length) {
@@ -172,8 +175,8 @@
   window.__markdown = renderMarkdown;
 
   function markdownHtml(text) {
-    // De to tegn bruges internt til at holde pladsen for kode og links, så de må aldrig komme udefra.
-    const src = String(text || '').replace(/[\x00\x01]/g, '');
+    // De tre tegn bruges internt til at holde pladsen for kode og links, så de må aldrig komme udefra.
+    const src = String(text || '').replace(/[\x00-\x02]/g, '');
     const blocks = [];
     // En blok går til en linje, der kun er et hegn. Mangler den, fordi svaret blev afbrudt, går blokken til slutningen.
     let safe = src.replace(/^([ \t]*)(`{3,})([^`\n]*)\n([\s\S]*?)(?:^[ \t]*\2`*[ \t]*$|(?![\s\S]))/gm, (_, lead, fence, info, code) => {
@@ -187,10 +190,7 @@
 
     safe = renderBlocks(esc(safe).split('\n'));
 
-    blocks.forEach((html, idx) => {
-      safe = safe.replace(`\x00CODEBLOCK_${idx}\x00`, () => html);
-    });
-    return safe;
+    return safe.replace(/\x00CODEBLOCK_(\d+)\x00/g, (_, idx) => blocks[idx]);
   }
 
   // Chat = almindelig samtale uden adgang til filer og servere. Agent = arbejder i dine projekter.
@@ -366,7 +366,7 @@
     if (!el) return;
     const here = new Set([
       ...chatState.catalog.providers.filter((p) => p.connected).map((p) => familyOf(p.id)),
-      ...chatState.chats.map((c) => familyOf(c.provider)),
+      ...chatState.chats.map((c) => familyOf(c.by)),
     ]);
     const shown = FAMILIES.filter(([f]) => here.has(f));
     if (catalogShown && !here.has(chatState.filterProvider)) chatState.filterProvider = 'all';
@@ -376,9 +376,15 @@
     if (el.innerHTML !== html) el.innerHTML = html;
   }
 
+  // Hubben ved, hvad der er nyt, så en samtale, der er læst på telefonen, også er læst her.
+  function takeNews(chats) {
+    chatState.unreadChatIds.clear();
+    for (const c of chats) if (c.unread && c.id !== chatState.activeChatId) chatState.unreadChatIds.add(c.id);
+  }
   async function loadChats() {
     const data = await api('/api/chats');
     chatState.chats = data.chats || [];
+    takeNews(chatState.chats);
     chatState.listSig = data.sig;
     window.__husk?.list(data);
     const badge = $('nav-chat-count');
@@ -411,8 +417,8 @@
   }
 
   function renderThreadItem(c) {
-    const p = providerInfo(c.provider);
-    const tag = shortProvTag(c.provider);
+    const p = providerInfo(c.by);
+    const tag = shortProvTag(c.by);
     if (c.surface === 'chat') tag.label = `${tag.label === 'Agy' ? 'Gemini' : tag.label} · chat`;
     const isUnread = chatState.unreadChatIds.has(c.id) && c.id !== chatState.activeChatId;
     const isRun = !!c.running || isChatBusy(c.id);
@@ -446,10 +452,10 @@
   function matchesThreadFilter(c) {
     if (window.__pages?.leaving(c.id)) return false; // er ved at blive slettet og kan fortrydes
     const fp = chatState.filterProvider || 'all';
-    if (fp !== 'all' && familyOf(c.provider) !== fp) return false;
+    if (fp !== 'all' && familyOf(c.by) !== fp) return false;
     const q = (chatState.filterQuery || '').trim().toLowerCase();
     if (q) {
-      const hay = `${c.title || ''} ${c.model || ''} ${c.provider || ''} ${c.cwd || ''}`.toLowerCase();
+      const hay = `${c.title || ''} ${c.model || ''} ${c.by || ''} ${c.cwd || ''}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -642,12 +648,15 @@
     leaveRun(cid);
     chatState.sigs[cid] = data.sig;
     const prevCid = chatState.activeChatId;
-    // Fra forsiden til en ny, tom samtale følger teksten med. Til en gammel samtale bliver den på forsiden.
-    const from = prevCid || (atHome && data.chat.messages?.length ? HOME : '');
+    // Fra forsiden til en ny, tom samtale følger teksten med. Ellers bliver den på forsiden.
+    const own = chatState.draftsByChat[cid];
+    const from = prevCid || (atHome && (data.chat.messages?.length || own) ? HOME : '');
     if (from === HOME) keepHomePick();
+    if (atHome && !from) window.__husk?.set(HOME, '');
     atHome = false;
     if (from !== cid) stowDraft(from);
     chatState.activeChatId = cid;
+    window.__tellSeen?.();
     try { localStorage.setItem('aihub_active_chat_id', cid); } catch {}
     chatState.activeChat = data.chat;
     chatState.lastMsgCountByChat[cid] = (data.chat.messages || []).length;
@@ -661,7 +670,7 @@
     if (prevCid !== cid) {
       const inp = $('chat-input');
       // Det, man nåede at skrive, før den første samtale var åbnet, bliver stående.
-      if (inp) inp.value = chatState.draftsByChat[cid] || (from ? '' : inp.value);
+      if (inp) inp.value = own || (from ? '' : inp.value);
       if (from || chatState.attachmentsByChat[cid]) chatState.attachments = [...(chatState.attachmentsByChat[cid] || [])];
       renderAttachments();
       hideSlashMenu();
@@ -769,6 +778,14 @@
     await loadChats();
   };
 
+  // Fjerner samtalen fra listerne med det samme, før hubben har svaret.
+  window.__dropChat = (cid) => {
+    chatState.chats = chatState.chats.filter((c) => c.id !== cid);
+    chatState.listSig = '';
+    renderChatThreads();
+  };
+  window.__reloadChats = loadChats;
+
   // Genbrug projektets tomme samtale i stedet for at lave en ny tom for hvert tryk.
   async function reuseOrCreateChat(opts) {
     const empty = chatState.chats.find((c) => !c.message_count && !c.running && !isChatBusy(c.id)
@@ -836,7 +853,7 @@
   }
   window.__repaint = () => renderMessages();
   window.__modelName = (pid, id) => {
-    const m = modelsFor(providerInfo(pid) || {}).find((x) => x.id === id || x.id?.replace(/\[.*\]$/, '') === id);
+    const m = modelsFor(providerInfo(pid) || {}).find((x) => x.id === id || x.id?.replace(/\[.*\]$/, '') === id || x.id === id.replace(/-(low|medium|high)$/, ''));
     return (m?.label || id).replace(/^Claude (?=.)/, '').replace(/^claude-([a-z]+)-(\d+)-(\d+).*$/, (_, n, a, b) => `${n[0].toUpperCase()}${n.slice(1)} ${a}.${b}`);
   };
 
@@ -874,6 +891,7 @@
 
   // Lægger en besked tilbage i skrivefeltet foran det, der ellers er skrevet.
   function giveBack(cid, item) {
+    if (item.panel) window.__raad?.use(item.panel);
     const both = (now) => [item.prompt, now].filter((t) => t && t.trim()).join('\n\n');
     const input = $('chat-input');
     if (chatState.activeChatId === cid && input) {
@@ -910,7 +928,10 @@
   };
 
   let asking = false;
-  async function sendMessage(forceNow = false) {
+  // spoken: beskeden er sagt højt (voice.js), så agenten skal svare, som man taler.
+  window.__sendSpoken = (now) => sendMessage(now, true);
+
+  async function sendMessage(forceNow = false, spoken = false) {
     if (typeof stopVoiceRecording === 'function') stopVoiceRecording(true);
     const input = $('chat-input');
     const prompt = (input.value || '').trim();
@@ -955,6 +976,8 @@
       cwd: $('chat-cwd').value,
       skill_ids: [...chatState.selectedSkillIds],
       attachments: [...attachments],
+      pick: window.__actions?.shown(targetChatId),
+      spoken,
     };
 
     chatState.draftsByChat[targetChatId] = '';
@@ -967,6 +990,8 @@
       try { payload = await window.__actions.resend(payload); } catch (err) { giveBack(targetChatId, payload); alert(err.message); return; }
     }
 
+    if (!spoken && !payload.variant && payload.chatId === targetChatId) payload.panel = window.__raad?.take();
+
     if (isChatBusy(payload.chatId)) {
       const id = await enqueue(targetChatId, payload, forceNow);
       if (forceNow) await api(`/api/chats/${targetChatId}/queue/${id}/now`, { method: 'POST' }).catch(() => {});
@@ -974,6 +999,7 @@
     }
 
     await sendMessagePayload(payload);
+    if (payload.variant) await window.__actions.settle(payload.chatId, payload.variant);
   }
 
   async function sendMessagePayload(payload) {
@@ -983,16 +1009,17 @@
       runChatId = chatState.activeChatId;
     }
 
-    const { prompt, provider, model, effort, mode, cwd, skill_ids, attachments, surface: sf, variant } = payload;
+    const { prompt, provider, model, effort, mode, cwd, skill_ids, attachments, surface: sf, variant, panel, spoken, pick } = payload;
     // Beskedens eget nummer. Sendes den igen, efter at forbindelsen har været væk, kan hubben se, at den allerede har den.
     const messageId = payload.messageId || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
     chatState.sendCount[runChatId] = (chatState.sendCount[runChatId] || 0) + 1;
 
     const runObj = {
-      surface: sf,
+      surface: panel ? 'chat' : sf,
       provider,
       model,
       mode,
+      panel: window.__raad?.start(panel, provider),
       startedAt: Date.now(),
       status: 'Tænker',
       thinking: '',
@@ -1013,6 +1040,7 @@
       skills: chatState.skills.filter((s) => skill_ids.includes(s.id)),
       attachments,
       ...(variant && { alt_of: variant.of, alt: variant.alt }),
+      spoken,
     };
     if (chatState.activeChatId === runChatId && chatState.activeChat) {
       if (!variant || variant.kind === 'edit') chatState.activeChat.messages.push(shown);
@@ -1052,7 +1080,7 @@
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message_id: messageId, prompt, provider, model, effort, mode, surface: sf, cwd, skill_ids, attachments, variant: variant && { of: variant.of, alt: variant.alt, kind: variant.kind } }),
+        body: JSON.stringify({ message_id: messageId, prompt, provider, model, effort, mode, surface: sf, cwd, skill_ids, attachments, panel, spoken, pick, variant: variant && { of: variant.of, alt: variant.alt, kind: variant.kind } }),
         signal: ac.signal,
       });
       if (!res.ok) {
@@ -1172,12 +1200,19 @@
     } else if (ev.type === 'delta') {
       addText(run, ev.text);
       run.status = 'Skriver';
+    } else if (ev.type === 'panel') { // flere agenter: hvor langt hver af dem er
+      run.panel = ev.panel;
+      run.status = ev.status;
     } else if (ev.type === 'thinking') {
       run.status = 'Tænker';
     } else if (ev.type === 'phases' && ev.status) {
       run.status = ev.status === 'Analyserer opgave...' ? 'Tænker' : ev.status;
-    } else if (ev.type === 'start' && ev.switched_provider) {
-      run.status = 'Læser samtalen igennem';
+    } else if (ev.type === 'start') {
+      if (ev.switched_provider) run.status = 'Læser samtalen igennem';
+      if (run.provider !== ev.provider) { // Auto har valgt, hvem der svarer
+        Object.assign(run, { provider: ev.provider, model: ev.model });
+        renderMessages();
+      }
     } else return false;
     return true;
   }
@@ -1190,7 +1225,7 @@
   }
 
   const runFrom = (r) => ({
-    provider: r.provider, model: r.model, mode: r.mode || 'auto', surface: r.surface, variant: r.variant, external: !!r.external,
+    provider: r.provider, model: r.model, mode: r.mode || 'auto', surface: r.surface, variant: r.variant, panel: r.panel, external: !!r.external,
     startedAt: (r.started_at || (Date.now() / 1000)) * 1000, status: r.status === 'Analyserer opgave...' ? 'Tænker' : r.status || 'Arbejder', thinking: r.thinking || '',
     parts: r.parts?.length ? r.parts : (r.partial_text ? [{ t: 'text', text: r.partial_text }] : []), instant: true,
   });
@@ -1272,7 +1307,7 @@
   window.__send = (over) => {
     const payload = {
       chatId: chatState.activeChatId, provider: $('chat-provider').value, model: $('chat-model').value, effort: $('chat-effort').value, mode: $('chat-mode')?.value || 'auto',
-      surface, cwd: $('chat-cwd').value, skill_ids: [], attachments: [], ...over,
+      surface, cwd: $('chat-cwd').value, skill_ids: [], attachments: [], pick: window.__actions?.shown(chatState.activeChatId), ...over,
     };
     return isChatBusy(payload.chatId) ? enqueue(payload.chatId, payload) : sendMessagePayload(payload);
   };
@@ -2092,12 +2127,10 @@
       window.__seenVersion?.(listData.version);
       const newChats = listData.chats || chatState.chats;
       window.__husk?.list({ prefs: listData.prefs, chats: newChats });
-      let news = false;
+      if (listData.chats) takeNews(newChats);
       newChats.forEach((c) => {
         const prevCount = chatState.lastMsgCountByChat[c.id];
         if (prevCount !== undefined && c.message_count > prevCount && c.id !== chatState.activeChatId) {
-          chatState.unreadChatIds.add(c.id);
-          news = true;
           if (window.__notifyTaskDone) window.__notifyTaskDone(c.title, c.id);
         }
         chatState.lastMsgCountByChat[c.id] = c.message_count;
@@ -2108,10 +2141,10 @@
         if (c.running || c.id === chatState.activeChatId || chatState.streamingChats.has(c.id)) return;
         if (chatState.activeRuns[c.id]) ended = delete chatState.activeRuns[c.id];
       });
-      const sigOf = (list) => list.map((c) => `${c.id}:${c.updated_at}:${c.message_count}:${c.running}:${c.queued}:${c.doing}:${c.title}:${c.pinned}:${c.draft}`).join('|');
+      const sigOf = (list) => list.map((c) => `${c.id}:${c.updated_at}:${c.message_count}:${c.running}:${c.queued}:${c.doing}:${c.title}:${c.pinned}:${c.draft}:${c.unread}`).join('|');
       const prevSig = sigOf(chatState.chats);
       const nextSig = sigOf(newChats);
-      if (prevSig !== nextSig || ended || news) {
+      if (prevSig !== nextSig || ended) {
         chatState.chats = newChats;
         const badge = $('nav-chat-count');
         if (badge) badge.textContent = newChats.length;
@@ -2129,6 +2162,7 @@
         const srvRun = cdata.active_run;
         const prev = chatState.activeRuns[cid];
         let changed = false;
+        if (cdata.chat?.deleted) return window.__closeChat(); // slettet fra en anden enhed
         if (cdata.chat) {
           chatState.activeChat = cdata.chat;
           chatState.sigs[cid] = cdata.sig;

@@ -103,12 +103,19 @@ textarea.u-input { min-height:110px; resize:vertical; line-height:1.45; }
 select.u-input { padding-right:38px; appearance:none; background-image:linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(-45deg, transparent 50%, var(--muted) 50%); background-position:right 19px center, right 14px center; background-size:5px 5px; background-repeat:no-repeat; }
 .u-input:focus { border-color:var(--border-2); }
 .u-input:focus-visible { outline:2px solid var(--focus); outline-offset:1px; }
+.u-facts { display:block; margin-top:3px; overflow:hidden; color:var(--faint); font-size:13px; text-overflow:ellipsis; white-space:nowrap; } /* tredje linje i en række */
 .u-check { display:flex; align-items:center; justify-content:space-between; gap:14px; min-height:44px; padding:0 4px; cursor:pointer; }
 .u-pick { min-width:0; padding:6px 0; border:0; background:none; color:var(--muted); font:inherit; font-size:14px; text-align:right; cursor:pointer; }
 select.u-pick { appearance:none; text-align-last:right; }
 .u-pick option { background:var(--panel); color:var(--text); }
 .u-pick + .u-ic { width:16px; height:16px; margin:0 -4px 0 -8px; }
 .u-form { display:flex; flex-direction:column; gap:16px; }
+/* Knappen og fejlteksten: står fast nederst i arket. --out er arkets egen luft, som de dækker helt ud til kanten. */
+.u-form-foot { position:sticky; z-index:2; bottom:calc(-1 * var(--out)); display:flex; flex-direction:column; gap:10px; margin:0 calc(-1 * var(--side)) calc(-1 * var(--out)); padding:0 var(--side) var(--out); background:var(--bg-2); }
+.u-form-foot::before { content:""; position:absolute; inset:-16px 0 100%; background:linear-gradient(transparent, var(--bg-2)); pointer-events:none; }
+.u-form-foot:not(:has(> :not([hidden], :empty))) { display:none; }
+.u-dlg .u-sheet { --side:24px; --out:24px; }
+:is(.u-dlg .u-sheet, .mb-sheet-body):has(.u-form-foot) { scroll-padding-bottom:120px; }
 .u-msg { display:flex; align-items:center; gap:10px; margin:0; color:var(--muted); }
 .u-msg:empty { display:none; }
 .u-msg.bad { color:var(--err-text); }
@@ -134,7 +141,7 @@ select.u-pick { appearance:none; text-align-last:right; }
 .u-dlg .u-sheet { flex:1; min-height:0; padding:8px 24px 24px; overflow-y:auto; }
 .u-dlg[open] .u-dlg-card { animation:u-rise .22s var(--ease); }
 @keyframes u-rise { from { opacity:0; transform:translateY(12px) scale(.985); } }
-#u-toast { position:fixed; z-index:130; left:50%; bottom:calc(var(--sab, 0px) + 28px); width:max-content; max-width:min(480px, 100vw - 32px); padding:13px 20px; transform:translateX(-50%); border-radius:20px; background:var(--panel-2); box-shadow:0 0 0 1px var(--border), 0 10px 34px var(--shadow-c); color:var(--text); overflow-wrap:anywhere; animation:u-toast .24s var(--ease); }
+#u-toast { position:fixed; z-index:130; left:50%; bottom:max(var(--sab, 0px) + 28px, var(--over, 0px)); width:max-content; max-width:min(480px, 100vw - 32px); padding:13px 20px; transform:translateX(-50%); border-radius:20px; background:var(--panel-2); box-shadow:0 0 0 1px var(--border), 0 10px 34px var(--shadow-c); color:var(--text); overflow-wrap:anywhere; animation:u-toast .24s var(--ease); }
 #u-toast.bad { color:var(--err-text); }
 @keyframes u-toast { from { opacity:0; transform:translate(-50%, 14px); } }
 
@@ -217,7 +224,9 @@ select.u-pick { appearance:none; text-align-last:right; }
   .u-chips button { min-height:40px; font-size:15px; }
   .u-dlg, .u-dlg.wide { position:fixed; inset:var(--app-top, 0px) 0 auto; width:100vw; height:var(--app-h, 100dvh); margin:0; }
   .u-dlg-card { position:absolute; inset:auto 0 0; max-height:calc(100% - var(--sat, 0px) - 28px); border-radius:28px 28px 0 0; }
-  .u-dlg .u-sheet { padding:4px 16px calc(var(--pad, 12px) + 12px); }
+  .u-dlg .u-sheet, .mb-sheet-body { --side:16px; --out:calc(var(--pad, 12px) + 12px); }
+  .shell.kbd .mb-sheet-body { --out:14px; }
+  .u-dlg .u-sheet { padding:4px var(--side) var(--out); }
   .u-dlg-head { padding:18px 12px 8px 20px; }
   .u-dlg[open] .u-dlg-card { animation:u-up .28s var(--ease); }
   @keyframes u-up { from { transform:translateY(100%); } }
@@ -262,6 +271,6 @@ select.u-pick { appearance:none; text-align-last:right; }
 }
 .ts-others { display:flex; flex-direction:column; align-items:flex-start; gap:12px; }
 .ts-others > .u-field { width:100%; }
-.ts-others > [hidden], .u-btn[hidden] { display:none; }
+.ts-others > [hidden], :is(.u-btn, .u-field, .u-check)[hidden] { display:none; }
 .u-note:empty { display:none; }
 .u-btns:empty { display:none; }

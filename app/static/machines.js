@@ -85,7 +85,7 @@
           m.online && m.kind !== 'unraid' && row({ icon: 'terminal', title: 'Terminal', run: go(() => openTerminal(`/api/machines/${enc(id)}/terminal`, { container: null })) }),
           m.online && row({ icon: 'chat', title: 'Bed en agent om noget', run: () => { me.close(); askAgent(m); } }),
           m.online && m.containers && row({ icon: 'box', title: 'Containere', run: () => { me.close(); openContainers(id); } }),
-          row({ icon: 'refresh', title: 'Prøv forbindelsen', arrow: false, run: async () => { await again(); const now = machine(id); toast(now?.online ? `${now.name} svarer.` : `${m.name} svarer ikke.`, !now?.online); } }),
+          row({ icon: 'refresh', title: 'Prøv forbindelsen', arrow: false, run: async () => { await again(); if (!S.fetched) { toast(status.textContent || 'Det kunne ikke prøves lige nu.', true); return; } const now = machine(id); toast(now?.online ? `${now.name} svarer.` : `${m.name} svarer ikke.`, !now?.online); } }),
         ].filter(Boolean)),
         group('', [
           row({ icon: 'edit', title: 'Navn og note', run: () => { me.close(); rename(m); } }),
@@ -455,7 +455,7 @@
       lang.replaceChildren(...got.languages.map((l) => new Option(l.name, l.id)));
       place.replaceChildren(...got.disks.map((x) => new Option(`${x.path} (${x.free_gb} GB ledig)`, x.suggest)));
       state.replaceChildren();
-      free.textContent = `Ledigt på serveren: ${Math.floor(got.ram_free)} GB hukommelse, ${got.disks[0].free_gb} GB disk og ${got.cpu} kerner.`;
+      showFree();
       rest.classList.remove('hidden');
       me.ok.hidden = false;
       pick();
@@ -464,6 +464,8 @@
     const rest = el('div', 'u-fields', systems, el('div', 'mach-two', name.box, lang.box), free, folded, note('Windows tager længst, fordi hele systemet først skal hentes. Du kan følge med i listen.', 'soft'));
     if (able.length > 1) me.body.append(where.box);
     me.body.append(rest, state);
+    const showFree = () => { free.textContent = `Ledigt på serveren: ${Math.floor(info.ram_free)} GB hukommelse, ${info.disks[place.selectedIndex].free_gb} GB disk og ${info.cpu} kerner.`; };
+    place.addEventListener('change', showFree);
     where.addEventListener('change', load);
     name.addEventListener('input', () => { edited = !!name.value.trim(); });
     load();

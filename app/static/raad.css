@@ -1,0 +1,57 @@
+/* Flere agenter på samme besked: linjerne, mens de arbejder, samlingen under svarene og mærket i skrivefeltet. Hører sammen med raad.js. */
+.rd-lines { font-size:15.5px; line-height:1.4; }
+.rd-line { border-bottom:1px solid color-mix(in srgb, var(--border) 62%, transparent); }
+.rd-line:last-child { border-bottom:0; }
+:is(div.rd-line, .rd-line > summary) { display:flex; align-items:center; gap:10px; min-height:48px; }
+.rd-line > summary { cursor:pointer; list-style:none; -webkit-tap-highlight-color:transparent; }
+.rd-line > summary::-webkit-details-marker { display:none; }
+.rd-line b { flex:none; font-weight:500; }
+.rd-who { flex:none; color:var(--faint); }
+.rd-say { flex:1; min-width:0; overflow:hidden; color:var(--muted); text-align:right; text-overflow:ellipsis; white-space:nowrap; }
+.rd-time { color:var(--faint); font-size:14px; font-variant-numeric:tabular-nums; }
+.rd-dot { flex:none; width:9px; height:9px; border-radius:50%; background:var(--agent); }
+.rd-line.run .rd-dot { animation:rd-dot 1.2s ease-in-out infinite alternate; }
+.rd-line.wait :is(b, .rd-say) { color:var(--faint); }
+.rd-line.wait .rd-dot { background:none; box-shadow:inset 0 0 0 1.5px var(--border-2); }
+@keyframes rd-dot { to { opacity:.35; } }
+.rd-ic { flex:none; display:flex; color:var(--muted); animation:rd-in .24s cubic-bezier(.32,.72,0,1); }
+.rd-ic svg { width:19px; height:19px; }
+.rd-line.done .rd-ic { color:var(--ok-text); }
+.rd-line.failed .rd-ic { color:var(--warn-text); }
+@keyframes rd-in { from { opacity:0; transform:scale(.6); } }
+.rd-line > .md-body { padding:0 0 14px 19px; animation:wk-in .22s cubic-bezier(.32,.72,0,1); }
+
+/* Under svarene */
+.rd-notes { margin-top:10px; color:var(--muted); font-size:14px; line-height:1.4; }
+.rd-notes p { display:flex; align-items:center; gap:8px; margin:0 0 4px; }
+.rd-notes svg { flex:none; width:17px; height:17px; color:var(--warn-text); }
+.rd-do { position:relative; z-index:2; display:flex; align-items:center; gap:4px; margin:8px 0 2px; }
+.rd-do button { display:inline-flex; align-items:center; min-height:36px; border:0; border-radius:999px; font-size:14.5px; cursor:pointer; transition:transform .12s; -webkit-tap-highlight-color:transparent; }
+.rd-do button:active { transform:scale(.97); }
+.rd-do svg { flex:none; width:18px; height:18px; }
+.rd-merge { gap:8px; padding:0 18px 0 13px; background:var(--primary); color:var(--on-primary); font-weight:500; }
+.rd-by { gap:3px; padding:0 10px 0 12px; background:none; color:var(--muted); }
+.rd-by svg { width:16px; height:16px; }
+
+/* Mærket i skrivefeltet */
+.rd-mark { display:flex; align-items:center; align-self:flex-start; width:fit-content; max-width:100%; margin-bottom:8px; border-radius:999px; background:var(--active); color:var(--text); font-size:14px; animation:rd-in .2s cubic-bezier(.32,.72,0,1); }
+.rd-mark.hidden { display:none; }
+.rd-mark button { display:flex; align-items:center; min-width:0; height:34px; padding:0; border:0; background:none; color:inherit; font-size:inherit; cursor:pointer; -webkit-tap-highlight-color:transparent; }
+.rd-mark button:active { opacity:.6; }
+.rd-names { flex:1; gap:7px; padding-left:11px !important; }
+.rd-names b { flex:none; font-weight:500; }
+.rd-names span { overflow:hidden; color:var(--muted); text-overflow:ellipsis; white-space:nowrap; }
+.rd-mark svg { flex:none; width:17px; height:17px; }
+.rd-off { flex:none; justify-content:center; width:36px; color:var(--muted) !important; }
+.rd-sheet { display:flex; flex-direction:column; gap:16px; }
+
+@media (hover:hover) {
+  .rd-by:hover { background:var(--hover); color:var(--text); }
+  .rd-off:hover { color:var(--text) !important; }
+}
+@media (pointer:coarse) {
+  .rd-do button { min-height:44px; font-size:15px; }
+  .rd-mark button { height:44px; }
+  .rd-off { width:44px; }
+}
+@media (prefers-reduced-motion:reduce) { :is(.rd-ic, .rd-mark, .rd-line .rd-dot, .rd-line > .md-body) { animation:none !important; } }

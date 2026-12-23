@@ -1,0 +1,171 @@
+// Flere agenter på samme besked: "Spørg alle", "Saml det bedste" og holdet, der deler en opgave.
+(() => {
+  const S = window.__chatState, story = window.__story, ui = window.__ui, acts = window.__actions;
+  if (!S || !story || !ui || !acts) return;
+  const { $, el } = ui;
+  const input = $('chat-input');
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const PATHS = {
+    alle: '<circle cx="6.2" cy="7" r="2.300"/><circle cx="17.8" cy="7" r="2.300"/><circle cx="12" cy="17.500" r="2.300"/><path d="M8.500 7h7M7.400 9l3.400 6.400M16.600 9l-3.400 6.400"/>',
+    saml: '<path d="M5.500 4.500c0 5.500 6.500 4.500 6.500 10M18.500 4.500c0 5.500-6.500 4.500-6.500 10M12 14v5.500M8.800 16.500l3.200 3.200 3.200-3.200"/>',
+    klar: '<path d="m6 12.500 4 4L18 8"/>',
+    obs: '<circle cx="12" cy="12" r="8"/><path d="M12 8v4.500M12 15.800v.1"/>',
+    ned: '<path d="m7.500 10 4.500 4.500 4.500-4.500"/>',
+    luk: '<path d="m7.500 7.500 9 9M16.500 7.500l-9 9"/>',
+  };
+  const svg = (name) => story.svg(PATHS[name]);
+  const recall = (key, or) => { try { return JSON.parse(localStorage.getItem(key)) ?? or; } catch { return or; } };
+  const remember = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch {} };
+
+  const provider = (id) => S.catalog.providers.find((p) => p.id === id);
+  const nameOf = (id) => provider(id)?.chat_name || provider(id)?.name || id;
+  const family = (id) => String(id).split('-')[0];
+  const ready = () => S.catalog.providers.filter((p) => p.connected && p.id !== 'auto');
+  // Den agent, man taler med, svarer med den model, der er valgt under feltet. De andre med deres faste.
+  const modelOf = (p) => window.__modelName(p.id, (p.id === $('chat-provider').value && $('chat-model').value) || p.default_model || '');
+
+  // --- Hvor langt hver enkelt er ---
+  function line(a, i) {
+    const name = esc(a.role ? ui.agentName(a.provider) : a.name || nameOf(a.provider));
+    const who = a.role ? `<b>${esc(a.role)}</b><span class="rd-who">${name}</span>` : `<b>${name}</b>`;
+    const dot = `<i class="rd-dot" style="--agent:${esc(provider(a.provider)?.color || 'var(--accent)')}"></i>`;
+    const say = { wait: 'Venter', run: a.step ? story.now(a.step) : a.now || 'Tænker', done: '', failed: a.error || 'Kunne ikke svare', stopped: 'Stoppet' }[a.state];
+    const end = a.state === 'done' ? `<span class="rd-time">${a.ms ? story.time(a.ms) : ''}</span><span class="rd-ic">${svg('klar')}</span>` : a.state === 'failed' ? `<span class="rd-ic">${svg('obs')}</span>` : '';
+    const inner = `${dot}${who}<span class="rd-say${a.state === 'run' ? ' shine' : ''}">${esc(say)}</span>${end}`;
+    // Et færdigt svar kan læses, mens de andre arbejder.
+    return a.text ? `<details class="rd-line done" data-k="rd${i}"><summary>${inner}</summary><div class="md-body">${window.__markdown(a.text, false)}</div></details>`
+      : `<div class="rd-line ${a.state}" data-k="rd${i}"${a.detail ? ` title="${esc(a.detail)}"` : ''}>${inner}</div>`;
+  }
+  const lines = (panel) => (panel ? `<div class="rd-lines">${panel.agents.map(line).join('')}</div>` : '');
+
+  // --- Under svarene, når de er færdige ---
+  const pickedBy = {};
+  function mergeBy(alts) {
+    const panel = S.activeChat?.panels?.[alts.of];
+    const id = [pickedBy[alts.of], panel?.own, S.activeChat?.provider, alts.list[0].provider].find((x) => x !== 'auto' && provider(x)?.connected) || alts.list[0].provider;
+    const used = panel?.agents.find((a) => a.provider === id), p = provider(id);
+    return { provider: id, model: used?.model || p?.default_model || '', effort: used?.effort || p?.default_effort || '', surface: 'chat' };
+  }
+  function under(alts) {
+    if (!alts) return '';
+    const bad = (S.activeChat?.panels?.[alts.of]?.agents || []).filter((a) => a.state === 'failed' || a.state === 'stopped');
+    const shown = alts.list[alts.at];
+    const notes = shown.merged || !bad.length ? '' : `<div class="rd-notes">${bad.map((a) => `<p${a.detail ? ` title="${esc(a.detail)}"` : ''}>${svg('obs')}<span>${esc(a.name)} ${a.state === 'stopped' ? 'blev stoppet' : `svarede ikke · ${esc(a.error)}`}</span></p>`).join('')}</div>`;
+    const answers = new Set(alts.list.filter((x) => !x.live && !x.merged).map((x) => x.provider));
+    if (!alts.newest || alts.busy || answers.size < 2 || alts.list.some((x) => x.merged)) return notes;
+    return `${notes}<div class="rd-do"><button type="button" class="rd-merge" data-rd="merge">${svg('saml')}<span>Saml det bedste</span></button><button type="button" class="rd-by" data-rd="by" aria-label="Vælg, hvem der samler">med ${esc(nameOf(mergeBy(alts).provider))}${svg('ned')}</button></div>`;
+  }
+
+  // Hvor meget hver har tilbage, som en lille tekst på rækkerne
+  const left = (rows) => ui.api('/api/usage').then(({ subscriptions = [] }) => {
+    for (const s of subscriptions) {
+      const value = rows[s.chat_provider]?.querySelector('.u-s');
+      if (!value || !s.windows?.length) continue;
+      const used = Math.max(...s.windows.map((w) => w.used_percent));
+      value.textContent = [value.textContent, used >= 100 ? 'brugt op' : `${Math.round(100 - used)} % tilbage`].filter(Boolean).join(' · ');
+    }
+  }).catch(() => {});
+
+  function chooseMerger(alts) {
+    const rows = {};
+    const list = ready().map((p) => (rows[p.id] = ui.row({ color: p.color || 'var(--accent)', title: nameOf(p.id), sub: modelOf(p) || ' ', arrow: false, run: () => { pickedBy[alts.of] = p.id; me.close(); window.__repaint(); } })));
+    const me = ui.sheet({ title: 'Hvem skal samle?', body: el('div', 'rd-sheet', ui.note('Den, du vælger, læser alle svarene og skriver ét samlet svar.', 'soft'), ui.list(...list)) });
+    left(rows);
+  }
+
+  // ==================== Spørg alle ====================
+  const mark = $('rd-mark');
+  let on = null; // dem, den næste besked går til
+  function use(ids) {
+    on = ids?.length > 1 ? ids : null;
+    mark.classList.toggle('hidden', !on);
+    mark.innerHTML = on ? `<button type="button" class="rd-names" data-rd="open" aria-label="Spørg alle: ${esc(on.map(nameOf).join(', '))}. Tryk for at ændre">${svg('alle')}<b>Spørg alle</b><span>${esc(on.map(nameOf).join(', '))}</span></button><button type="button" class="rd-off" data-rd="off" aria-label="Slå Spørg alle fra" title="Slå fra">${svg('luk')}</button>` : '';
+  }
+  function chosen() {
+    const all = ready().map((p) => p.id), before = recall('aihub_spoerg_alle', []).filter((id) => all.includes(id));
+    // Første gang: én af hver slags. Modellen på ens egen maskine er langsom, så den vælger man selv til.
+    return before.length > 1 ? before : all.filter((id, i) => family(id) !== 'ollama' && all.findIndex((x) => family(x) === family(id)) === i);
+  }
+  function openAsk() {
+    const all = ready();
+    if (all.length < 2) { ui.sheet({ title: 'Spørg alle', body: el('div', 'rd-sheet', ui.note('Der skal være logget ind på mindst to agenter. Det kan du gøre under Konti og login.')) }); return; }
+    const pick = new Set(on || chosen()), rows = {};
+    const go = ui.button('', () => {
+      const ids = all.map((p) => p.id).filter((id) => pick.has(id));
+      remember('aihub_spoerg_alle', ids);
+      use(ids);
+      me.close();
+      if (!ui.phone.matches) input.focus();
+    }, { cls: 'lead full' });
+    const show = () => { go.disabled = pick.size < 2; go.firstChild.textContent = pick.size < 2 ? 'Vælg mindst to' : `Spørg ${pick.size === 2 ? 'begge' : `alle ${pick.size}`}`; };
+    const list = all.map((p) => (rows[p.id] = ui.row({ color: p.color || 'var(--accent)', title: nameOf(p.id), sub: modelOf(p) || ' ', on: pick.has(p.id), onToggle: (yes) => { if (yes) pick.add(p.id); else pick.delete(p.id); show(); } })));
+    show();
+    const me = ui.sheet({ title: 'Spørg alle', body: el('div', 'rd-sheet', ui.note('Din næste besked går til dem alle på én gang. De svarer kun og kan ikke ændre noget. Bagefter kan du blade mellem svarene eller få dem samlet til ét.', 'soft'), ui.list(...list)), foot: go });
+    left(rows);
+  }
+  // Beskeden sendes nu. Næste besked går igen kun til den, man taler med.
+  function take() { const ids = on; use(null); return ids; }
+  const start = (ids, own) => ids && { agents: [...ids].sort((a, b) => (b === own) - (a === own)).map((id) => ({ provider: id, name: nameOf(id), state: 'run' })) };
+
+  // ==================== Et hold på samme opgave ====================
+  const TEAM = [
+    ['plan', 'Lægger planen', 'Læs opgaven, og læg den bedste plan.', 'claude'],
+    ['work', 'Udfører', 'Udfør planen helt færdigt.', 'codex'],
+    ['look', 'Ser efter', 'Gå det igennem, prøv det, og ret fejl.', 'agy'],
+  ];
+  function openTeam() {
+    if (window.__chatBusy()) { ui.toast('Vent, til svaret er færdigt'); return; }
+    const all = ready(), saved = recall('aihub_hold', {});
+    const task = ui.field('Opgaven', { tag: 'textarea', value: input.value.trim(), placeholder: 'Skriv, hvad de skal løse sammen' });
+    task.style.resize = 'none';
+    const picks = TEAM.map(([key, label, , fam]) => {
+      const first = all.find((p) => family(p.id) === fam) || all[0];
+      const old = saved[key] === '' || all.some((p) => p.id === saved[key]) ? saved[key] : first?.id;
+      return ui.select(label, [...all.map((p) => [p.id, ui.agentName(p.id)]), ['', 'Ingen']], old);
+    });
+    ui.form({
+      title: 'Flere agenter på opgaven', submitText: 'Start',
+      fields: [ui.note('De arbejder efter hinanden og bygger videre på det, den forrige har lavet.', 'soft'), task.box, ...picks.map((s) => s.box)],
+      submit: async () => {
+        const prompt = task.value.trim();
+        const agents = TEAM.map(([, role, instructions], i) => ({ role, instructions, provider: picks[i].value, model: '', mode: $('chat-mode').value || 'auto' })).filter((a) => a.provider);
+        if (!prompt) throw new Error('Skriv, hvad opgaven er.');
+        if (!agents.length) throw new Error('Vælg mindst én agent.');
+        remember('aihub_hold', Object.fromEntries(TEAM.map(([key], i) => [key, picks[i].value])));
+        const cwd = $('chat-cwd').value;
+        const cid = S.activeChatId || (await ui.api('/api/chats', { title: 'Ny opgave', cwd, provider: agents[0].provider, project_id: $('chat-project-sel')?.value || '' })).chat.id;
+        const res = await fetch(`/api/chats/${cid}/team`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt, strategy: 'pipeline', cwd, agents }) });
+        if (!res.ok) throw new Error('Holdet kunne ikke startes. Prøv igen.');
+        // Når den første linje er her, er holdet i gang i hubben, og samtalen følger det selv.
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let first = '';
+        for (let part; !first.includes('\n\n') && !(part = await reader.read()).done;) first += decoder.decode(part.value, { stream: true });
+        reader.cancel().catch(() => {});
+        const said = JSON.parse(first.split('\n\n')[0].slice(5) || '{}');
+        if (said.type === 'error') throw new Error(said.message);
+        input.value = '';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        await window.__openChat(cid);
+        story.toEnd();
+      },
+    });
+    if (!task.value && !ui.phone.matches) task.focus();
+  }
+
+  // ==================== Tryk ====================
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest?.('[data-rd]');
+    if (!b) return;
+    const what = b.dataset.rd, row = b.closest('.msg-row')?.__row;
+    if (what === 'open') openAsk();
+    else if (what === 'off') use(null);
+    else if (what === 'by') chooseMerger(row.msg.alts);
+    else if (what === 'merge') acts.again(b.closest('.msg-row'), 'merge', mergeBy(row.msg.alts));
+  });
+  $('chat-raad-btn')?.addEventListener('click', openAsk);
+  $('chat-team-btn')?.addEventListener('click', openTeam);
+
+  window.__raad = { lines, under, take, use, start, openAsk, openTeam };
+  if ($('chat-messages').querySelector('.msg-row')) window.__repaint();
+})();

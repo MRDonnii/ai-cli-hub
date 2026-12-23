@@ -55,7 +55,7 @@
   async function load(force) {
     paint(await ui.api(`/api/usage?refresh=${force ? 'true' : 'false'}`));
   }
-  const quiet = () => load(false).catch((e) => { if (!box.childElementCount) box.replaceChildren(ui.note(e.message, 'bad')); });
+  const quiet = () => load(false).catch((e) => { if (!box.childElementCount || box.querySelector('.u-bones')) box.replaceChildren(ui.note(e.message, 'bad')); });
   ui.head('usage', () => ({ actions: [ui.round('Hent igen', 'refresh', () => load(true))] }));
   for (const name of ['usage', 'dashboard']) ui.onView(name, quiet);
   window.addEventListener('aihub-login', quiet);

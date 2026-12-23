@@ -193,7 +193,7 @@ class _Live:
         self.cost = 0.0
         self.errors: list[str] = []
         self.used = time.time()
-        self.offset = 0
+        self.offset: int | None = None  # None: stedet kendes ikke. 0: en ny fil, hvor alt mangler
         self.tasks: list[asyncio.Task[Any]] = []
 
     def same(self, account: str, args: list[str], cwd: str, sid: str) -> bool:
@@ -256,7 +256,7 @@ class _Live:
                     print(f"[AI-CLI-Hub] En linje fra Claude kunne ikke bruges: {exc!r}", flush=True)
         code = await self.proc.wait()
         if self.turn or self.current in self.mine:  # hubbens eget svar, som blev afbrudt
-            self.moved(_size(_transcript(self.config, self.sid)))
+            self.moved(_size(_transcript(self.config, self.sid)) or None)
         self.idle.set()
         if _live.get(self.chat_id) is self:
             _live.pop(self.chat_id)
@@ -278,7 +278,7 @@ class _Live:
                 return
             self.errors = [*self.errors, raw.decode("utf-8", "replace")][-40:]
 
-    def moved(self, offset: int) -> None:
+    def moved(self, offset: int | None) -> None:
         """Så langt er samtalens fil med i hubben. Huskes også på disken, så intet hentes to gange efter en genstart."""
         if offset == self.offset:
             return
@@ -295,13 +295,13 @@ class _Live:
         if path and self.queued:
             try:
                 with path.open("rb") as f:
-                    f.seek(self.offset)
+                    f.seek(self.offset or 0)
                     new = f.read()
             except OSError:
                 new = b""
             found = [at for uid in self.queued if (at := new.find(f'"uuid":"{uid}"'.encode())) >= 0]
             if found:
-                return self.offset + new.rfind(b"\n", 0, min(found)) + 1
+                return (self.offset or 0) + new.rfind(b"\n", 0, min(found)) + 1
         return _size(path)
 
     def _event(self, ev: dict[str, Any], raw: bytes) -> None:
@@ -346,10 +346,10 @@ class _Live:
             self.turn = None
             if turn:
                 turn.stdout.queue.put_nowait(json.dumps(ev).encode())
-            path, start = _transcript(self.config, self.sid), self.offset
-            self.moved(self._answer_end(path))  # nu, for om lidt kan der stå mere i filen
+            path, start = _transcript(self.config, self.sid), self.offset or 0
+            self.moved(self._answer_end(path) or None)  # nu, for om lidt kan der stå mere i filen
             if self.inserted:
-                self.tasks.append(asyncio.create_task(_fetch_inserted(self, turn, path, start, self.offset, self.inserted)))
+                self.tasks.append(asyncio.create_task(_fetch_inserted(self, turn, path, start, self.offset or 0, self.inserted)))
                 self.inserted = set()
                 return
             if turn:
@@ -410,7 +410,7 @@ def _new_session(live: _Live, old: str) -> None:
         chat = load_chat(live.chat_id) or {}
         changes = {key: {**chat[key], live.account: live.sid} for key in ("provider_sessions", "chat_sessions") if (chat.get(key) or {}).get(live.account) == old}
         uids = [f"{live.account}:{sid}" for sid in (old, live.sid)]
-        save_changes(live.chat_id, {**changes, "app_offset": 0, "owned_uids": list(dict.fromkeys([*(chat.get("owned_uids") or []), *uids]))})
+        save_changes(live.chat_id, {**changes, "app_offset": 0, "app_new": live.sid, "owned_uids": list(dict.fromkeys([*(chat.get("owned_uids") or []), *uids]))})
 
 
 async def _fetch(live: _Live) -> None:
@@ -453,13 +453,13 @@ def fetch_inserted(chat_id: str, path: Path | None, start: int, end: int, uids: 
             save_changes(chat_id, {"messages": [*chat["messages"], *fresh], "updated_at": int(time.time())})
 
 
-def fetch_new(chat_id: str, path: Path | None, offset: int) -> int:
+def fetch_new(chat_id: str, path: Path | None, offset: int | None) -> int | None:
     """Lægger det nye fra filen ind i samtalen og giver stedet, der er læst til. Det, der skrives imens, hentes næste gang."""
     from app.chat_manager import CHAT_LOCK, load_chat, save_changes
     from app.flow import fold
     from app.history_manager import _parse_messages, _read_from
 
-    if not path or not offset or _size(path) <= offset:
+    if not path or offset is None or _size(path) <= offset:
         return _size(path) or offset
     with CHAT_LOCK:
         chat = load_chat(chat_id)
@@ -527,7 +527,7 @@ async def start_turn(chat: dict[str, Any], account: str, cmd: list[str], cwd: st
         app = chat.get("app") or {}
         # En samtale fra appen passer appen selv videre, når hubben er færdig med sit svar.
         live.ours = live.keep = bool(app["mine"]) if "mine" in app else not (chat.get("imported_uid") or other or await asyncio.to_thread(_known_to_app, path))
-        live.moved(_size(path))
+        live.moved(_size(path) or None)
         await live.start(str(chat.get("title") or ""), str((other or {}).get("bridgeSessionId") or ""))
         _live[chat_id] = live
     turn = Turn(live, text)
@@ -588,7 +588,9 @@ async def _tend() -> None:
         path = await asyncio.to_thread(_transcript, live.config, sid)
         if not path or await asyncio.to_thread(open_elsewhere, live.config, sid):
             continue
-        live.offset = int((chat or {}).get("app_offset") or 0) or _size(path)
+        live.offset = (chat or {}).get("app_offset")
+        if live.offset == 0 and (chat or {}).get("app_new") != sid:  # 0 betyder kun "hent det hele" efter /clear
+            live.offset = None
         live.moved(await asyncio.to_thread(fetch_new, cid, path, live.offset))
         if cid in _live or cid not in {c["id"] for c in await asyncio.to_thread(_recent)}:
             continue  # der er lige skrevet i den

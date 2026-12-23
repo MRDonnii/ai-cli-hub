@@ -5,6 +5,7 @@ import asyncio
 import base64
 import hashlib
 import os
+import secrets
 import struct
 import urllib.request
 from pathlib import Path
@@ -142,6 +143,17 @@ def generated(provider: str, session_id: str | None, since: float) -> list[dict[
     return sorted(found, key=lambda f: f["mtime"])[-12:]
 
 
+def _store(file: Path, data: bytes) -> None:
+    """Gemmer på én gang. To, der gemmer det samme samtidig, skriver i hver sin fil."""
+    file.parent.mkdir(parents=True, exist_ok=True)
+    tmp = file.with_name(f"{file.name}.{secrets.token_hex(4)}.tmp")
+    try:
+        tmp.write_bytes(data)
+        tmp.replace(file)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 PICTURES = DATA_DIR / "uploads" / "fra-appen"
 
 
@@ -159,10 +171,7 @@ def pictures(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
         file = PICTURES / f"{hashlib.sha256(data.encode()).hexdigest()[:24]}{ext}"
         try:
             if not file.exists():
-                file.parent.mkdir(parents=True, exist_ok=True)
-                tmp = file.with_suffix(".tmp")
-                tmp.write_bytes(base64.b64decode(data))
-                tmp.replace(file)
+                _store(file, base64.b64decode(data))
         except (OSError, ValueError):
             continue
         found.append({"name": f"Billede{ext}", "path": str(file), "is_image": True, "size": file.stat().st_size, "url": f"/api/media/file?path={quote(str(file))}"})
@@ -203,12 +212,9 @@ async def api_media_file(path: str, download: bool = False, _user: str = Depends
 
 
 def _fetch_mermaid(target: Path) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
     with urllib.request.urlopen(MERMAID_URL, timeout=30) as resp:
         data = resp.read()
-    tmp = target.with_suffix(".tmp")
-    tmp.write_bytes(data)
-    tmp.replace(target)
+    _store(target, data)
 
 
 @router.get("/static-ext/mermaid.js")

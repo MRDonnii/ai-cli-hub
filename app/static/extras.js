@@ -74,7 +74,7 @@
     ['Indstillinger', ICON.valg, () => view('settings')],
   ];
   const chatItem = (c, q) => ({
-    html: `<span class="find-ic">${svg(ICON.samtale)}</span><span class="find-text"><span class="find-top"><span class="find-title">${marked(c.title, c.title_marks)}</span><span class="find-when">${esc(when(c.updated_at))}</span></span>${
+    html: `<span class="find-ic">${svg(ICON.samtale)}</span><span class="find-text"><span class="find-top"><span class="find-title">${marked(c.title, c.title_marks)}</span><span class="find-when">${c.archived ? 'Arkiveret · ' : ''}${esc(when(c.updated_at))}</span></span>${
       c.snippet ? `<span class="find-snippet">${c.role === 'user' ? 'Dig: ' : ''}${marked(c.snippet, c.marks)}</span>` : ''}${
       project(c.project_id) ? `<span class="find-meta">${esc(project(c.project_id))}${q && c.count > 1 ? ` · ${c.count} beskeder passer` : ''}</span>` : q && c.count > 1 ? `<span class="find-meta">${c.count} beskeder passer</span>` : ''}</span>`,
     run: async () => { await openChat(c.id); if (q && c.snippet) jump(c, q); },
@@ -293,6 +293,7 @@
       .catch(() => { told = ''; });
   }
   setInterval(report, 2000);
+  window.__tellSeen = report;
   for (const ev of ['visibilitychange', 'pagehide']) document.addEventListener(ev, report);
 
   // ==================== Tryk på en besked ====================

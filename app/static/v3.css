@@ -108,22 +108,6 @@
   margin: 0;
 }
 
-/* Dual-AI Compare */
-.compare-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px;
-  margin-top: 10px;
-}
-.compare-col {
-  background: var(--bg-2);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 12px;
-  max-height: 52vh;
-  overflow-y: auto;
-}
-
 @media (max-width: 960px) {
   .git-drawer {
     position: fixed;
@@ -135,5 +119,12 @@
     z-index: 42;
     box-shadow: -10px 0 40px var(--shadow-c);
   }
-  .compare-grid { grid-template-columns: 1fr; }
 }
+
+/* Planlagt: ugedagene */
+.plan-days { display:grid; grid-template-columns:repeat(7, 1fr); gap:6px; max-width:380px; }
+.plan-days button { aspect-ratio:1; max-height:48px; min-width:0; padding:0; border:1px solid var(--border); border-radius:50%; background:transparent; color:var(--muted); font:inherit; font-size:14.5px; cursor:pointer; transition:transform .12s, background .15s; }
+.plan-days button:hover { background:var(--hover); }
+.plan-days button:active { transform:scale(.94); }
+.plan-days button[aria-pressed="true"] { border-color:transparent; background:var(--text); color:var(--bg); }
+.plan-checks { display:flex; flex-direction:column; gap:4px; }

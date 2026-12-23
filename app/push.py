@@ -139,8 +139,47 @@ def seen(device: str, chat_id: str, visible: bool) -> int:
             screens[device] = {"chat": chat_id, "at": int(now)}
             data["unread"] = [c for c in data["unread"] if c != chat_id]
         data["seen"] = screens
-        data["unread"] = [c for c in data["unread"] if (DATA_DIR / "chats" / f"{c}.json").exists()]
-        return len(data["unread"])
+        return _tidy(data)
+
+
+def _tidy(data: dict[str, Any]) -> int:
+    data["unread"] = [c for c in data["unread"] if (DATA_DIR / "chats" / f"{c}.json").exists()]
+    data["news"] = {c: n for c, n in data.get("news", {}).items() if c in data["unread"]}
+    return len(data["unread"])
+
+
+def _watched(data: dict[str, Any]) -> dict[str, Any]:
+    return {d: s for d, s in data["seen"].items() if time.time() - s["at"] < SEEN_FOR}
+
+
+def _add(data: dict[str, Any], chat_id: str, failed: bool, asks: bool, at: int) -> None:
+    data["unread"] = [*(c for c in data["unread"] if c != chat_id), chat_id]
+    first = data.setdefault("news", {}).get(chat_id, {}).get("at", at)
+    data["news"][chat_id] = {"at": first, "failed": failed, "asks": asks}
+
+
+def mark(chat_id: str, failed: bool = False) -> None:
+    """Der er noget nyt i samtalen, men det er ikke en besked på telefonen værd."""
+    with _state() as data:
+        if all(s["chat"] != chat_id for s in _watched(data).values()):
+            _add(data, chat_id, failed, False, int(time.time()))
+
+
+def news() -> dict[str, dict[str, Any]]:
+    """Samtaler med noget, brugeren ikke har set: siden hvornår, og om det gik galt eller venter på svar.
+    Det er her, alle enheder får deres blå prikker fra."""
+    try:
+        data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    known = data.get("news") or {}
+    return {c: known.get(c) or {"at": 0, "failed": False, "asks": False} for c in data.get("unread") or []}
+
+
+def all_seen(chat_ids: list[str]) -> int:
+    with _state() as data:
+        data["unread"] = [c for c in data["unread"] if c not in chat_ids]
+        return _tidy(data)
 
 
 # --- Afsendelse ---
@@ -172,17 +211,17 @@ def first_line(content: str, limit: int = 140) -> str:
     return ""
 
 
-async def notify(chat_id: str, title: str, answer: dict[str, Any], failed: bool = False) -> None:
+async def notify(chat_id: str, title: str, answer: dict[str, Any], failed: bool = False, planned: bool = False) -> None:
     steps = [s for p in answer.get("parts") or [] for s in p.get("steps") or []]
     asks = bool(steps) and steps[-1].get("kind") == "ask"
     with _state() as data:
-        screens = {d: s for d, s in data["seen"].items() if time.time() - s["at"] < SEEN_FOR}
+        screens = _watched(data)
         if any(s["chat"] == chat_id for s in screens.values()):
             return
-        data["unread"] = [*(c for c in data["unread"] if c != chat_id), chat_id]
+        _add(data, chat_id, failed, asks, int(answer.get("created_at") or time.time()))
         badge = len(data["unread"])
         subs = [s for s in data["subs"].values() if s["device"] not in screens]
-    long_enough = (answer.get("duration_ms") or 0) >= LONG_ENOUGH * 1000
+    long_enough = planned or (answer.get("duration_ms") or 0) >= LONG_ENOUGH * 1000
     if not subs or not (failed or asks or long_enough) or not available():
         return
     text = first_line(answer.get("content", ""))
@@ -196,14 +235,28 @@ async def notify(chat_id: str, title: str, answer: dict[str, Any], failed: bool 
         print(f"[AI-CLI-Hub] Beskeden kunne ikke sendes: {err}", flush=True)
 
 
+# Planlagte opgaver, der er i gang: skal der kun gives besked, hvis der er noget at sige, og gik det galt?
+planned_chats: dict[str, dict[str, bool]] = {}
+NOTHING = "Intet at melde"
+
+
+def is_nothing(content: str) -> bool:
+    return first_line(content).lower().startswith(NOTHING.lower()) and len(content) < 60
+
+
 def answer_done(chat_id: str, title: str, answer: dict[str, Any], failed: bool = False) -> None:
     """Kaldes, når et svar er færdigt. Sender i baggrunden, så svaret aldrig venter på det."""
     if title.startswith("Team-"):  # midlertidige samtaler, når flere agenter arbejder sammen
         return
+    planned = planned_chats.get(chat_id)
+    if planned:
+        planned["failed"] = failed
+    if planned and planned["only_news"] and not failed and is_nothing(answer.get("content", "")):
+        return
 
     async def run() -> None:
         try:
-            await notify(chat_id, title, answer, failed)
+            await notify(chat_id, title, answer, failed, bool(planned))
         except Exception as exc:
             print(f"[AI-CLI-Hub] Beskeden kunne ikke sendes: {exc}", flush=True)
 

@@ -233,14 +233,17 @@ def fold(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for m in messages:
         if m["role"] == "result":
+            left = dict(m["ids"])  # én besked kan have svar på flere trin
             for prev in reversed(out[-40:]):
-                hit = next((s for s in prev.get("work") or () if s.get("id") in m["ids"]), None)
-                if hit:
+                for hit in prev.get("work") or ():
+                    if hit.get("id") not in left:
+                        continue
                     hit["done"] = True
-                    if m["ids"][hit["id"]]:
+                    if left.pop(hit["id"]):
                         hit["bad"] = True
                     elif file := (m.get("files") or {}).get(hit["id"]):
                         prev["changed"] = _more_changed(prev.get("changed"), hit["id"], file)
+                if not left:
                     break
             continue
         if m["role"] != "work":

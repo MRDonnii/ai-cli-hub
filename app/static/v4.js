@@ -104,7 +104,7 @@
   $('chat-export-btn')?.addEventListener('click', () => {
     const cid = window.__getActiveChatId ? window.__getActiveChatId() : null;
     if (!cid) { ui.toast('Vælg en samtale først.'); return; }
-    window.open(`/api/chats/${cid}/export`, '_blank');
+    window.__away.save(cid);
   });
 
   // ==================== 5. LOCAL PC CONTROL COMPANION STATUS & SKÆRMBILLEDE ====================

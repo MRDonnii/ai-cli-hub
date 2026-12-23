@@ -15,6 +15,7 @@
 
   const PATHS = {
     ny: '<path d="M12 5v14M5 12h14"/>',
+    arkiv: '<path d="M4 5h16v4H4zM5.5 9v10h13V9M10 13h4"/>',
     soeg: '<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>',
     side: '<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M9.5 4.5v15"/>',
     filter: '<path d="M4 7h16M7 12h10M10 17h4"/>',
@@ -153,7 +154,8 @@
     newBtn.addEventListener('click', () => { toChat(); sidebar.classList.remove('open'); });
     // Det, der ikke bruges hver dag, ligger under Mere. Er man inde på en af siderne, bliver den stående, selv om Mere er foldet sammen.
     const folded = el('div', 'sh-more-box', navItem('skills', 'Skills'), navItem('mcp', 'Værktøjer'), navItem('schedules', 'Planlagt'),
-      navItem('terminal', 'Terminal'), navItem('machines', 'Maskiner'), navItem('usage', 'Forbrug'), navItem('history', 'Historik'));
+      navItem('terminal', 'Terminal'), navItem('machines', 'Maskiner'), navItem('usage', 'Forbrug'), navItem('history', 'Historik'),
+      btn('sh-row', 'Arkiverede', 'arkiv', () => window.__away.open()));
     const fold = btn('sh-row sh-more-btn', 'Mere', 'mere', () => setFold(!folded.classList.contains('open')));
     fold.append(svg('chevron'));
     function setFold(open) {
@@ -234,12 +236,14 @@
     const moreMenu = el('div', '');
     const asRow = (id, label) => { const b = $(id); b.className = 'sh-row'; b.textContent = label; b.removeAttribute('title'); return b; };
     const pinRow = btn('sh-row', 'Fastgør', null, () => window.__pages.pin(st.activeChatId, !live()?.pinned));
-    moreMenu.append(pinRow, btn('sh-row', 'Flyt til projekt', null, () => window.__pages.moveMenu(under(moreBtn), st.activeChat)), el('hr', ''),
-      asRow('chat-quota-btn', 'Forbrug lige nu'), asRow('chat-open-term-btn', 'Åbn mappen i terminal'), asRow('chat-export-btn', 'Gem samtalen som fil'));
+    const awayRow = btn('sh-row', 'Arkivér', null, () => window.__away.toggle(live() || st.activeChat));
+    moreMenu.append(btn('sh-row', 'Find i samtalen', null, () => window.__find.open()), pinRow, btn('sh-row', 'Flyt til projekt', null, () => window.__pages.moveMenu(under(moreBtn), st.activeChat)), el('hr', ''),
+      asRow('chat-quota-btn', 'Forbrug lige nu'), asRow('chat-open-term-btn', 'Åbn mappen i terminal'), asRow('chat-export-btn', 'Hent samtalen'),
+      el('hr', ''), awayRow, btn('sh-row', 'Slet', null, () => window.__away.remove(live() || st.activeChat)));
     const selects = Object.fromEntries(['project-sel', 'provider', 'model', 'effort', 'mode', 'cwd'].map((k) => [k, $(`chat-${k}`)]));
     const surfaceSwitch = $('chat-surface');
     const teamBtn = asRow('chat-team-btn', 'Flere agenter på opgaven');
-    const cmpBtn = asRow('chat-compare-btn', 'Sammenlign to agenter');
+    const allBtn = asRow('chat-raad-btn', 'Spørg alle');
     const moreWrap = el('div', 'sh-pop', moreBtn, moreMenu);
     controls.replaceChildren(btn('sh-icon sh-open-side', 'Vis siden', 'side', toggleSide), title, iconize($('chat-git-toggle'), 'panel', 'Filer og ændringer'), moreWrap);
     menu(moreBtn, moreMenu);
@@ -260,7 +264,7 @@
     const slash = btn('sh-row', 'Brug en skill', null, () => write(`/${input.value}`));
     const shot = asRow('chat-pc-screen-btn', 'Skærmbillede fra din pc');
     shot.classList.add('hidden');
-    plusMenu.append(asRow('chat-upload-btn', 'Vedhæft fil eller billede'), shot, slash, el('hr', ''), teamBtn, cmpBtn);
+    plusMenu.append(asRow('chat-upload-btn', 'Vedhæft fil eller billede'), shot, slash, el('hr', ''), allBtn, teamBtn);
     const plusWrap = el('div', 'sh-pop', plus, plusMenu);
     menu(plus, plusMenu);
 
@@ -304,11 +308,11 @@
     // Forsiden: hilsen, skrivefelt og få forslag
     const starter = (icon, run, label = '') => btn('', label, icon, run);
     const inChat = () => root.classList.contains('chat-surface');
-    const goOn = starter('fortsaet', () => window.__openChat(goOn.dataset.id));
+    const goOn = starter('fortsaet', () => (goOn.dataset.id ? window.__openChat(goOn.dataset.id) : window.__since.open()));
     const starters = el('div', 'sh-starters', goOn,
       starter('plan', () => write(inChat() ? 'Hjælp mig med at lave en plan for ' : '/plan '), 'Lav en plan'),
       starter('kode', () => write('/review Gennemgå de seneste ændringer i projektet'), 'Gennemgå kode'),
-      starter('to', () => cmpBtn.click(), 'Spørg to agenter'));
+      starter('to', () => allBtn.click(), 'Spørg alle'));
     [2, 3].forEach((i) => starters.children[i].classList.add('sh-agent-only'));
     place.after(starters);
     const hello = el('div', 'chat-empty', el('div', 'sh-hello'));
@@ -325,6 +329,7 @@
       crumb.hidden = !proj;
       crumb.style.setProperty('--proj-color', proj?.color || 'var(--faint)');
       setText(crumb.firstChild, proj?.name || '');
+      setText(awayRow.firstChild, window.__away?.archived(c) ? 'Hent frem fra arkivet' : 'Arkivér');
       setText(pinRow.firstChild, live()?.pinned ? 'Frigør' : 'Fastgør');
 
       const p = selects['project-sel'], where = st.chatProjects.find((x) => x.id === p.value);
@@ -338,11 +343,16 @@
 
       setText(hello.querySelector('h2'), [greeting(), person($('current-user').textContent)].filter(Boolean).join(', '));
       // Har man lige siddet ved en anden enhed, er det den samtale, man vil videre med.
+      // Er flere agenter blevet færdige imens, står det i stedet.
+      const news = window.__since?.line();
       const from = window.__husk?.elsewhere();
-      const last = from?.chat || st.chats.find((x) => x.message_count && x.id !== st.activeChatId);
-      goOn.hidden = !last;
+      const fresh = st.chats.find((x) => st.unreadChatIds.has(x.id) && x.id !== st.activeChatId && !x.running);
+      const last = news ? null : from?.chat || fresh || st.chats.find((x) => x.message_count && x.id !== st.activeChatId);
+      goOn.hidden = !last && !news;
+      goOn.classList.toggle('since-line', Boolean(news || (!from && fresh)));
       goOn.dataset.id = last?.id || '';
-      setText(goOn.lastChild, `${from ? `Fortsæt fra ${from.kind}` : 'Fortsæt'}: ${last?.title || ''}`);
+      const label = from ? `Fortsæt fra ${from.kind}` : fresh ? window.__since?.word(fresh).replace(/^./, (x) => x.toUpperCase()) : 'Fortsæt';
+      setText(goOn.lastChild, news || `${label}: ${last?.title || ''}`);
       goOn.title = last?.title || '';
     }
     window.__paintShell = paint;
@@ -596,7 +606,7 @@
   }
 
   // --- Genveje ---
-  const COVER = '.modal:not(.hidden), .cmdk-modal:not(.hidden), dialog[open], .find:not(.hidden), .ctx-menu:not(.hidden), .sh-menu:not(.hidden), .slash-menu:not(.hidden), .quota-popover:not(.hidden), .pg-veil, .vw:not(.hidden)';
+  const COVER = '.modal:not(.hidden), .cmdk-modal:not(.hidden), dialog[open], .find:not(.hidden), .ctx-menu:not(.hidden), .sh-menu:not(.hidden), .slash-menu:not(.hidden), .quota-popover:not(.hidden), .pg-veil, .vw:not(.hidden), .fd-bar';
   function keys({ st, input, phone }) {
     const inField = (n) => Boolean(n?.closest?.('input, textarea, select, [contenteditable="true"], .xterm'));
     // Lytter først af alle, så et Esc, der lukker en menu, ikke også stopper svaret
@@ -737,7 +747,7 @@
 
     // Åbent felt: man skriver, der ligger noget i det, eller valgene er fremme.
     let held = false;
-    const bars = [$('chat-att-bar')].filter(Boolean);
+    const bars = [$('chat-att-bar'), $('rd-mark')].filter(Boolean);
     function syncOpen() {
       const open = held || Boolean(input.value) || !choices.classList.contains('hidden')
         || bars.some((b) => !b.classList.contains('hidden') && b.childElementCount) || Boolean($('chat-skill-bar')?.querySelector('.active'));

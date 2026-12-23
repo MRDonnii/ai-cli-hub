@@ -7,10 +7,10 @@ import secrets
 import time
 from typing import Any
 
-from app import claude_live, handover
-from app.chat_manager import CHAT_LOCK, cancel_and_wait, is_running, list_chats, load_chat, save_changes, stream_chat_turn
+from app import claude_live, handover, raad
+from app.chat_manager import CHAT_LOCK, cancel_and_wait, is_running, list_chats, load_chat, save_changes
 
-FIELDS = ("prompt", "provider", "model", "effort", "mode", "surface", "cwd", "skill_ids", "attachments")
+FIELDS = ("prompt", "provider", "model", "effort", "mode", "surface", "cwd", "skill_ids", "attachments", "spoken", "pick", "panel")
 MAX = 50
 _sending: dict[str, asyncio.Task[None]] = {}
 _wake = asyncio.Event()
@@ -64,7 +64,7 @@ async def send_now(chat_id: str, message_id: str) -> bool:
 async def _send(chat_id: str, item: dict[str, Any]) -> None:
     started = False
     refused = ""
-    async for chunk in stream_chat_turn(chat_id, item["prompt"], message_id=item["id"], from_queue=True, **{
+    async for chunk in raad.turn(chat_id, item["prompt"], message_id=item["id"], from_queue=True, **{
         k: item.get(k) for k in FIELDS if k != "prompt"
     }):
         if started:
@@ -78,9 +78,7 @@ async def _send(chat_id: str, item: dict[str, Any]) -> None:
         started = True
         take(chat_id, item["id"])
     if refused:
-        with CHAT_LOCK:
-            line = (load_chat(chat_id) or {}).get("queue") or []
-            save_changes(chat_id, {"queue": [{**q, "error": refused} if q["id"] == item["id"] else q for q in line]})
+        take_error(chat_id, item["id"], refused)
 
 
 def _ready(chat_id: str, busy: dict[str, Any]) -> dict[str, Any] | None:
@@ -116,25 +114,25 @@ async def _loop() -> None:
                 item = await asyncio.to_thread(_ready, chat_id, busy)
                 if item:
                     task = _sending[chat_id] = asyncio.create_task(_send(chat_id, item))
-                    task.add_done_callback(lambda t, c=chat_id: _done(c, t))
+                    task.add_done_callback(lambda t, c=chat_id, i=item["id"]: _done(c, i, t))
         except Exception as exc:
             print(f"[AI-CLI-Hub] Køen kunne ikke sendes: {exc}", flush=True)
             await asyncio.sleep(3)
 
 
-def _done(chat_id: str, task: asyncio.Task[None]) -> None:
+def _done(chat_id: str, item_id: str, task: asyncio.Task[None]) -> None:
     _sending.pop(chat_id, None)
     if not task.cancelled() and task.exception():
         print(f"[AI-CLI-Hub] En besked i kø kunne ikke sendes: {task.exception()}", flush=True)
-        take_error(chat_id, str(task.exception()))
+        take_error(chat_id, item_id, str(task.exception()))
     _wake.set()
 
 
-def take_error(chat_id: str, text: str) -> None:
+def take_error(chat_id: str, item_id: str, text: str) -> None:
     with CHAT_LOCK:
         line = (load_chat(chat_id) or {}).get("queue") or []
-        if line:
-            save_changes(chat_id, {"queue": [{**line[0], "error": text}, *line[1:]]})
+        if any(q["id"] == item_id for q in line):
+            save_changes(chat_id, {"queue": [{**q, "error": text} if q["id"] == item_id else q for q in line]})
 
 
 def start() -> None:

@@ -62,7 +62,14 @@
       dots.setAttribute('aria-label', `Trin ${i + 1} af ${names.length}`);
       dots.hidden = names.length < 2;
       back.style.visibility = i ? '' : 'hidden';
-      page.replaceChildren(el('div', 'wl-in', first && window.__starMark(), head, el('p', 'wl-lead', text), ...make(() => show(at + 1), me)));
+      // En kode, der er skiftet, skal man ikke kunne bladre tilbage til.
+      const next = () => {
+        if (names[i] !== 'password' || me.first_password) return show(i + 1);
+        names.splice(i, 1);
+        dots.lastChild.remove();
+        show(i);
+      };
+      page.replaceChildren(el('div', 'wl-in', first && window.__starMark(), head, el('p', 'wl-lead', text), ...make(next, me)));
       page.scrollTop = 0;
       head.focus({ preventScroll: true });
       if (!first && !ui.calm.matches) page.firstChild.animate([{ opacity: 0, transform: `translateX(${forward ? 28 : -28}px)` }, { opacity: 1, transform: 'none' }], { duration: 260, easing: 'cubic-bezier(.32,.72,0,1)' });

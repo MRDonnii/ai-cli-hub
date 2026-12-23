@@ -12,7 +12,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
-from typing import Any, AsyncGenerator
+from typing import Any, AsyncGenerator, Callable
 
 from app import media
 from app import changes as file_changes
@@ -800,14 +800,16 @@ def _save_draft(chat_id: str) -> None:
         if chat and asked in have and msg["id"] not in have:
             msg.update(parts=flow.stopped(msg["parts"], CUT_OFF), content=f"{msg['content']}\n\n{CUT_OFF}".strip(), interrupted=True, created_at=int(time.time()))
             branch.place(chat["messages"], msg)
-            changes = {"messages": chat["messages"], "updated_at": msg["created_at"], **branch.pick(chat, msg)}
+            changes = {"messages": chat["messages"], "updated_at": msg["created_at"]}
             if not msg.get("aside"):
                 changes.update(last_provider=msg["provider"], last_surface=msg["surface"])
             if chat.get("app"):
-                changes["app_offset"] = claude_live.file_end({**chat, **changes})
+                changes["app_offset"] = claude_live.file_end({**chat, **changes}) or None
             save_changes(chat_id, changes)
             if chat.get("part_of"):
                 _append_message(chat["part_of"], {**msg, "agent_role": chat["title"]})
+            elif not chat.get("sync_hidden"):
+                push.mark(chat_id, failed=True)
         path.unlink()
         if chat and chat.get("part_of"):
             delete_chat(chat_id)
@@ -856,6 +858,14 @@ def run_doing(run: dict[str, Any]) -> str:
     return str(run.get("status") or "")
 
 
+def is_archived(chat: dict[str, Any]) -> int:
+    """Hvornår samtalen blev arkiveret. 0, når der er skrevet i den siden."""
+    at = chat.get("archived") or 0
+    if at and any(m.get("role") == "user" and (m.get("created_at") or 0) > at for m in chat.get("messages") or []):
+        return 0
+    return at
+
+
 def _list_rows() -> list[dict[str, Any]]:
     """Det, der står i samtalernes filer. Der ses kun efter igen, når hubben har gemt noget, eller der er gået et sekund."""
     rev, now = _LIST["rev"], time.monotonic()
@@ -877,6 +887,7 @@ def _list_rows() -> list[dict[str, Any]]:
                     "title": c.get("title", "Ny opgave"),
                     "cwd": c.get("cwd", str(HOME / "projects")),
                     "provider": c.get("provider", "claude-primary"),
+                    "by": answered_by(c),
                     "model": c.get("model", ""),
                     "effort": c.get("effort", "medium"),
                     "mode": c.get("mode", "auto"),
@@ -886,6 +897,8 @@ def _list_rows() -> list[dict[str, Any]]:
                     "message_count": len(c.get("messages", [])),
                     "updated_at": c.get("updated_at", c.get("created_at", 0)),
                     "sync_hidden": bool(c.get("sync_hidden")),
+                    "deleted": bool(c.get("deleted")),
+                    "archived": is_archived(c),
                     "app_url": (c.get("app") or {}).get("url", ""),
                     "app_mine": bool((c.get("app") or {}).get("mine")),
                     "queued": len(c.get("queue") or []),
@@ -901,11 +914,14 @@ def _list_rows() -> list[dict[str, Any]]:
     return rows
 
 
-def list_chats() -> list[dict[str, Any]]:
+def list_chats(archived: bool = False) -> list[dict[str, Any]]:
+    """Samtalerne på listerne. De slettede er aldrig med, og de arkiverede kun, når der bedes om dem."""
     items: list[dict[str, Any]] = []
     elsewhere = claude_live.working_elsewhere()
     for row in _list_rows():
-        item = {k: v for k, v in row.items() if k != "sids"}
+        if row["deleted"] or (row["archived"] and not archived):
+            continue
+        item = {k: v for k, v in row.items() if k not in ("sids", "deleted", "archived")}
         run = _ACTIVE_RUNS.get(item["id"])
         there = next((s for s in row["sids"] if s in elsewhere), None)
         item["running"] = is_running(item["id"]) or bool(there)
@@ -992,9 +1008,15 @@ def update_chat_settings(
         return chat
 
 
+def answered_by(chat: dict[str, Any]) -> str:
+    """Den, der svarer i samtalen. Står den på Auto, er det den, der svarede sidst."""
+    chosen = chat.get("provider", "claude-primary")
+    return (chat.get("last_provider") if chosen == "auto" else "") or chosen
+
+
 def list_open_in_app() -> list[dict[str, Any]]:
     """Samtaler startet i hubben, som også står i Claude-appen."""
-    return [c for c in list_chats() if c["app_mine"] and c["provider"] in claude_live.ACCOUNTS]
+    return [c for c in list_chats(archived=True) if c["app_mine"] and c["by"] in claude_live.ACCOUNTS]
 
 
 def delete_chat(chat_id: str) -> bool:
@@ -1018,23 +1040,28 @@ def delete_chat(chat_id: str) -> bool:
 
 
 def export_chat_markdown(chat_id: str) -> tuple[str, str]:
+    """Samtalen som en fil, der kan læses: spørgsmål, svar og navnene på de vedhæftede filer."""
     chat = load_chat(chat_id)
     if not chat:
         raise ValueError("Chat findes ikke")
-    title = chat.get("title") or "AI-CLI-Hub-Chat"
-    safe = re.sub(r"[^a-zA-Z0-9æøåÆØÅ._-]+", "-", title).strip("-")[:60] or "chat"
-    lines = [
-        f"# {title}",
-        "",
-        f"- **Projektmappe:** `{chat.get('cwd', '')}`",
-        f"- **Antal beskeder:** {len(chat.get('messages', []))}",
-        "",
-        "---",
-        "",
-    ]
+    title = chat.get("title") or "Samtale"
+    safe = re.sub(r"[^a-zA-Z0-9æøåÆØÅ._-]+", "-", title).strip("-.")[:60] or "samtale"
+    names = {"claude": "Claude", "codex": "ChatGPT", "agy": "Gemini", "ollama": "Ollama"}
+    lines, before = [f"# {title}", ""], ""
     for m in chat.get("messages", []):
-        who = "Bruger" if m.get("role") == "user" else f"Assistent ({m.get('provider', '')} · {m.get('model', '')})"
-        lines.append(f"## {who}\n\n{m.get('content', '')}\n\n---\n")
+        day = time.strftime("%d.%m.%Y", time.localtime(m["created_at"])) if m.get("created_at") else ""
+        if day and day != before:
+            lines += [f"*{day}*", ""]
+            before = day
+        provider = str(m.get("provider") or "")
+        who = "Dig" if m.get("role") == "user" else next((n for k, n in names.items() if provider.startswith(k)), "Svar")
+        lines += [f"## {who}", ""]
+        files = [str(a.get("name") or a.get("saved_name") or "fil") for a in m.get("attachments") or []]
+        if files:
+            lines += [f"Vedhæftet: {', '.join(files)}", ""]
+        text = str(m.get("content") or "").strip()
+        if text:
+            lines += [text, ""]
     return f"{safe}.md", "\n".join(lines)
 
 
@@ -1171,6 +1198,24 @@ def _tell(chat_id: str, event: dict[str, Any] | None) -> None:
             q.put_nowait(line)
 
 
+def receive(chat_id: str, message_id: str | None, from_queue: bool, changes: dict[str, Any], place: Callable[[dict[str, Any]], None]) -> tuple[dict[str, Any], str]:
+    """Gemmer en ny besked. Giver samtalen, eller grunden til at beskeden ikke skal sendes alligevel."""
+    with CHAT_LOCK:
+        # Læses igen: der kan være lagt en besked i kø eller taget en ud, siden samtalen blev hentet.
+        fresh = load_chat(chat_id)
+        if fresh is None:
+            return {}, "Chat findes ikke"
+        queue = fresh.get("queue") or []
+        if from_queue and all(q["id"] != message_id for q in queue):
+            return {}, "Beskeden er taget ud af køen"
+        if message_id:
+            changes["received_ids"] = [*(fresh.get("received_ids") or []), message_id][-50:]
+        if from_queue:
+            changes["queue"] = [q for q in queue if q["id"] != message_id]
+        place(fresh)
+        return save_changes(chat_id, {**changes, "messages": fresh["messages"]}) or fresh, ""
+
+
 async def stream_chat_turn(
     chat_id: str,
     raw_prompt: str,
@@ -1184,9 +1229,13 @@ async def stream_chat_turn(
     surface: str | None = None,
     message_id: str | None = None,
     variant: dict[str, Any] | None = None,
+    pick: dict[str, Any] | None = None,
     from_queue: bool = False,
+    note: str = "",
+    spoken: bool | None = False,
 ) -> AsyncGenerator[str, None]:
-    """Kører én tur mod valgt CLI+model+mode, streamer SSE-events og gemmer historik + resume-ID."""
+    """Kører én tur mod valgt CLI+model+mode, streamer SSE-events og gemmer historik + resume-ID.
+    note: en besked til agenten, som ikke står i samtalen."""
     usage: dict[str, Any] = {}
     ollama_alias = ""
     saved = load_chat(chat_id) or {}
@@ -1221,27 +1270,31 @@ async def stream_chat_turn(
         return
 
     active_provider = provider or chat.get("provider", "claude-primary")
+    active_surface = surface if surface in ("agent", "chat") else chat.get("surface", "agent")
+    branch.follow(chat, pick)
     alt: dict[str, Any] | None = None  # et ekstra svar på et spørgsmål, der allerede er svaret på
     if variant:
         try:
-            alt = branch.begin(chat, variant, active_provider)
+            alt = branch.begin(chat, variant, active_provider, active_surface)
         except ValueError as exc:
             yield f"data: {json.dumps({'type': 'error', 'code': 'refused', 'message': str(exc)})}\n\n"
             return
         if alt["kind"] != "edit":
             raw_prompt, attachments, skill_ids = alt["prompt"], alt["attachments"], alt["skill_ids"]
-    past = {**chat, "messages": alt["base"] if alt else branch.visible(chat), "whole": bool(alt or chat.get("picks") or chat.get("branch_of"))}
+    past = {**chat, "messages": alt["base"] if alt else branch.visible(chat), "whole": bool(alt or any(chat.get(k) for k in ("picks", "branch_of", "panel_of")))}
     active_model = model if model is not None else chat.get("model", "")
     active_effort = effort or chat.get("effort", "medium")
     active_mode = mode or chat.get("mode", "auto")
-    active_surface = surface if surface in ("agent", "chat") else chat.get("surface", "agent")
+    merging = bool(alt and alt["kind"] == "merge")
+    if merging:
+        active_surface = "chat"  # et samlet svar er kun tekst
     is_chat = active_surface == "chat"
     # Chat og agent har hver deres samtale hos udbyderen, så agentens adgang aldrig følger med over i chatten.
     sessions_key = "chat_sessions" if is_chat else "provider_sessions"
     active_cwd = cwd if (cwd and Path(cwd).is_dir()) else chat.get("cwd", str(HOME / "projects"))
 
     # Smart Auto-Router: vælger bedste udbyder & model ud fra opgavetype og live kvote!
-    routed_note = ""
+    chosen = {"provider": active_provider, "model": active_model, "effort": active_effort}
     if active_provider == "auto":
         subs = {s["chat_provider"]: s for s in usage.get("subscriptions", []) if s.get("status") == "ok" and s.get("windows")}
         def _free(pid: str) -> float:
@@ -1259,7 +1312,6 @@ async def stream_chat_turn(
         entry = _provider(active_provider)
         active_model = _first(entry["models"], family) if family else entry["default_model"]
         active_effort = "medium" if quick else "high"
-        routed_note = f"Auto-Router valgte {active_provider} / {active_model}"
 
     agy_cli_model: str | None = None
     agy_cli_effort: str | None = None
@@ -1267,6 +1319,8 @@ async def stream_chat_turn(
         active_model, active_effort, agy_cli_model, agy_cli_effort = _resolve_agy_cli_target(active_model, active_effort)
     else:
         active_effort = _fit_effort(active_provider, active_model, active_effort)
+    if chosen["provider"] != "auto":  # Auto bliver ved med at være Auto, så den næste besked også får den bedste
+        chosen = {"provider": active_provider, "model": active_model, "effort": active_effort}
 
     # Indsæt evt. projekt-instruktioner hvis chatten hører til et projekt
     proj_instr = ""
@@ -1297,13 +1351,15 @@ async def stream_chat_turn(
         switched_provider = False  # hele samtalen sendes med hver gang
 
     final_prompt = _compose_final_prompt(past, cleaned_text, applied_skills, atts, switched_provider, alt["note"] if alt else "")
+    if note:
+        final_prompt += plain_text.note(note)
     # Claude og ChatGPT får hubbens egne oplysninger ved siden af beskeden, så de ikke står i samtalen i apperne.
     beside = active_provider in claude_live.ACCOUNTS or (active_provider in ("codex", "codex-2") and not is_chat)
-    spoken = speech.hint(raw_prompt)
-    if spoken and not (beside and active_provider.startswith("codex")):  # Claude kører videre mellem beskederne, så dér følger den med beskeden
-        final_prompt += plain_text.note(spoken)
-        spoken = ""
-    about = "\n\n".join(t for t in (media.HINT, proj_instr, spoken) if t)
+    aloud = speech.SPOKEN if spoken else ""
+    if aloud and not (beside and active_provider.startswith("codex")):  # Claude kører videre mellem beskederne, så dér følger den med beskeden
+        final_prompt += plain_text.note(aloud)
+        aloud = ""
+    about = "\n\n".join(t for t in (media.HINT, proj_instr, aloud) if t)
     if not beside:
         new = switched_provider or not existing_session_id
         final_prompt += plain_text.note(media.HINT if new else "", proj_instr)
@@ -1332,37 +1388,27 @@ async def stream_chat_turn(
         "surface": active_surface,
         "created_at": now,
         **branch.marks(alt),
+        **({"spoken": True} if spoken else {}),
     }
     answer_id = secrets.token_hex(4)
     aside = bool(alt and alt["aside"])
     changes: dict[str, Any] = {"updated_at": now, **({"title": short} if short else {})}
-    if not aside:
-        changes.update(provider=active_provider, model=active_model, effort=active_effort, mode=active_mode, surface=active_surface, cwd=active_cwd)
+    if not aside and not merging:
+        changes.update(**chosen, mode=active_mode, surface=active_surface, cwd=active_cwd)
     # Et ekstra svar har ikke altid sit eget spørgsmål med. Så hører det til det spørgsmål, der allerede står der.
     asked = user_msg["id"] if not alt or alt["own"] else alt["of"]
-    gone = ""
-    with CHAT_LOCK:
-        # Læses igen: der kan være lagt en besked i kø eller taget en ud, siden samtalen blev hentet ovenfor.
-        fresh = load_chat(chat_id)
-        queue = (fresh or {}).get("queue") or []
-        if fresh is None:
-            gone = "Chat findes ikke"
-        elif from_queue and all(q["id"] != message_id for q in queue):
-            gone = "Beskeden er taget ud af køen"
-        else:
-            if message_id:
-                changes["received_ids"] = [*(fresh.get("received_ids") or []), message_id][-50:]
-            if from_queue:
-                changes["queue"] = [q for q in queue if q["id"] != message_id]
-            if alt and not aside:
-                branch.name_session(fresh)
-            if asked == user_msg["id"]:
-                branch.place(fresh["messages"], user_msg)
-            _write_draft(chat_id, asked, {
-                "id": answer_id, "role": "assistant", "content": "", "provider": active_provider, "model": active_model,
-                "effort": active_effort, "surface": active_surface, "parts": [], "created_at": now, **branch.marks(alt),
-            })
-            chat = save_changes(chat_id, {**changes, "messages": fresh["messages"]}) or fresh
+
+    def _place(fresh: dict[str, Any]) -> None:
+        changes.update(branch.follow(fresh, pick, alt))
+        if asked == user_msg["id"]:
+            branch.place(fresh["messages"], user_msg)
+        _write_draft(chat_id, asked, {
+            "id": answer_id, "role": "assistant", "content": "", "provider": active_provider, "model": active_model,
+            "effort": active_effort, "surface": active_surface, "parts": [], "created_at": now, **branch.marks(alt),
+        })
+
+    received_chat, gone = receive(chat_id, message_id, from_queue, changes, _place)
+    chat = received_chat or chat
     if gone:
         yield f"data: {json.dumps({'type': 'error', 'code': 'gone', 'message': gone})}\n\n"
         return
@@ -1450,7 +1496,7 @@ async def stream_chat_turn(
         if beside:
             cmd.extend(["-c", f"developer_instructions={json.dumps(about, ensure_ascii=False)}"])
         for a in atts:
-            if re.search(r"\.(png|jpe?g|webp|gif)$", a.get("name", ""), re.I):
+            if a.get("path") and re.search(r"\.(png|jpe?g|webp|gif)$", a.get("name") or "", re.I):
                 cmd.extend(["-i", a["path"]])
         cmd.extend(["--", final_prompt])  # ellers tager -i beskeden som endnu et billede
 
@@ -1718,7 +1764,7 @@ async def stream_chat_turn(
                 latest = load_chat(chat_id) or chat
                 chat["messages"] = [m for m in latest["messages"] if m.get("id") != answer_id]
                 branch.place(chat["messages"], asst_msg)
-                saved = save_changes(chat_id, {**{k: chat[k] for k in keys if k in chat}, **branch.pick(latest, asst_msg)}) or chat
+                saved = save_changes(chat_id, {k: chat[k] for k in keys if k in chat}) or chat
                 _draft_path(chat_id).unlink(missing_ok=True)
                 return asst_msg, saved
 
@@ -1995,7 +2041,7 @@ async def stream_chat_turn(
                 _broadcast({"type": "delta", "text": full_text})
 
             asst_msg, saved = _save_answer()
-            _broadcast({"type": "done", "message": asst_msg, "title": saved["title"]})
+            _broadcast({"type": "done", "message": asst_msg, "title": saved["title"], "failed": rc > 0})
             if not chat.get("sync_hidden"):
                 push.answer_done(chat_id, saved["title"], asst_msg, failed=rc > 0)
         except asyncio.CancelledError:
@@ -2008,6 +2054,8 @@ async def stream_chat_turn(
             closing = bool(run_state.get("closing"))
             _add(CUT_OFF if closing else "*Stoppet.*")
             _save_answer(**{"interrupted" if closing else "stopped": True})
+            if closing and not chat.get("sync_hidden") and not chat.get("part_of"):
+                push.mark(chat_id, failed=True)
             raise
         except Exception as exc:
             message = str(exc)
@@ -2021,7 +2069,7 @@ async def stream_chat_turn(
             _add(f"⚠️ {message}")
             try:
                 asst_msg, saved = _save_answer()
-                _broadcast({"type": "done", "message": asst_msg, "title": saved["title"]})
+                _broadcast({"type": "done", "message": asst_msg, "title": saved["title"], "failed": True})
                 if not saved.get("sync_hidden"):
                     push.answer_done(chat_id, saved["title"], {"content": message}, failed=True)
             except OSError as err:  # kladden bliver liggende og lægges ind i samtalen senere
@@ -2034,12 +2082,36 @@ async def stream_chat_turn(
             for q in list(_RUN_SUBSCRIBERS.pop(chat_id, [])):
                 q.put_nowait(None)
 
-    _RUN_TASKS[chat_id] = asyncio.create_task(_execute_turn_bg())
+    # Begynder med det samme: stoppes et svar, før det er begyndt, bliver der ikke ryddet op efter det, og samtalen er optaget for altid.
+    _RUN_TASKS[chat_id] = asyncio.Task(_execute_turn_bg(), loop=asyncio.get_running_loop(), eager_start=True)
 
     # Lukker browseren, fortsætter baggrundsopgaven uforstyrret.
     yield start_event
     async for chunk in _listen(chat_id, sub_q):
         yield chunk
+
+
+def tell_panel(chat_id: str) -> None:
+    """Fortæller, hvor langt hver agent er, når flere arbejder på det samme."""
+    if run := _ACTIVE_RUNS.get(chat_id):
+        _tell(chat_id, {"type": "panel", "panel": run["panel"], "status": run["status"]})
+
+
+async def watch_panel(chat_id: str) -> None:
+    """Følger agenternes egne skjulte samtaler, så der på hver linje står, hvad agenten laver lige nu."""
+    while run := _ACTIVE_RUNS.get(chat_id):
+        news = False
+        for row in run["panel"]["agents"]:
+            if row["state"] == "run" and (own := _ACTIVE_RUNS.get(row.get("run", ""))):
+                doing = run_doing(own).rstrip(".… ")
+                doing = "Skriver" if doing.startswith("Skriver") else "Tænker" if doing.startswith("Analyserer") else doing
+                last = next(iter((own.get("parts") or [])[-1:]), {})
+                step = next(({k: s.get(k) for k in ("kind", "label", "detail", "now")} for s in reversed(last.get("steps") or []) if not s.get("done")), None)
+                news = news or (row.get("now"), row.get("step")) != (doing, step)
+                row.update(now=doing, step=step)
+        if news:
+            tell_panel(chat_id)
+        await asyncio.sleep(0.5)
 
 
 async def follow_run(chat_id: str) -> AsyncGenerator[str, None]:
@@ -2091,41 +2163,48 @@ async def stream_team_turn(
         return
 
     active_cwd = cwd if (cwd and Path(cwd).is_dir()) else chat.get("cwd", str(HOME / "projects"))
+    before = plain_text.note(_build_handover_context(chat))
     changes: dict[str, Any] = {}
     if not chat["messages"] and chat.get("title") in ("", "Ny opgave"):
-        changes["title"] = f"👥 {task_prompt.splitlines()[0][:48].strip()}"
+        changes["title"] = task_prompt.splitlines()[0][:56].strip()
 
     # Gem brugerens samlede team-opgave
     _append_message(chat_id, {
         "id": secrets.token_hex(4),
         "role": "user",
-        "content": f"[👥 Multi-Agent Team ({'Stafet' if strategy == 'pipeline' else 'Parallelt'})]\n{task_prompt.strip()}",
+        "content": task_prompt.strip(),
         "provider": "team",
         "model": f"{len(agents)} agenter",
         "created_at": int(time.time()),
     }, **changes)
 
-    story = flow.Flow()
+    roles = [ag.get("role") or f"Agent {i + 1}" for i, ag in enumerate(agents)]
+    rows: list[dict[str, Any]] = [
+        {"alt": f"t{i}", "provider": ag.get("provider", ""), "name": _provider(ag.get("provider", "")).get("name") or ag.get("provider", ""), "role": role, "state": "wait"}
+        for i, (ag, role) in enumerate(zip(agents, roles))
+    ]
     _ACTIVE_RUNS[chat_id] = {
         "provider": agents[0].get("provider", ""), "model": "", "mode": agents[0].get("mode", "auto"), "surface": "agent",
-        "started_at": time.time(), "status": "Agenterne arbejder...", "thinking": "", "phases": [], "tasks": [], "partial_text": "", "parts": story.parts,
+        "started_at": time.time(), "status": "Agenterne arbejder", "thinking": "", "phases": [], "tasks": [], "partial_text": "", "parts": [], "panel": {"team": True, "agents": rows},
     }
 
-    async def _run_agent_single(role: str, ag: dict[str, Any], prompt_text: str) -> dict[str, Any]:
+    async def _run_agent_single(row: dict[str, Any], ag: dict[str, Any], prompt_text: str) -> dict[str, Any]:
         problem, tmp_id = "", ""
         final_msg: dict[str, Any] | None = None
         try:
             tmp_id = create_chat(
-                title=role,
+                title=row["role"],
                 cwd=active_cwd,
                 provider=ag.get("provider", "claude-primary"),
                 model=ag.get("model", ""),
                 mode=ag.get("mode", "auto"),
+                project_id=chat.get("project_id") or "",
             )["id"]
             save_changes(tmp_id, {"no_app": True, "sync_hidden": True, "part_of": chat_id})  # slettes igen om lidt
+            row["run"] = tmp_id
             async for chunk in stream_chat_turn(
                 tmp_id,
-                prompt_text,
+                prompt_text + before,
                 provider=ag.get("provider"),
                 model=ag.get("model") or None,
                 mode=ag.get("mode", "auto"),
@@ -2152,33 +2231,32 @@ async def stream_team_turn(
             "created_at": int(time.time()),
         }
 
-    async def _member(idx: int, ag: dict[str, Any], role: str, prompt_text: str, heading: str) -> str:
+    async def _member(idx: int, ag: dict[str, Any], prompt_text: str) -> str:
         """Én agents del af opgaven. Svaret lægges i samtalen, så snart det er der."""
-        at = story.begin(str(idx), "agent", {"description": role})
-        _tell(chat_id, story.news(at))
-        _tell(chat_id, {"type": "agent_status", "index": idx, "status": "running", "role": role})
-        msg = await _run_agent_single(role, ag, prompt_text)
+        row, t0 = rows[idx], time.time()
+        row.update(state="run", now="Tænker")
+        tell_panel(chat_id)
+        msg = await _run_agent_single(row, ag, prompt_text)
         text = str(msg.get("content") or "")
-        msg["agent_role"] = role
-        msg["content"] = f"### 👥 {heading} ({msg.get('provider')}/{msg.get('model') or 'default'})\n\n{text}"
+        msg["agent_role"] = row["role"]
         _append_message(chat_id, msg)
-        story.end(str(idx))
-        _tell(chat_id, story.news(at))
+        row.update(state="stopped" if msg.get("stopped") else "failed" if text.startswith("⚠️") else "done", ms=int((time.time() - t0) * 1000))
+        tell_panel(chat_id)
         _tell(chat_id, {"type": "agent_done", "index": idx, "message": msg})
         if (me := asyncio.current_task()) and me.cancelling():  # stoppet: den næste agent skal ikke i gang
             raise asyncio.CancelledError
         return text
 
     async def _work() -> None:
-        roles = [ag.get("role") or f"Agent {i + 1}" for i, ag in enumerate(agents)]
+        watcher = asyncio.create_task(watch_panel(chat_id))
         try:
             if strategy == "parallel":
-                await asyncio.gather(*(_member(i, ag, role, (
+                await asyncio.gather(*(_member(i, ag, (
                     f"[DU ER AGENT '{role}' I ET MULTI-AGENT TEAM]\n"
                     f"Projektmappe: {active_cwd}\n"
                     f"Din specifikke rolle: {ag.get('instructions') or role}\n\n"
                     f"Fælles opgave:\n{task_prompt}"
-                ), role) for i, (ag, role) in enumerate(zip(agents, roles))))
+                )) for i, (ag, role) in enumerate(zip(agents, roles))))
             else:
                 # Pipeline (stafet): hver agent bygger videre på forrige agents resultat
                 prior_summary = ""
@@ -2191,7 +2269,7 @@ async def stream_team_turn(
                     )
                     if prior_summary:
                         p += f"\n[RESULTAT FRA FORRIGE AGENT(ER)]:\n{prior_summary[-4500:]}\n"
-                    raw_txt = await _member(idx, ag, role, p, f"Trin {idx + 1}: {role}")
+                    raw_txt = await _member(idx, ag, p)
                     prior_summary += f"\n--- {role} ---\n{raw_txt[:2200]}\n"
             push.answer_done(chat_id, chat["title"], {"content": "Agenterne er færdige", "duration_ms": push.LONG_ENOUGH * 1000})
             _tell(chat_id, {"type": "team_done"})
@@ -2199,6 +2277,7 @@ async def stream_team_turn(
             print(f"[AI-CLI-Hub] Holdet af agenter gik i stå: {exc!r}", flush=True)
             _tell(chat_id, {"type": "error", "message": str(exc)})
         finally:
+            watcher.cancel()
             _ACTIVE_RUNS.pop(chat_id, None)
             _RUN_TASKS.pop(chat_id, None)
             for q in _RUN_SUBSCRIBERS.pop(chat_id, []):

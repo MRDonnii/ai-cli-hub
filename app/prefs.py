@@ -3,6 +3,7 @@
 Alt ligger i DATA_DIR/prefs.json, skrevet via en midlertidig fil, så en afbrydelse aldrig efterlader den halv."""
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
@@ -20,7 +21,7 @@ from app.auth import get_current_user
 FILE = Path(os.environ.get("AI_HUB_DATA_DIR", "/data")) / "prefs.json"
 MAX_DRAFTS = 50
 MAX_TEXT = 20000
-MAX_FILES = 10
+MAX_FILES = 40
 _KEY = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _LOCK = threading.RLock()
 _cache: dict[str, Any] | None = None
@@ -33,24 +34,37 @@ def _now() -> int:
 
 
 def _load() -> dict[str, Any]:
+    """Det gemte. Må kun læses. Kan filen ikke læses lige nu, fejler det, så det gemte ikke bliver skrevet over med ingenting."""
     global _cache
     if _cache is None:
         try:
-            _cache = json.loads(FILE.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            _cache = {}
+            data = json.loads(FILE.read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            data = {}
         for key in ("drafts", "favorites", "seen"):
-            _cache.setdefault(key, {})
-        _cache.setdefault("rev", 0)
+            data.setdefault(key, {})
+        data.setdefault("rev", 0)
+        _cache = data
     return _cache
 
 
+def _edit() -> dict[str, Any]:
+    """En kopi at rette i. Den gælder først, når _save har skrevet den."""
+    return copy.deepcopy(_load())
+
+
 def _save(data: dict[str, Any]) -> None:
+    global _cache
     data["rev"] += 1
     FILE.parent.mkdir(parents=True, exist_ok=True)
     tmp = FILE.with_name(f"{FILE.name}.{secrets.token_hex(4)}.tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(FILE)
+    try:
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(FILE)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
+    _cache = data
 
 
 def _empty(draft: dict[str, Any]) -> bool:
@@ -69,16 +83,15 @@ def _trim(drafts: dict[str, Any]) -> None:
 def set_draft(key: str, text: str, attachments: list[dict[str, Any]], at: int, device: str) -> tuple[bool, dict[str, Any], int]:
     """Nyeste vinder. Giver (gemt, den gældende kladde, rev)."""
     with _LOCK:
-        data = _load()
+        data = _edit()
         now = _now()
         at = min(at or now, now + 5000)
         old = data["drafts"].get(key)
         if old and old["at"] > at:
             return False, old, data["rev"]
-        files = [a for a in attachments[:MAX_FILES] if isinstance(a, dict) and len(json.dumps(a)) < 4000]
-        draft = {"text": text[:MAX_TEXT], "at": at, "device": device[:40]}
-        if files:
-            draft["attachments"] = files
+        draft = {"text": text, "at": at, "device": device[:40]}
+        if attachments:
+            draft["attachments"] = attachments
         data["drafts"][key] = draft
         _trim(data["drafts"])
         _save(data)
@@ -88,7 +101,7 @@ def set_draft(key: str, text: str, attachments: list[dict[str, Any]], at: int, d
 def forget(chat_id: str) -> None:
     """Samtalen er slettet."""
     with _LOCK:
-        data = _load()
+        data = _edit()
         had = data["drafts"].pop(chat_id, None)
         data["drafts"][chat_id] = {"text": "", "at": _now(), "device": ""}
         gone = [d for d, s in data["seen"].items() if s.get("chat") == chat_id]
@@ -103,8 +116,15 @@ def count_pick(provider: str, model: str, effort: str) -> None:
     """Tæller hver sendt besked på kombinationen af agent, model og indsats."""
     if not provider or not model:
         return
+    try:
+        _count(provider, model, effort)
+    except OSError:
+        pass  # beskeden skal sendes alligevel
+
+
+def _count(provider: str, model: str, effort: str) -> None:
     with _LOCK:
-        data = _load()
+        data = _edit()
         key = "|".join((provider, model, effort or ""))[:200]
         picks = data["favorites"]
         pick = picks.setdefault(key, {"provider": provider, "model": model, "effort": effort or "", "n": 0, "pin": 0})
@@ -123,15 +143,22 @@ def top_picks(data: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def decorate(chats: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Lægger kladdens første linje på samtalerne i listen, og hvornår et igangværende svar begyndte."""
+    """Lægger kladdens første linje på samtalerne i listen, hvornår et igangværende svar begyndte, og om der er nyt."""
+    from app import push
     from app.chat_manager import get_active_run
 
+    news = push.news()
     with _LOCK:
-        drafts = _load()["drafts"]
+        try:
+            drafts = _load()["drafts"]
+        except OSError:
+            drafts = {}  # samtalerne skal vises alligevel
         for chat in chats:
             draft = drafts.get(chat["id"])
             if draft and not _empty(draft):
                 chat["draft"] = " ".join(draft["text"].split())[:80] or "vedhæftet fil"
+            new = news.get(chat["id"])
+            chat["unread"] = "" if not new else "failed" if new["failed"] else "asks" if new["asks"] or chat.get("question") else "done"
             if chat.get("running"):
                 run = get_active_run(chat["id"])
                 chat["since"] = int((run or {}).get("started_at") or 0)
@@ -140,7 +167,10 @@ def decorate(chats: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def rev() -> int:
     with _LOCK:
-        return _load()["rev"]
+        try:
+            return _load()["rev"]
+        except OSError:
+            return -1
 
 
 class DraftBody(BaseModel):
@@ -183,6 +213,11 @@ def api_draft_get(chat: str, _user: str = Depends(get_current_user)):
 @router.put("/api/prefs/drafts/{chat}")
 def api_draft_put(chat: str, body: DraftBody, _user: str = Depends(get_current_user)):
     _check(chat)
+    # Der skæres aldrig noget af. Det, der er for stort, bliver på enheden, og teksten her vises for brugeren.
+    if len(body.text) > MAX_TEXT:
+        raise HTTPException(status_code=413, detail="Teksten er for lang til at følge med til dine andre enheder. Den er kun gemt her.")
+    if len(body.attachments) > MAX_FILES or len(json.dumps(body.attachments)) > MAX_FILES * 4000:
+        raise HTTPException(status_code=413, detail="Der er for mange filer til, at kladden kan følge med til dine andre enheder. Den er kun gemt her.")
     ok, draft, number = set_draft(chat, body.text, body.attachments, body.at, body.device)
     return {"now": _now(), "ok": ok, "draft": draft, "rev": number}
 
@@ -190,7 +225,7 @@ def api_draft_put(chat: str, body: DraftBody, _user: str = Depends(get_current_u
 @router.put("/api/prefs/favorites")
 def api_pick(body: PickBody, _user: str = Depends(get_current_user)):
     with _LOCK:
-        data = _load()
+        data = _edit()
         pick = data["favorites"].get(body.key)
         if not pick or body.action not in ("pin", "unpin", "remove"):
             raise HTTPException(status_code=404, detail="Valget findes ikke")
@@ -207,7 +242,7 @@ def api_seen(body: SeenBody, _user: str = Depends(get_current_user)):
     _check(body.chat)
     _check(body.device)
     with _LOCK:
-        data = _load()
+        data = _edit()
         data["seen"][body.device] = {"chat": body.chat, "kind": body.kind[:12], "at": _now()}
         for device in sorted(data["seen"], key=lambda d: data["seen"][d]["at"])[:-10]:
             del data["seen"][device]

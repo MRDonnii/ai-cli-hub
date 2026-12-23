@@ -1,3 +1,7 @@
+"""Planlagte opgaver: hver dag, udvalgte ugedage, hver N. time eller én gang.
+
+Hver opgave husker, hvor langt den er nået ("slot"). Er næste tidspunkt derefter passeret, kører den én gang, og
+"slot" flyttes frem til nu. Derfor bliver en opgave, der blev sprunget over, mens hubben var slukket, til én kørsel."""
 from __future__ import annotations
 
 import asyncio
@@ -5,18 +9,25 @@ import json
 import os
 import secrets
 import time
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from app import handover
-from app.chat_manager import create_chat, stream_chat_turn
+from app import handover, push
+from app.chat_manager import create_chat, is_running, load_chat, stream_chat_turn
 from app.cli_manager import start_cli_update
 
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
 SCHED_FILE = DATA_DIR / "schedules.json"
 
+REPEATS = ("daily", "weekly", "hourly", "once")
+EVERY = (1, 2, 3, 4, 6, 8, 12)  # går op i et døgn, så klokkeslættene er de samme hver dag
+NEW_FIELDS: dict[str, Any] = {"repeat": "daily", "days": [], "every": 1, "date": "", "same_chat": False, "only_news": False}
+WORKING = "Kører..."
+ONLY_NEWS = f"Dette er en planlagt opgave. Er der ikke noget, brugeren behøver at vide eller gøre, så svar kun med ordene: {push.NOTHING}."
+
 _LOOP_TASK: asyncio.Task[Any] | None = None
+_running: dict[str, asyncio.Task[None]] = {}
 
 
 def _default_data() -> dict[str, Any]:
@@ -56,7 +67,48 @@ def _save(data: dict[str, Any]) -> None:
 
 
 def get_schedules() -> dict[str, Any]:
-    return _load()
+    data, now = _load(), time.time()
+    for t in data["tasks"]:
+        t.update({k: t.get(k, v) for k, v in NEW_FIELDS.items()})
+        t["running"] = _at_work(t)
+        t["next_at"] = next_after(t, max(_slot(t, now), now)) if t.get("enabled") else None
+    return data
+
+
+# --- Hvornår ---
+
+def _clock(day: date, t: dict[str, Any]) -> float:
+    """Klokkeslættet som sekunder. Findes det ikke (sommertid), bliver det en time senere, og findes det to gange, gælder det første."""
+    return datetime(day.year, day.month, day.day, int(t.get("hour", 7)), int(t.get("minute", 30))).timestamp()
+
+
+def next_after(t: dict[str, Any], after: float) -> float | None:
+    """Det første tidspunkt efter `after`."""
+    repeat, start = t.get("repeat", "daily"), datetime.fromtimestamp(after)
+    if repeat == "once":
+        at = _clock(date.fromisoformat(t["date"]), t)
+        return at if at > after else None
+    if repeat == "hourly":
+        every, first = int(t.get("every", 1)), after - start.minute * 60 - start.second - start.microsecond / 1e6
+        for i in range(30):
+            at = round(first) + int(t.get("minute", 0)) * 60 + i * 3600
+            local = datetime.fromtimestamp(at)
+            if at > after and local.hour % every == int(t.get("hour", 0)) % every and (every == 1 or not local.fold):
+                return at
+        return None
+    for i in range(9):
+        day = start.date() + timedelta(days=i)
+        if (repeat != "weekly" or day.weekday() in t.get("days", [])) and (at := _clock(day, t)) > after:
+            return at
+    return None
+
+
+def _slot(t: dict[str, Any], now: float) -> float:
+    if "slot" in t:
+        return t["slot"]
+    # Gemt, før opgaver huskede det: den fra i dag må ikke køre igen, og ældre tidspunkter tæller ikke.
+    done_today = t.get("last_run_date") == datetime.fromtimestamp(now).strftime("%Y-%m-%d")
+    return int(now if done_today else now - 3600)
 
 
 def set_auto_update(enabled: bool, hour: int = 4, minute: int = 0) -> dict[str, Any]:
@@ -78,41 +130,42 @@ def upsert_task(
     minute: int = 30,
     enabled: bool = True,
     task_id: str | None = None,
+    repeat: str = "daily",
+    days: list[int] | None = None,
+    every: int = 1,
+    date: str = "",
+    same_chat: bool = False,
+    only_news: bool = False,
+    chat_id: str = "",
 ) -> dict[str, Any]:
-    data = _load()
-    if task_id:
-        for t in data["tasks"]:
-            if t["id"] == task_id:
-                t.update({
-                    "name": name.strip() or t["name"],
-                    "prompt": prompt.strip(),
-                    "provider": provider,
-                    "model": model,
-                    "cwd": cwd,
-                    "hour": max(0, min(23, int(hour))),
-                    "minute": max(0, min(59, int(minute))),
-                    "enabled": bool(enabled),
-                })
-                _save(data)
-                return t
-    item = {
-        "id": secrets.token_hex(4),
-        "name": name.strip() or "Planlagt opgave",
-        "prompt": prompt.strip(),
-        "provider": provider,
-        "model": model,
-        "cwd": cwd,
-        "hour": max(0, min(23, int(hour))),
-        "minute": max(0, min(59, int(minute))),
-        "enabled": bool(enabled),
-        "last_run_date": "",
-        "last_run_at": None,
-        "last_chat_id": None,
-        "last_status": "Ikke kørt endnu",
+    now = int(time.time())
+    when = {
+        "hour": max(0, min(23, int(hour))), "minute": max(0, min(59, int(minute))), "repeat": repeat if repeat in REPEATS else "daily",
+        "days": sorted({int(d) for d in days or [] if 0 <= int(d) <= 6}), "every": int(every) if int(every) in EVERY else 1, "date": date if repeat == "once" else "",
     }
-    data["tasks"].append(item)
+    if repeat == "weekly" and not when["days"]:
+        raise ValueError("Vælg mindst én ugedag.")
+    if repeat == "once":
+        try:
+            ahead = next_after(when, now) is not None
+        except ValueError:
+            raise ValueError("Vælg en dato.") from None
+        if enabled and not ahead:
+            raise ValueError("Tidspunktet er allerede passeret. Vælg et senere.")
+    what = {"prompt": prompt.strip(), "provider": provider, "model": model, "cwd": cwd, "same_chat": bool(same_chat), "only_news": bool(only_news)}
+    data = _load()
+    t = next((t for t in data["tasks"] if t["id"] == task_id), None) if task_id else None
+    if t is None:
+        t = {
+            "id": secrets.token_hex(4), "name": "Planlagt opgave", "slot": now,
+            "last_run_date": "", "last_run_at": None, "last_chat_id": chat_id if same_chat and chat_id else None, "last_status": "Ikke kørt endnu",
+        }
+        data["tasks"].append(t)
+    elif any(t.get(k, NEW_FIELDS.get(k)) != v for k, v in {**when, "enabled": bool(enabled)}.items()):
+        t["slot"] = now  # et nyt tidspunkt tæller herfra, så noget, der allerede er passeret, ikke går i gang
+    t.update(what, **when, name=name.strip() or t["name"], enabled=bool(enabled))
     _save(data)
-    return item
+    return t
 
 
 def delete_task(task_id: str) -> bool:
@@ -125,43 +178,100 @@ def delete_task(task_id: str) -> bool:
     return True
 
 
-async def run_task_now(task_id: str) -> dict[str, Any]:
+# --- Kørsel ---
+
+def _change(task_id: str, **fields: Any) -> None:
+    """Filen læses igen hver gang, for brugeren kan have rettet i opgaverne imens."""
     data = _load()
-    task = next((t for t in data["tasks"] if t["id"] == task_id), None)
-    if not task:
+    for t in data["tasks"]:
+        if t["id"] == task_id:
+            t.update(fields)
+            _save(data)
+
+
+def _at_work(t: dict[str, Any]) -> bool:
+    """Også når det er den forrige udgave af hubben, der er ved at gøre opgaven færdig."""
+    return t["id"] in _running or (t.get("last_status") == WORKING and bool(t.get("last_chat_id")) and is_running(t["last_chat_id"]))
+
+
+async def _run(t: dict[str, Any], chat_id: str) -> None:
+    status = ""
+    planned = push.planned_chats[chat_id] = {"only_news": bool(t.get("only_news")), "failed": False}
+    try:
+        async for chunk in stream_chat_turn(
+            chat_id=chat_id, raw_prompt=t["prompt"], provider=t.get("provider"), model=t.get("model") or None, cwd=t.get("cwd"),
+            note=ONLY_NEWS if t.get("only_news") else "",
+        ):
+            if chunk.startswith("data: ") and (event := json.loads(chunk[6:])).get("type") == "error":
+                status = f"Fejl: {event.get('message') or 'den kunne ikke startes'}"
+        while is_running(chat_id):
+            await asyncio.sleep(0.1)
+        last = (load_chat(chat_id) or {}).get("messages", [])[-1:]
+        said = str(last[0].get("content", "")) if last else ""
+        if not status and last:
+            status = (
+                "Stoppet" if last[0].get("stopped") else f"Fejl: {push.first_line(said.replace('⚠️', ''))}" if planned["failed"]
+                else push.NOTHING if planned["only_news"] and push.is_nothing(said) else "OK"
+            )
+    except Exception as exc:
+        status = f"Fejl: {exc}"
+    finally:
+        push.planned_chats.pop(chat_id, None)
+        _running.pop(t["id"], None)
+    _change(t["id"], last_run_at=int(time.time()), last_status=status or "OK")
+
+
+def _start(t: dict[str, Any], **reached: Any) -> str:
+    """Sætter opgaven i gang. Hvor langt den er nået, gemmes først, så en genstart midt i det hele ikke giver to kørsler."""
+    chat_id = t.get("last_chat_id") if t.get("same_chat") else None
+    if not chat_id or not load_chat(chat_id):
+        chat_id = create_chat(title=t["name"], cwd=t.get("cwd"), provider=t.get("provider", "claude-primary"), model=t.get("model", ""))["id"]
+    _change(t["id"], last_chat_id=chat_id, last_status=WORKING, **reached)
+    _running[t["id"]] = asyncio.create_task(_run(t, chat_id))
+    return chat_id
+
+
+async def run_task_now(task_id: str) -> dict[str, Any]:
+    t = next((t for t in _load()["tasks"] if t["id"] == task_id), None)
+    if not t:
         raise ValueError("Opgave ikke fundet")
+    if _at_work(t) or (t.get("same_chat") and is_running(t.get("last_chat_id") or "")):
+        return {"started": False, "chat_id": t["last_chat_id"]}  # den er i gang: vis den
+    return {"started": True, "chat_id": _start(t)}
 
-    chat = create_chat(
-        title=f"{task['name']}",
-        cwd=task.get("cwd"),
-        provider=task.get("provider", "claude-primary"),
-        model=task.get("model", ""),
-    )
 
-    async def _exec() -> None:
+async def _update_programs(now: datetime) -> None:
+    data, today = _load(), now.strftime("%Y-%m-%d")
+    au = data["auto_update_clis"]
+    if not au.get("enabled") or au.get("last_run_date") == today or now.hour != int(au.get("hour", 4)) or now.minute < int(au.get("minute", 0)):
+        return
+    au.update(last_run_date=today, last_status=f"Startet {now.strftime('%H:%M')}")
+    _save(data)
+    for cid in ("claude", "codex", "agy"):
         try:
-            async for _ in stream_chat_turn(
-                chat_id=chat["id"],
-                raw_prompt=task["prompt"],
-                provider=task.get("provider"),
-                model=task.get("model") or None,
-                cwd=task.get("cwd"),
-            ):
-                pass
-            st = "OK"
-        except Exception as exc:
-            st = f"Fejl: {exc}"
-        d2 = _load()
-        for t in d2["tasks"]:
-            if t["id"] == task_id:
-                t["last_run_at"] = int(time.time())
-                t["last_run_date"] = datetime.now().strftime("%Y-%m-%d")
-                t["last_chat_id"] = chat["id"]
-                t["last_status"] = st
-        _save(d2)
+            await start_cli_update(cid)
+        except Exception:
+            pass
 
-    asyncio.create_task(_exec())
-    return {"started": True, "chat_id": chat["id"]}
+
+async def tick(now: float | None = None) -> None:
+    now = time.time() if now is None else now
+    await _update_programs(datetime.fromtimestamp(now))
+    for t in _load()["tasks"]:
+        slot = _slot(t, now)
+        if "slot" not in t:
+            _change(t["id"], slot=slot)
+        try:
+            at = next_after(t, slot) if t.get("enabled") else None
+            if at is None or at > now:
+                continue
+            if _at_work(t) and t.get("repeat") != "once":
+                _change(t["id"], slot=int(now))  # den forrige er ikke færdig: vent til næste gang
+            elif not _at_work(t) and not (t.get("same_chat") and is_running(t.get("last_chat_id") or "")):
+                today = datetime.fromtimestamp(now).strftime("%Y-%m-%d")
+                _start(t, slot=int(now), last_run_date=today, enabled=t.get("repeat") != "once")
+        except Exception as exc:
+            print(f"[AI-CLI-Hub] En planlagt opgave kunne ikke startes: {exc!r}", flush=True)
 
 
 async def _scheduler_loop() -> None:
@@ -170,38 +280,10 @@ async def _scheduler_loop() -> None:
             await asyncio.sleep(1)
             continue
         try:
-            now = datetime.now()
-            today = now.strftime("%Y-%m-%d")
-            data = _load()
-
-            # 1. Automatisk natlig CLI-opdatering
-            au = data["auto_update_clis"]
-            if au.get("enabled") and au.get("last_run_date") != today:
-                if now.hour == int(au.get("hour", 4)) and now.minute >= int(au.get("minute", 0)):
-                    au["last_run_date"] = today
-                    au["last_status"] = f"Startet {now.strftime('%H:%M')}"
-                    _save(data)
-                    for cid in ("claude", "codex", "agy"):
-                        try:
-                            await start_cli_update(cid)
-                        except Exception:
-                            pass
-
-            # 2. Brugerens planlagte agent-opgaver
-            for t in data["tasks"]:
-                if not t.get("enabled") or t.get("last_run_date") == today:
-                    continue
-                if now.hour == int(t.get("hour", 7)) and now.minute >= int(t.get("minute", 30)):
-                    t["last_run_date"] = today
-                    t["last_status"] = "Kører..."
-                    _save(data)
-                    try:
-                        await run_task_now(t["id"])
-                    except Exception:
-                        pass
-        except Exception:
-            pass
-        await asyncio.sleep(30)
+            await tick()
+        except Exception as exc:
+            print(f"[AI-CLI-Hub] Planlagte opgaver: {exc!r}", flush=True)
+        await asyncio.sleep(20)
 
 
 def start_scheduler() -> None:

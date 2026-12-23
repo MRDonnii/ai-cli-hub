@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import psutil
+from urllib.parse import quote
 from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -57,12 +58,11 @@ from app.chat_manager import (
     load_chat,
     reorder_chat_projects,
     save_upload,
-    stream_chat_turn,
     stream_team_turn,
     update_chat_settings,
     upsert_chat_project,
 )
-from app import account_names, app_projects, branch, changes, claude_live, downloads, gallery, handover, machines_api, media, ollama_manager, prefs, push, search, speech, tailscale_manager, vms, waiting, welcome
+from app import account_names, app_projects, branch, changes, claude_live, downloads, gallery, handover, machines_api, media, ollama_manager, prefs, push, putaway, raad, search, since, speech, tailscale_manager, vms, waiting, welcome
 from app.companion_manager import (
     capture_companion_screenshot,
     handle_companion_message,
@@ -321,6 +321,9 @@ class ChatMessageBody(BaseModel):
     skill_ids: list[str] = []
     attachments: list[dict[str, Any]] = []
     variant: dict[str, str] | None = None
+    panel: list[str] | None = None
+    pick: dict[str, str] | None = None
+    spoken: bool | None = None  # sagt højt i stedet for skrevet
 
 
 class ChatProjectBody(BaseModel):
@@ -342,15 +345,6 @@ _app_project_tasks: set[asyncio.Task] = set()
 
 class ChatProjectReorderBody(BaseModel):
     order: list[str]
-
-
-class DualCompareBody(BaseModel):
-    prompt: str
-    cwd: str | None = None
-    left_provider: str
-    left_model: str = ""
-    right_provider: str
-    right_model: str = ""
 
 
 class TeamAgentSpec(BaseModel):
@@ -390,6 +384,13 @@ class ScheduledTaskBody(BaseModel):
     hour: int = 7
     minute: int = 30
     enabled: bool = True
+    repeat: str = "daily"
+    days: list[int] = []
+    every: int = 1
+    date: str = ""
+    same_chat: bool = False
+    only_news: bool = False
+    chat_id: str = ""
 
 
 class CompanionExecBody(BaseModel):
@@ -462,6 +463,8 @@ app.include_router(search.router)
 app.include_router(prefs.router)
 app.include_router(welcome.router)
 app.include_router(branch.router)
+app.include_router(since.router)
+app.include_router(putaway.router)
 
 
 @app.post("/api/auth/login")
@@ -737,6 +740,7 @@ async def api_chats_stream(chat_id: str, _user: str = Depends(get_current_user))
 async def api_chats_queue_add(chat_id: str, body: ChatMessageBody, first: bool = False, _user: str = Depends(get_current_user)):
     if not body.prompt.strip():
         raise HTTPException(status_code=400, detail="Besked må ikke være tom")
+    await asyncio.to_thread(putaway.wake, chat_id)
     try:
         line = await asyncio.to_thread(waiting.add, chat_id, body.model_dump(), first)
         await asyncio.to_thread(prefs.count_pick, body.provider, body.model, body.effort)
@@ -770,7 +774,7 @@ async def api_chats_get(chat_id: str, have: str = "", following: bool = False, _
         raise HTTPException(status_code=400, detail=str(exc))
     if not chat:
         raise HTTPException(status_code=404, detail="Chat findes ikke")
-    chat = await asyncio.to_thread(branch.settle, await asyncio.to_thread(sync_chat_from_disk, chat))
+    chat = await asyncio.to_thread(lambda c: branch.settle(raad.settle(c)), await asyncio.to_thread(sync_chat_from_disk, chat))
     active = get_active_run(chat_id)
     there = None if active else waiting.busy_in_app(chat, await asyncio.to_thread(claude_live.working_elsewhere))
     if there:
@@ -844,13 +848,9 @@ async def api_chats_patch(chat_id: str, body: UpdateChatBody, _user: str = Depen
 
 
 @app.delete("/api/chats/{chat_id}")
-async def api_chats_delete(chat_id: str, _user: str = Depends(get_current_user)):
+async def api_chats_delete(chat_id: str, now: bool = False, _user: str = Depends(get_current_user)):
     try:
-        cancel_chat(chat_id)
-        ok = delete_chat(chat_id)
-        await claude_live.forget(chat_id)
-        prefs.forget(chat_id)
-        return {"ok": ok}
+        return await putaway.delete(chat_id, now)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -913,10 +913,12 @@ async def api_chats_file(chat_id: str, filename: str, _user: str = Depends(get_c
 async def api_chats_message(chat_id: str, body: ChatMessageBody, _user: str = Depends(get_current_user)):
     if not body.prompt.strip():
         raise HTTPException(status_code=400, detail="Besked må ikke være tom")
+    await asyncio.to_thread(putaway.check, chat_id)
     await asyncio.to_thread(prefs.count_pick, body.provider, body.model, body.effort)
-    gen = stream_chat_turn(
-        chat_id=chat_id,
-        raw_prompt=body.prompt,
+    gen = raad.turn(
+        chat_id,
+        body.prompt,
+        body.panel,
         provider=body.provider,
         model=body.model,
         effort=body.effort,
@@ -927,6 +929,8 @@ async def api_chats_message(chat_id: str, body: ChatMessageBody, _user: str = De
         surface=body.surface,
         message_id=body.message_id,
         variant=body.variant,
+        pick=body.pick,
+        spoken=bool(body.spoken),
     )
     return StreamingResponse(
         gen,
@@ -1091,29 +1095,7 @@ async def api_chat_projects_delete(project_id: str, _user: str = Depends(get_cur
     return {"ok": delete_chat_project(project_id)}
 
 
-# --- Dual-AI Compare ---
-
-@app.post("/api/chat/compare")
-async def api_chat_compare(body: DualCompareBody, _user: str = Depends(get_current_user)):
-    async def _run_one(prov: str, mdl: str) -> dict[str, Any]:
-        c = create_chat(title="Dual Compare", cwd=body.cwd, provider=prov, model=mdl, mode="plan")
-        save_changes(c["id"], {"no_app": True})  # slettes igen om lidt
-        final_msg = None
-        try:
-            async for chunk in stream_chat_turn(c["id"], body.prompt, provider=prov, model=mdl, mode="plan", cwd=body.cwd):
-                if '"type": "done"' in chunk:
-                    ev = json.loads(chunk.strip()[5:].strip())
-                    final_msg = ev.get("message")
-        finally:
-            delete_chat(c["id"])
-        return final_msg or {"provider": prov, "model": mdl, "content": "(Intet svar)"}
-
-    left, right = await asyncio.gather(
-        _run_one(body.left_provider, body.left_model),
-        _run_one(body.right_provider, body.right_model),
-    )
-    return {"left": left, "right": right}
-
+# --- Flere agenter på samme opgave ---
 
 @app.post("/api/chats/{chat_id}/team")
 async def api_chat_team(chat_id: str, body: TeamRunBody, _user: str = Depends(get_current_user)):
@@ -1177,17 +1159,10 @@ async def api_schedules_auto_update(body: AutoUpdateBody, _user: str = Depends(g
 
 @app.post("/api/schedules/tasks")
 async def api_schedules_upsert(body: ScheduledTaskBody, _user: str = Depends(get_current_user)):
-    task = upsert_scheduled_task(
-        name=body.name,
-        prompt=body.prompt,
-        provider=body.provider,
-        model=body.model,
-        cwd=body.cwd,
-        hour=body.hour,
-        minute=body.minute,
-        enabled=body.enabled,
-        task_id=body.id,
-    )
+    try:
+        task = upsert_scheduled_task(**body.model_dump(exclude={"id"}), task_id=body.id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     return {"task": task}
 
 
@@ -1215,7 +1190,8 @@ async def api_chat_export(chat_id: str, _user: str = Depends(get_current_user)):
     return Response(
         content=md.encode("utf-8"),
         media_type="text/markdown; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+        # Navnet med æ, ø og å står for sig, for ellers læser Safari dem forkert.
+        headers={"Content-Disposition": f"attachment; filename=\"{fname.encode('ascii', 'replace').decode().replace('?', '_')}\"; filename*=UTF-8''{quote(fname)}"},
     )
 
 

@@ -96,10 +96,12 @@ class Hub:
 
     async def activate(self, old: str) -> None:
         handover.follow(old or await asyncio.to_thread(handover.still_running))
-        if not await handover.first_answer() and old:
+        known = await handover.first_answer()
+        if not known and old:
             self.tell("failed", error="den gamle version svarede ikke på, hvilke svar den er i gang med")
             return
-        await asyncio.to_thread(self.main.save_interrupted)
+        if known:  # ellers kan den gamle være midt i et af svarene. watch_old tager dem, når den er lukket
+            await asyncio.to_thread(self.main.save_interrupted)
         self.spawn(self.watch_old())
         handover.set_active(True)
         self.public = Server(_config(handover.Relay(self.main.app)))

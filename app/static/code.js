@@ -71,8 +71,8 @@
 
   // --- Hegn (```) i en tekst ---
   // Det hegn, der står åbent til sidst i teksten, eller null.
-  function fence(text) {
-    let open = null;
+  // open er det hegn, der allerede stod åbent før teksten.
+  function fence(text, open = null) {
     for (const m of text.matchAll(/^[ \t]*(`{3,})([^`\n]*)$/gm)) {
       if (!open) open = { at: m.index, size: m[1].length }; else if (m[1].length >= open.size && !m[2].trim()) open = null;
     }

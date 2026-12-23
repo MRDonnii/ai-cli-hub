@@ -63,6 +63,7 @@ def _read(path: Path) -> dict[str, Any]:
     title = str(chat.get("title") or "Ny opgave")
     return {
         "id": chat["id"], "title": title, "folded": fold(title), "messages": messages, "hidden": bool(chat.get("sync_hidden")),
+        "archived": chat_manager.is_archived(chat), "deleted": chat.get("deleted") or 0,
         "text": "\n".join([fold(title), *(m[4] for m in messages)]),
         **{k: chat.get(k) or "" for k in ("project_id", "surface", "provider")},
         "updated_at": chat.get("updated_at") or chat.get("created_at") or 0,
@@ -91,14 +92,14 @@ def search(query: str) -> list[dict[str, Any]]:
     words = fold(query[:200]).split()[:8]
     if not words:
         return []
-    hits = [c for c in refresh() if all(w in c["text"] for w in words)]
+    hits = [c for c in refresh() if not c["deleted"] and all(w in c["text"] for w in words)]
     # Først dem, hvor alle ord står i titlen, og ellers de nyeste.
     hits.sort(key=lambda c: (all(w in c["folded"] for w in words), c["updated_at"]), reverse=True)
     out = []
     for c in hits[:LIMIT]:
         found = [m for m in c["messages"] if any(w in m[4] for w in words)]
         item = {k: c[k] for k in ("id", "title", "project_id", "surface", "provider", "updated_at")}
-        item |= {"title_marks": _ranges(c["title"], words), "count": len(found)}
+        item |= {"archived": bool(c["archived"]), "title_marks": _ranges(c["title"], words), "count": len(found)}
         if found:
             # Beskeden med flest af ordene, og ellers den nyeste.
             i, mid, role, text, _ = max(found, key=lambda m: (sum(w in m[4] for w in words), m[0]))

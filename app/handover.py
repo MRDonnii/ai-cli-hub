@@ -106,10 +106,13 @@ class Relay:
         if found and found.group(1) in _elsewhere:
             await refresh()  # er svaret lige blevet færdigt, klarer denne udgave selv resten
             if _client and found.group(1) in _elsewhere and await self._allowed(scope):
+                body = await self._body(receive)
+                if body is None:
+                    return
                 try:
-                    return await self._forward(scope, receive, send)
-                except httpx.ConnectError:
-                    pass
+                    return await self._forward(scope, body, receive, send)
+                except httpx.ConnectError:  # den gamle lukkede lige nu, så denne udgave svarer på det, der allerede er læst
+                    receive = self._again(body, receive)
         await self.app(scope, receive, send)
 
     @staticmethod
@@ -123,16 +126,26 @@ class Relay:
         except HTTPException:
             return False  # den almindelige vej svarer med den rigtige fejl
 
-    async def _forward(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
-        assert _client
+    @staticmethod
+    async def _body(receive: Any) -> bytes | None:
         body = b""
-        while True:
-            msg = await receive()
-            if msg["type"] == "http.disconnect":
-                return
+        while (msg := await receive())["type"] != "http.disconnect":
             body += msg.get("body", b"")
             if not msg.get("more_body"):
-                break
+                return body
+        return None
+
+    @staticmethod
+    def _again(body: bytes, receive: Any) -> Any:
+        first = [{"type": "http.request", "body": body, "more_body": False}]
+
+        async def read() -> dict[str, Any]:
+            return first.pop() if first else await receive()
+        return read
+
+    async def _forward(self, scope: dict[str, Any], body: bytes, receive: Any, send: Any) -> None:
+        if not _client:  # lukkede, mens beskeden blev læst
+            raise httpx.ConnectError("den gamle udgave er lukket")
         keep = [(k, v) for k, v in scope["headers"] if k in (b"content-type", b"accept")]
         url = quote(scope["path"], safe="/%:@") + (f"?{scope['query_string'].decode('latin-1')}" if scope.get("query_string") else "")
         req = _client.build_request(scope["method"], url, headers=keep, content=body)

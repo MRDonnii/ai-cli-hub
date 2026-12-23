@@ -223,7 +223,9 @@ window.__ui = (() => {
     msg.setAttribute('role', 'status');
     const ok = el('button', `u-btn full ${danger ? 'danger' : 'lead'}`, el('span', '', submitText));
     ok.type = 'submit';
-    const f = el('form', 'u-form', body, msg, submit && ok);
+    // Bliver stående nederst, mens felterne ruller, så både knappen og en fejl altid kan ses.
+    const foot = el('div', 'u-form-foot', msg, submit && ok);
+    const f = el('form', 'u-form', body, foot);
     f.noValidate = true;
     const me = sheet({ title, body: f, wide, onClose });
     const ui = {
@@ -232,9 +234,8 @@ window.__ui = (() => {
       say(text, kind) {
         msg.className = `u-msg${kind ? ` ${kind}` : ''}`;
         msg.replaceChildren(...(text ? [kind === 'work' ? el('i', 'u-spin') : '', el('span', '', text)] : []));
-        if (text) msg.scrollIntoView({ block: 'nearest' });
       },
-      done(...kids) { body.replaceChildren(...kids); ui.say(''); ok.remove(); f.append(button('Færdig', () => me.close(), { cls: 'full lead' })); },
+      done(...kids) { body.replaceChildren(...kids); ui.say(''); ok.remove(); foot.append(button('Færdig', () => me.close(), { cls: 'full lead' })); },
     };
     f.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -265,6 +266,17 @@ window.__ui = (() => {
     t.className = bad ? 'bad' : '';
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => t.remove(), bad ? 9000 : 4000);
+    follow(t);
+  }
+  // Beskeden holder sig over knappen i et ark, også mens arket glider ind eller ud, og tastaturet kommer frem.
+  let following = 0;
+  function follow(t) {
+    cancelAnimationFrame(following);
+    if (!t.isConnected) return;
+    const foot = [...document.querySelectorAll('.u-form-foot, .u-foot-bar')].map((n) => n.getBoundingClientRect()).filter((r) => r.height).pop();
+    const low = foot && foot.bottom > innerHeight - t.offsetHeight - 40;
+    t.style.setProperty('--over', `${low ? Math.max(0, innerHeight - foot.top + 12) : 0}px`);
+    following = requestAnimationFrame(() => follow(t));
   }
 
   // --- Ord ---

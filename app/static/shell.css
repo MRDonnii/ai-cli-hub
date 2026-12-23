@@ -29,13 +29,13 @@
 .sh-main-nav button:is(:hover, :focus-visible) kbd { opacity:1; }
 .sh-new .sh-ic { width:24px; height:24px; margin:0 -3px; align-items:center; justify-content:center; border-radius:50%; background:var(--accent-strong); color:#fff !important; }
 .sh-new .sh-ic svg { width:15px; height:15px; stroke-width:2; }
-.shell .sh-more-btn, .shell .sh-more-box .nav-item { color:var(--muted); }
+.shell .sh-more-btn, .shell .sh-more-box :is(.nav-item, .sh-row) { color:var(--muted); }
 .shell .sh-more-box .nav-item.active { color:var(--text); }
 .sh-more-btn .sh-ic:last-child { margin-left:-4px; transition:transform .2s; }
 .sh-more-btn .sh-ic:last-child svg { width:15px; height:15px; }
 .sh-more-btn[aria-expanded="true"] .sh-ic:last-child { transform:rotate(90deg); }
 .sh-more-box { display:flex; flex-direction:column; gap:1px; }
-.sh-more-box:not(.open) .nav-item:not(.active) { display:none; }
+.sh-more-box:not(.open) :is(.nav-item:not(.active), .sh-row) { display:none; }
 .sh-more-box.open .nav-item { animation:sh-in .2s ease-out; }
 @keyframes sh-in { from { opacity:0; transform:translateY(-4px); } }
 

@@ -16,7 +16,7 @@ from typing import Any
 
 from app import slots
 
-APP_VERSION = "4.17.0"
+APP_VERSION = "4.18.0"
 
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
 STATUS_FILE = DATA_DIR / "self_update.json"

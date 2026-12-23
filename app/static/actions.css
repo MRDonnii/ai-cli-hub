@@ -44,6 +44,8 @@
    Browseren regner selv samtalens luft forneden med, så den trækkes fra igen. */
 .alt-wrap { position:sticky; bottom:-28px; z-index:2; margin-bottom:-8px; padding:16px 1px 10px; background:linear-gradient(transparent, var(--bg) 15px); pointer-events:none; }
 .alt-wrap + .msg-foot { position:relative; z-index:2; }
+/* Pilen ned til det nyeste må ikke dække valget. */
+.shell .sh-away:has(.alt-wrap) .sh-down { bottom:calc(var(--composer-h, 70px) + 70px); }
 .alt { display:flex; align-items:center; width:fit-content; max-width:100%; padding:3px; border-radius:999px; background:var(--panel); box-shadow:0 0 0 1px var(--border); pointer-events:auto; }
 .alt button { display:inline-flex; align-items:center; justify-content:center; gap:7px; min-width:0; min-height:30px; padding:0 14px; border:0; border-radius:999px; background:none; color:var(--muted); font-size:13.5px; cursor:pointer; -webkit-tap-highlight-color:transparent; transition:background-color .18s, transform .12s; }
 .alt button:active { transform:scale(.96); }

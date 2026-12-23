@@ -116,9 +116,22 @@
   const stepCount = (items) => items.reduce((n, p) => n + (p.steps?.length || 0) + (p.cut || 0), 0);
   const md = (text) => window.__markdown(text);
 
+  // Fejl skrives af hubben efter en tom linje med dette tegn foran. Inde i en kodeblok er det agentens egen tekst.
+  // Lukkes blokken aldrig i et færdigt svar, er svaret afbrudt, og så er det fejlen.
+  function warnings(text, writing) {
+    const out = [];
+    let from = 0;
+    for (const m of text.matchAll(/(?:^|\n\n)⚠️ /g)) {
+      const open = window.__code.fence(text.slice(0, m.index));
+      if (open && (writing || window.__code.fence(text.slice(m.index), open) !== open)) continue;
+      out.push(text.slice(from, m.index));
+      from = m.index + m[0].length;
+    }
+    out.push(text.slice(from));
+    return out;
+  }
   function textHtml(text) {
-    // Fejl skrives af hubben med dette tegn foran.
-    const [said, ...bad] = text.split(/(?:^|\n\n)⚠️ /);
+    const [said, ...bad] = warnings(text);
     return `${said.trim() ? `<div class="md-body">${md(said)}</div>` : ''}${bad.map((t) => `<div class="oops">${WARN}<div class="md-body">${md(t)}</div></div>`).join('')}`;
   }
   const itemHtml = (p, key, live) => (p.t === 'work' ? workHtml(p, key, live) : textHtml(p.text));
@@ -175,7 +188,7 @@
     const p = info(m.provider);
     const model = m.model && m.model !== '<synthetic>' ? window.__modelName?.(m.provider, m.model) || m.model : '';
     const name = ((m.surface || surface) === 'chat' && p?.chat_name) || p?.name || m.provider || '';
-    return { name: m.agent_role ? `${m.agent_role} · ${name}` : name, model, color: p?.color || 'var(--accent)' };
+    return { name: m.agent_role ? `${m.agent_role} · ${window.__ui.agentName(m.provider)}` : name, model, color: p?.color || 'var(--accent)' };
   }
   const headHtml = (w) => `<div class="msg-head"><span style="--agent:${esc(w.color)}">${esc([w.name, w.model].filter(Boolean).join(' · '))}</span></div>`;
 
@@ -192,7 +205,7 @@
     let question = null, current = false; // det spørgsmål, der svares på, og om det er det seneste
     const live = (alts) => {
       const by = who(run, info, surface);
-      out.push({ key: 'live', cls: `assistant live${serif(run)}`, live: run, head: !alts && !run.external && shown && shown.name !== by.name ? headHtml(by) : '', under: acts?.pager(alts) || '' });
+      out.push({ key: 'live', cls: `assistant live${serif(run)}`, live: run, current, head: !alts && !run.external && !run.panel && run.provider !== 'auto' && shown && shown.name !== by.name ? headHtml(by) : '', under: acts?.pager(alts) || '' });
       running = null;
     };
     for (let i = 0; i < messages.length; i += 1) {
@@ -233,14 +246,17 @@
         id: last.id, role: 'assistant', content: turn.map((x) => x.content || '').join('\n\n'), media: turn.flatMap((x) => x.media || []),
         tools: items.flatMap((p) => p.steps || []).filter((s) => s.kind === 'edit').map((s) => ({ input: s.detail })),
       }, cwd) || '';
-      const answer = [...items].reverse().find((p) => p.t === 'text')?.text || '';
+      const final = items.findLast((p) => p.t === 'text');
+      const answer = final?.text || '';
+      // Kopien har al tekst, der står fremme. Noter, der er foldet væk, er ikke med.
+      const copy = items.filter((p) => p.t === 'text' && (p === final || !isNote(p) || p.text.includes('⚠️'))).map((p) => p.text).join('\n\n');
       const told = !going && body.includes(`Arbejdede i ${time(ms)}`); // står tiden over svaret, gentages den ikke under det
       const facts = [last.stopped ? 'Stoppet' : '', ms && !told ? time(ms) : '', changed ? '' : by.model].filter(Boolean).join(' · ');
       const newest = end === messages.length - 1 && !run;
-      const failed = /(^|\n)⚠️ /.test(answer);
+      const failed = warnings(answer).length > 1;
       const more = last.interrupted && newest && !queue?.length ? '<button type="button" data-continue>Fortsæt</button>' : '';
-      const foot = going ? '' : `<div class="msg-foot">${spark(false)}${answer ? `<button type="button" class="ic" data-copy aria-label="Kopiér svaret" title="Kopiér svaret">${COPY}</button>` : ''}${acts?.foot({ answer, newest, failed }) || ''}${more}<span>${esc(facts)}</span></div>${acts?.verdict(last.id) || ''}`;
-      out.push({ key, cls: `assistant${serif(last)}`, copy: answer, msg: last, question, current, html: `${changed ? headHtml(by) : ''}<div class="msg-bubble">${think}${body}${strip}${going ? '' : window.__changes?.line(turn) || ''}</div>${acts?.pager(last.alts) || ''}${foot}` });
+      const foot = going ? '' : `<div class="msg-foot">${spark(false)}${copy ? `<button type="button" class="ic" data-copy aria-label="Kopiér svaret" title="Kopiér svaret">${COPY}</button>` : ''}${acts?.foot({ answer, newest, failed }) || ''}${more}<span>${esc(facts)}</span></div>${acts?.verdict(last.id) || ''}`;
+      out.push({ key, cls: `assistant${serif(last)}`, copy, msg: last, question, current, html: `${changed ? headHtml(by) : ''}<div class="msg-bubble">${think}${body}${strip}${going ? '' : window.__changes?.line(turn) || ''}</div>${acts?.pager(last.alts) || ''}${foot}` });
       shown = by.model || !shown ? by : { ...by, model: shown.model };
       i = end;
     }
@@ -248,7 +264,7 @@
     const from = acts?.origin();
     if (from) out.unshift(from);
     for (const q of queue || []) {
-      const acts = `<div class="q-foot">${q.error ? `<span class="q-bad">Blev ikke sendt: ${esc(q.error)}</span>` : `<span>${q.now ? 'Sendes nu' : 'I kø'}</span>`}`
+      const acts = `<div class="q-foot">${q.error ? `<span class="q-bad">Blev ikke sendt: ${esc(q.error)}</span>` : `<span>${q.now ? 'Sendes nu' : q.panel ? 'I kø til alle' : 'I kø'}</span>`}`
         + `${q.now || q.pending ? '' : `${run?.external ? '' : `<button type="button" data-q="now">${q.error ? 'Prøv igen' : 'Send nu'}</button>`}<button type="button" data-q="edit">Ret</button><button type="button" data-q="drop">Fjern</button>`}</div>`;
       out.push({ key: `u${q.id}`, cls: 'user queued', q: q.id, html: userHtml({ content: q.prompt, attachments: q.attachments }, acts) });
     }
@@ -415,6 +431,7 @@
     const live = have.get('live');
     const done = live && list.findLast((r) => !r.q && !r.live && r.cls.startsWith('assistant') && !have.has(r.key));
     let from = null, opened = null;
+    const crew = done && live.__run?.panel && !live.__run.panel.team;
     if (done && !list.some((r) => r.live)) {
       from = [...live.querySelectorAll('.md-body')].pop()?.getBoundingClientRect().top;
       have.delete('live');
@@ -443,6 +460,14 @@
     }
     fit();
     if (still) { still(); return; }
+    if (crew) {
+      // Svar fra flere kommer på én gang. De skal læses fra begyndelsen, så spørgsmålet bliver stående øverst.
+      stick = false;
+      box.scrollTop += live.previousElementSibling.getBoundingClientRect().top - box.getBoundingClientRect().top - parseFloat(getComputedStyle(box).paddingTop);
+      note();
+      if (!calm.matches) live.firstElementChild?.animate([{ opacity: 0 }, { opacity: 1 }], 240);
+      return;
+    }
     note();
     const text = from != null && !calm.matches && [...live.querySelectorAll('.md-body')].pop();
     const moved = text ? from - text.getBoundingClientRect().top : 0;
@@ -454,11 +479,12 @@
 
   // --- Det svar, der er ved at blive til ---
   function liveRow(el, run, head, under = '') {
-    if (el.__run !== run) {
+    if (el.__run !== run || el.__head !== head) {
       el.__run = run;
+      el.__head = head;
       run.instant = true; // det, der allerede er skrevet, skrives ikke forfra
       el.id = 'live-run-row';
-      el.innerHTML = `${head}<div class="msg-bubble"><div class="live-old"></div><div class="live-parts"></div></div>
+      el.innerHTML = `${head}<div class="msg-bubble"><div class="live-panel"></div><div class="live-old"></div><div class="live-parts"></div></div>
         <div class="live-foot">${spark(true)}<span id="live-status" class="shine" role="status"></span><span id="live-timer"></span></div>${under}`;
     }
     syncLive(el, run);
@@ -476,6 +502,7 @@
   function syncLive(el, run) {
     const { old, rest, cut } = liveItems(run.parts || [], 'live');
     setHtml(el.querySelector('.live-old'), old);
+    setHtml(el.querySelector('.live-panel'), window.__raad?.lines(run.panel) || '');
     const list = el.querySelector('.live-parts');
     const have = new Map([...list.children].map((n) => [Number(n.dataset.at), n]));
     have.forEach((n, at) => { if (at < cut || at >= cut + rest.length) n.remove(); });
@@ -490,7 +517,7 @@
         node.className = text ? 'md-body' : 'live-work';
         list.insertBefore(node, [...list.children].find((n) => Number(n.dataset.at) > at) || null);
       }
-      if (text) typing(node, p.text.replaceAll('⚠️ ', ''), i === rest.length - 1 && !run.instant);
+      if (text) typing(node, warnings(p.text, true).filter(Boolean).join('\n\n'), i === rest.length - 1 && !run.instant);
       else setHtml(node, workHtml(p, `live.${at}`, true));
     });
     run.instant = false;
@@ -543,7 +570,10 @@
         draw(t, ts);
       } else {
         settle(t.node, ts);
-        if (ts - t.drawn > FADE) typers.delete(t);
+        if (ts - t.drawn <= FADE) continue;
+        typers.delete(t);
+        // Står svaret stille på noget, der ligner starten på en liste, er det nok bare teksten. Så vises den.
+        if (/(^|\n)[ \t]*([-*•]|\d+[.)]|#{1,6}|>|[-*]{2,})[ \t]*$/.test(t.text.slice(-12))) draw(t, 0);
       }
     }
     if (![...typers].some((t) => t.shown < t.text.length)) waiting.splice(0).forEach((ok) => ok());
@@ -563,7 +593,7 @@
     // Sproget efter hegnet skrives først, når linjen er færdig.
     if (open && s.includes('\n', open.at)) return s;
     if (open) s = s.slice(0, open.at);
-    s = s.replace(/(^|\n)[ \t]*([-*•]|\d+[.)]?|#{1,6}|>|[-*]{2,})[ \t]*$/, '$1').replace(/\[([^\]\n]*)(\]\([^)\n]*)?$/, '$1');
+    s = s.replace(/(^|\n)[ \t]*([-*•]|\d+[.)]|#{1,6}|>|[-*]{2,})[ \t]*$/, '$1').replace(/\[([^\]\n]*)(\]\([^)\n]*)?$/, '$1');
     const at = s.lastIndexOf('\n') + 1;
     let line = s.slice(at);
     if ((line.match(/`/g) || []).length % 2) line = line.endsWith('`') ? line.slice(0, -1) : `${line}\``;
@@ -601,13 +631,21 @@
   }
   // Et afsnit er færdigt ved en tom linje, der ikke står inde i kode eller en liste, og lige før en kodeblok.
   function cutAt(text) {
+    let open = null, seen = 0; // hegnene læses kun én gang
+    const inCode = (to) => { open = window.__code.fence(text.slice(seen, to), open); seen = to; return open; };
     for (const m of text.matchAll(/\n(?=\n|```)/g)) {
       const next = text.slice(m.index + 1);
-      if (!next.trim() || window.__code.fence(text.slice(0, m.index))) continue;
+      if (!next.trim() || inCode(m.index)) continue;
       if (next[0] === '`') return m.index + 1;
       if (/^\s*([-*•]|\d+[.)]?)(\s|$)/.test(next) || /^\n\s/.test(next)) continue;
       return m.index + 2;
     }
+    if (text.length < 6000) return 0;
+    // En meget lang liste deles mellem to punkter, så den ikke tegnes forfra for hvert ord.
+    const item = /\n(?=(?:[-*•]|\d+[.)]) )/g;
+    item.lastIndex = 4000;
+    open = null; seen = 0;
+    for (let m = item.exec(text); m; m = item.exec(text)) if (!inCode(m.index)) return m.index + 1;
     return 0;
   }
   // Skriver resten færdig, før det færdige svar tager over.

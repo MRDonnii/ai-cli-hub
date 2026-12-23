@@ -297,13 +297,11 @@ async def relay_localhost_oauth_callback(callback_url: str) -> dict[str, Any]:
     try:
         async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
             resp = await client.get(target)
-        return {
-            "ok": resp.status_code < 400,
-            "status_code": resp.status_code,
-            "body_preview": resp.text[:400],
-        }
     except Exception as exc:
         raise HTTPException(
             status_code=502,
             detail=f"Kunne ikke nå lokal OAuth-lytter på port {parsed.port} (er login-sessionen stadig åben?): {exc}",
         )
+    if resp.status_code >= 400:
+        raise HTTPException(status_code=400, detail="Adressen blev afvist. Start loginnet forfra, og kopiér hele den nye adresse.")
+    return {"ok": True, "status_code": resp.status_code, "body_preview": resp.text[:400]}

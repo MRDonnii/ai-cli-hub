@@ -20,6 +20,7 @@
     gren: '<circle cx="7" cy="6" r="2"/><circle cx="7" cy="18" r="2"/><circle cx="17" cy="8" r="2"/><path d="M7 8v8M17 10c0 3.5-4 3.5-7 4.5-1.5.5-3 1-3 1.5"/>',
     ret: '<path d="m4.5 19.5 1-4L16 5l3 3L8.5 18.500z"/>',
     brug: '<path d="M12 19V8M7.5 12 12 7.500l4.5 4.500M5 4.500h14"/>',
+    ur: '<circle cx="12" cy="12" r="8"/><path d="M12 7.500V12l3 2"/>',
     luk: '<path d="m6.5 6.5 11 11M17.5 6.500l-11 11"/>',
     pause: '<path d="M9 6.500v11M15 6.500v11"/>',
     spil: '<path d="M8.5 6.200v11.600l9-5.800z"/>',
@@ -83,37 +84,54 @@
     if (v && asked.has(v.of)) {
       const tries = extra.get(v.of) || extra.set(v.of, new Map()).get(v.of);
       const own = tries.get(v.alt) || (v.asked ? [v.asked] : []);
-      tries.set(v.alt, [...own, { role: 'live', provider: run.provider }]);
+      tries.set(v.alt, [...own, { role: 'live', provider: run.provider, merged: v.kind === 'merge' }]);
     }
     if (v) run.hidden = pickOf(v.of) !== v.alt;
     const out = [];
     for (let i = 0; i < main.length; i += 1) {
       const m = main[i], tries = m.role === 'user' && extra.get(m.id);
-      if (!tries) { out.push(m); continue; }
+      if (!tries || run?.panel?.of === m.id) { out.push(m); continue; } // svarer flere lige nu, står de på hver sin linje
       const first = [];
       while (main[i + 1] && main[i + 1].role !== 'user') first.push(main[i += 1]);
-      tries.set('', first);
-      const list = ['', ...[...tries.keys()].filter(Boolean)].map((alt) => {
-        const by = tries.get(alt).findLast((x) => x.role !== 'user');
-        return { alt, provider: by?.provider, live: by?.role === 'live' };
+      tries.delete('');
+      const list = [...(first.length ? [['', first]] : []), ...tries].map(([alt, turn]) => {
+        const by = turn.findLast((x) => x.role !== 'user');
+        return { alt, turn, provider: by?.provider, merged: by?.merged, live: by?.role === 'live' };
       });
       const at = Math.max(0, list.findIndex((x) => x.alt === pickOf(m.id)));
-      const turn = tries.get(list[at].alt);
+      const { turn } = list[at], newest = i === main.length - 1;
       if (turn[0]?.role !== 'user') out.push(m);
-      out.push(...turn.slice(0, -1), ...turn.slice(-1).map((x) => ({ ...x, alts: { of: m.id, at, list } })));
+      out.push(...turn.slice(0, -1), ...turn.slice(-1).map((x) => ({ ...x, alts: { of: m.id, at, list, newest, busy: Boolean(run) } })));
     }
     return out;
   }
 
+  // Det svar, der står på skærmen lige nu under det seneste spørgsmål. Det følger med hver besked, så hubben fortsætter fra netop det,
+  // også når beskeden venter i kø, eller når der er valgt et andet svar på en anden enhed.
+  function shown(cid) {
+    if (S.activeChat?.id !== cid || S.activeRuns[cid]?.panel) return undefined; // svarer flere, vælger hubben selv det første færdige
+    const now = path(S.activeChat.messages, S.activeRuns[cid]) || S.activeChat.messages;
+    const q = now.findLast((m) => m.role === 'user'), alts = now.at(-1)?.alts;
+    return q?.id ? { of: rootOf(q), alt: alts?.list[alts.at].alt || '' } : undefined;
+  }
+  // Et nyt svar er kommet, eller det blev afvist. Nu gælder hubbens valg igen, for det kan være ændret på en anden enhed.
+  async function settle(cid, { of, alt, kind, aside }) {
+    if (S.activeChatId === cid && !aside && S.activeChat.messages.some((m) => m.alt === alt)) await window.__openChat(cid, kind === 'edit').catch(() => {});
+    if (aside && S.activeChat?.messages.some((m) => m.alt === alt)) return; // et svar på et ældre spørgsmål bliver kun valgt her på siden
+    delete picks[cid]?.[of];
+    if (S.activeChatId === cid) window.__repaint();
+  }
+
   function pager(alts) {
     if (!alts) return '';
-    const { of, at, list } = alts;
-    const names = list.map((x) => nameOf(x.provider));
+    const { of, at, list } = alts, more = window.__raad?.under(alts) || '';
+    if (list.length < 2) return more;
+    const names = list.map((x) => (x.merged ? 'Samlet' : nameOf(x.provider)));
     const dot = (x) => (x.live ? '<i class="alt-on"></i>' : '');
-    const inner = list.length < 4 && new Set(names).size === list.length
+    const inner = (list.length < 4 || (list.length === 4 && names.join('').length < 27)) && new Set(names).size === list.length
       ? list.map((x, i) => `<button type="button" data-alt="${esc(x.alt)}" aria-pressed="${i === at}">${dot(x)}${esc(names[i])}</button>`).join('')
       : `<button type="button" class="alt-step" data-alt="${esc(list[at - 1]?.alt)}" aria-label="Forrige svar" ${at ? '' : 'disabled'}>${svg('foer')}</button><span>${dot(list[at])}${new Set(names).size > 1 ? `${esc(names[at])} · ` : ''}${at + 1}/${list.length}</span><button type="button" class="alt-step" data-alt="${esc(list[at + 1]?.alt)}" aria-label="Næste svar" ${at < list.length - 1 ? '' : 'disabled'}>${svg('naeste')}</button>`;
-    return `<div class="alt-wrap"><div class="alt" role="group" aria-label="Flere svar på samme spørgsmål" data-of="${esc(of)}">${inner}</div></div>`;
+    return `<div class="alt-wrap"><div class="alt" role="group" aria-label="Flere svar på samme spørgsmål" data-of="${esc(of)}">${inner}</div></div>${more}`;
   }
 
   async function flip(row, of, alt) {
@@ -132,7 +150,7 @@
       move(now, [{ opacity: 0, transform: `translateX(${back ? -14 : 14}px)` }, { opacity: 1, transform: 'none' }], 240);
       now.querySelector('.alt [aria-pressed="true"], .alt button:not(:disabled)')?.focus({ preventScroll: true });
     }
-    if (current && !window.__chatBusy()) await keepPick(of, alt).catch(failed);
+    if (current) await keepPick(of, alt).catch(failed);
   }
   async function keepPick(of, alt) {
     const cid = S.activeChatId;
@@ -149,15 +167,14 @@
   async function answerAgain(row, kind, by = {}) {
     if (window.__chatBusy()) { toast('Vent, til svaret er færdigt'); return; }
     const { question: q, current } = row.__row, cid = S.activeChatId;
-    const again = { prompt: q.content, attachments: q.attachments || [], skill_ids: (q.skills || []).map((s) => s.id), ...by };
+    const again = { prompt: q.content, attachments: q.attachments || [], spoken: q.spoken, skill_ids: (q.skills || []).map((s) => s.id), ...by };
     if (!q.id || (kind === 'retry' && mirrored())) { window.__send(again); return; }
-    const of = rootOf(q), alt = newName(), aside = !current;
+    const of = rootOf(q), alt = newName(), aside = !current, pick = shown(cid);
     choose(of, alt);
     if (aside) story.letGo();
-    await window.__send({ ...again, variant: { of, alt, kind, aside, asked: q.alt_of ? q : null } });
-    if (S.activeChatId !== cid) return;
-    if (!S.activeChat.messages.some((m) => m.alt === alt)) { delete picks[cid]?.[of]; window.__repaint(); } // det kom aldrig i gang
-    else if (!aside && !window.__chatBusy()) await keepPick(of, pickOf(of)).catch(() => {});
+    const variant = { of, alt, kind, aside, asked: q.alt_of ? q : null };
+    await window.__send({ ...again, pick, variant });
+    await settle(cid, variant);
   }
 
   // ==================== Under en besked ====================
@@ -189,27 +206,35 @@
     return `<div class="chk ${good ? 'good' : c.ok === false ? 'warn' : ''}"><div class="chk-top"><span class="chk-ic">${svg(good ? 'kontrol' : 'obs')}</span><strong>${head}</strong><span class="chk-by">${name}</span>${close}</div>
       <div class="chk-body">${(c.text || '').split(/\n+/).filter(Boolean).map((t) => `<p>${words(t)}</p>`).join('')}${c.points?.length ? `<ul>${c.points.map((p) => `<li>${words(p)}</li>`).join('')}</ul>` : ''}${c.ok === false ? '<button type="button" class="chk-go" data-chk="fix">Ret det efter vurderingen</button>' : ''}</div></div>`;
   }
+  const halted = new Set(); // stoppet, før hubben havde svaret på, at de blev sat i gang
   async function check(row) {
     const { msg } = row.__row, cid = S.activeChatId, chat = S.activeChat;
     const [other] = others(msg.provider);
     if (!other) { toast('Der er ingen anden agent at spørge. Log ind på en mere under Konti og login.'); return; }
     const old = chat.checks?.[msg.id];
     const show = (c) => { chat.checks = { ...chat.checks, [msg.id]: c }; if (S.activeChat === chat) window.__repaint(); };
+    halted.delete(msg.id);
     show({ state: 'running', provider: '' });
     box.querySelector(`[data-key="${CSS.escape(row.dataset.key)}"] .chk`)?.scrollIntoView({ block: 'nearest', behavior: calm.matches ? 'auto' : 'smooth' });
-    try { await api(`/api/chats/${cid}/check`, 'POST', { message_id: msg.id }); } catch (err) { show(old); failed(err); }
+    try {
+      await api(`/api/chats/${cid}/check`, 'POST', { message_id: msg.id });
+      if (halted.delete(msg.id)) await api(`/api/chats/${cid}/check/${msg.id}`, 'DELETE');
+    } catch (err) { if (!halted.delete(msg.id)) show(old); failed(err); }
   }
   async function dropCheck(id) {
     const chat = S.activeChat;
     const { [id]: gone, ...rest } = chat.checks || {};
     chat.checks = rest;
+    if (gone?.state === 'running') halted.add(id);
     window.__repaint();
     try { await api(`/api/chats/${chat.id}/check/${id}`, 'DELETE'); } catch (err) { chat.checks = { ...chat.checks, [id]: gone }; window.__repaint(); failed(err); }
   }
-  function fixIt(row) {
-    const { msg } = row.__row, c = S.activeChat.checks[msg.id];
+  async function fixIt(row) {
+    const { msg, current } = row.__row, c = S.activeChat.checks[msg.id];
     const points = [c.text, ...(c.points || []).map((p) => `- ${p}`)].filter(Boolean).join('\n');
-    window.__send({ prompt: `${nameOf(c.provider)} har læst dit svar igennem og skriver:\n\n${points}\n\nSe på det, og ret svaret dér, hvor det er rigtigt.`, provider: msg.provider, model: provider(msg.provider)?.models.some((m) => m.id === msg.model) ? msg.model : '', surface: isChat(msg) ? 'chat' : 'agent' });
+    // Samtalen er gået videre, så et ældre svar rettes i sin egen gren, der slutter med det.
+    if (!current) await branch(row);
+    await window.__send({ prompt: `${nameOf(c.provider)} har læst dit svar igennem og skriver:\n\n${points}\n\nSe på det, og ret svaret dér, hvor det er rigtigt.`, provider: msg.provider, model: provider(msg.provider)?.models.some((m) => m.id === msg.model) ? msg.model : '', surface: isChat(msg) ? 'chat' : 'agent' });
   }
 
   // ==================== Fortsæt herfra ====================
@@ -226,7 +251,7 @@
   // Skrivefeltet folder sig ud, når noget i det får fokus. Det skal knapperne her ikke sætte i gang.
   slot.addEventListener('mousedown', (e) => e.preventDefault());
   slot.addEventListener('focusin', (e) => e.stopPropagation());
-  const self = { path, pager, foot, userFoot, origin, verdict, editing: null, resend };
+  const self = { path, pager, foot, userFoot, origin, verdict, editing: null, resend, shown, settle, again: answerAgain };
   function put(item) { input.value = ''; S.attachments = []; window.__fillInput(item); }
   function edit(row) {
     if (window.__chatBusy()) { toast('Vent, til svaret er færdigt'); return; }
@@ -447,6 +472,11 @@
     input.focus();
   }
 
+  function plan(row) {
+    const { msg } = row.__row, c = S.activeChat || {}, first = msg.content.trim().split('\n')[0];
+    window.__plan({ name: first.length > 40 ? `${first.slice(0, 39).trimEnd()}…` : first, prompt: msg.content.trim(), provider: msg.provider || c.provider, model: msg.model || c.model, cwd: c.cwd, chat_id: c.id });
+  }
+
   // ==================== Spørg en anden ====================
   function askOther(row) {
     const { msg } = row.__row, list = others(msg.provider);
@@ -487,11 +517,12 @@
     branch: ['gren', 'Fortsæt herfra', branch],
     edit: ['ret', 'Ret og send igen', edit],
     reuse: ['brug', 'Brug igen', reuse],
-    retry: ['igen', 'Prøv igen', (row) => answerAgain(row, 'retry')],
+    plan: ['ur', 'Planlæg dette', plan],
+    retry: ['igen', 'Prøv igen', (row) => (row.__row.msg.merged ? answerAgain(row, 'merge', { provider: row.__row.msg.provider, model: row.__row.msg.model, effort: row.__row.msg.effort, surface: 'chat' }) : answerAgain(row, 'retry'))],
   };
   function itemsFor(row, short) {
     const { msg, question, current } = row.__row;
-    if (msg.role === 'user') return ['copy', current && msg.id && 'edit', 'reuse'].filter(Boolean);
+    if (msg.role === 'user') return ['copy', current && msg.id && 'edit', 'reuse', msg.content?.trim() && 'plan'].filter(Boolean);
     const alone = msg.provider === 'team' || msg.agent_role;
     return [!short && 'copy', touch.matches && 'select', 'quote', !short && (canSpeak || hubVoice()) && 'speak', '-', question?.id && !alone && 'ask', msg.id && 'check', msg.id && 'branch'].filter(Boolean);
   }

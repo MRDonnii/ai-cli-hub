@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-VERSION = 3  # hæves, når reglerne ændres, så gemte samtaler fra apperne hentes en gang til
+VERSION = 4  # hæves, når reglerne ændres, så gemte samtaler fra apperne hentes en gang til
 
 _TAGS = re.compile(
     r"<(system-reminder|task-notification|agent-message|cross-session-message|other-session|channel-message|wake|webhook-payload"

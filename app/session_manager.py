@@ -6,6 +6,7 @@ import re
 import secrets
 import shlex
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,7 @@ HOME = Path(os.environ.get("HOME", "/home/aihub"))
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
 META_FILE = DATA_DIR / "sessions.json"
 PREFIX = "aihub-"
+_META = threading.Lock()  # oplysningerne læses, ændres og skrives af flere tråde
 
 CLI_PRESETS: dict[str, dict[str, str]] = {
     "claude-primary": {
@@ -95,12 +97,13 @@ def _tmux_list_raw() -> dict[str, dict[str, Any]]:
 
 
 def list_sessions() -> list[dict[str, Any]]:
-    active = _tmux_list_raw()
-    meta = _load_meta()
-    # Ryd døde sessioner fra metadata
-    cleaned = {k: v for k, v in meta.items() if k in active}
-    if len(cleaned) != len(meta):
-        _save_meta(cleaned)
+    with _META:
+        active = _tmux_list_raw()
+        meta = _load_meta()
+        # Ryd døde sessioner fra metadata
+        cleaned = {k: v for k, v in meta.items() if k in active}
+        if len(cleaned) != len(meta):
+            _save_meta(cleaned)
 
     sessions: list[dict[str, Any]] = []
     for sid, info in active.items():
@@ -118,6 +121,7 @@ def list_sessions() -> list[dict[str, Any]]:
             "created_at": m.get("created_at", info["created_at"]),
             "attached": info["attached"],
             "kind": m.get("kind", "workspace"),
+            "account": m.get("account"),
         })
     sessions.sort(key=lambda x: x["created_at"], reverse=True)
     return sessions
@@ -129,6 +133,7 @@ def create_session(
     title: str | None = None,
     custom_cmd: str | None = None,
     kind: str = "workspace",
+    account: str | None = None,
 ) -> dict[str, Any]:
     target_dir = Path(cwd or str(HOME / "projects")).expanduser()
     if not target_dir.exists() or not target_dir.is_dir():
@@ -154,16 +159,12 @@ def create_session(
     subprocess.run(["tmux", "set-option", "-t", f"={tmux_name}:", "history-limit", "20000"], capture_output=True)
     subprocess.run(["tmux", "set-option", "-t", f"={tmux_name}:", "mouse", "on"], capture_output=True)
 
-    meta = _load_meta()
     final_title = (title or "").strip() or f"{preset_info['label']} · {target_dir.name}"
-    meta[sid] = {
-        "title": final_title,
-        "preset": preset,
-        "cwd": str(target_dir),
-        "created_at": int(time.time()),
-        "kind": kind,
-    }
-    _save_meta(meta)
+    info = {"title": final_title, "preset": preset, "cwd": str(target_dir), "created_at": int(time.time()), "kind": kind}
+    if account:
+        info["account"] = account
+    with _META:
+        _save_meta({**_load_meta(), sid: info})
     return {
         "id": sid,
         "tmux_name": tmux_name,
@@ -172,7 +173,7 @@ def create_session(
         "preset_label": preset_info["label"],
         "color": preset_info["color"],
         "cwd": str(target_dir),
-        "created_at": meta[sid]["created_at"],
+        "created_at": info["created_at"],
         "attached": False,
         "kind": kind,
     }
@@ -183,10 +184,10 @@ def kill_session(sid: str) -> bool:
         return False
     tmux_name = f"{PREFIX}{sid}"
     subprocess.run(["tmux", "kill-session", "-t", f"={tmux_name}"], capture_output=True)
-    meta = _load_meta()
-    if sid in meta:
-        del meta[sid]
-        _save_meta(meta)
+    with _META:
+        meta = _load_meta()
+        if meta.pop(sid, None) is not None:
+            _save_meta(meta)
     return True
 
 

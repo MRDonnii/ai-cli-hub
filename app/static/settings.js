@@ -92,18 +92,19 @@
     const [name, hint] = AGENT[id.split('-')[0]] || [];
     if (!name) return window.__openTerminalSession((await api(`/api/accounts/${id}/login`, {})).session.id);
     const body = el('div', '');
-    let sid = '', timer, shown = '', tries = 0, sent = 0;
+    let sid = '', timer, shown = '', tries = 0, sent = 0, since = 0, quiet = 0;
     const at = () => `/api/accounts/${id}/login/${sid}`;
     const sheet = ui.sheet({ title: `Log ind på ${name}`, body, onClose: () => clearTimeout(timer) });
     const show = (what, ...kids) => { if (shown !== what) { shown = what; body.replaceChildren(...kids); } };
     const wait = (text) => show(text, el('p', 'u-msg', el('i', 'u-spin'), el('span', '', text)), terminal());
     const terminal = () => ui.button('Vis det i en terminal', async () => { sheet.close(); await window.__openTerminalSession(sid); }, { cls: 'quiet' });
-    const failed = (text) => { clearTimeout(timer); show(text, note(text), ui.button('Prøv igen', begin, { cls: 'lead full' }), terminal()); };
+    const failed = (text) => { clearTimeout(timer); show(text, note(text), ui.button('Prøv igen', () => begin(true).catch((err) => failed(err.message)), { cls: 'lead full' }), terminal()); };
 
-    async function begin() {
+    async function begin(restart = false) {
       wait('Et øjeblik …');
       tries = 0;
-      sid = (await api(`/api/accounts/${id}/login`, {})).session.id;
+      since = quiet = Date.now();
+      sid = (await api(`/api/accounts/${id}/login`, { restart })).session.id;
       await look();
     }
     async function look() {
@@ -114,6 +115,9 @@
       if (!sheet.open) return;
       if (now?.ready) return done();
       if (now?.ended || (shown === 'Kontrollerer …' && Date.now() - sent > 40000)) return failed(shown === 'kode' || shown === 'Kontrollerer …' ? 'Det lykkedes ikke. Koden er måske udløbet, eller der mangler et stykke af den.' : 'Loginnet gik i stå. Prøv igen, eller se i terminalen, hvad der skete.');
+      // Uden en side at åbne ventes der ikke for evigt. Hentning af programmet får længere tid.
+      if (now?.installing) quiet = Date.now();
+      if (!now?.link && (shown === 'Et øjeblik …' || now?.installing || shown.startsWith('Henter')) && (Date.now() - quiet > 60000 || Date.now() - since > 600000)) return failed('Loginnet gik i stå. Prøv igen, eller se i terminalen, hvad der skete.');
       if (now?.installing) wait(`Henter programmet til ${name}. Det sker kun første gang og kan tage et par minutter.`);
       else if (now?.link && shown !== 'Kontrollerer …') steps(now.link);
       timer = setTimeout(look, document.hidden ? 4000 : 1200);
@@ -336,7 +340,10 @@
 
   async function loadHub(force) {
     try {
-      hub = await api(`/api/hub/update?refresh=${force ? 'true' : 'false'}&channel=${encodeURIComponent(channel)}`);
+      const asked = channel;
+      const got = await api(`/api/hub/update?refresh=${force ? 'true' : 'false'}&channel=${encodeURIComponent(asked)}`);
+      if (asked !== channel) return; // valget er skiftet imens, og det nye svar er på vej
+      hub = got;
       paintHub();
       if (hub.job?.status === 'restarting') waitForHub(hub.current_version);
       else if (hubBusy()) setTimeout(() => followHub(hub.current_version), 1500);
@@ -439,8 +446,7 @@
     const { auto_update_clis: au = {} } = await api('/api/schedules');
     const at = () => `${ui.two(au.hour ?? 4)}:${ui.two(au.minute ?? 0)}`;
     const send = async (change) => {
-      Object.assign(au, change);
-      await api('/api/schedules/auto-update', { enabled: Boolean(au.enabled), hour: au.hour ?? 4, minute: au.minute ?? 0 });
+      await api('/api/schedules/auto-update', { enabled: Boolean(au.enabled), hour: au.hour ?? 4, minute: au.minute ?? 0, ...change });
       await loadNight();
     };
     ui.draw(nightBox, au, () => {
@@ -448,7 +454,7 @@
       time.type = 'time';
       time.value = at();
       time.setAttribute('aria-label', 'Tidspunkt');
-      time.addEventListener('change', () => { if (!time.value) return; const [hour, minute] = time.value.split(':').map(Number); send({ hour, minute }).catch((e) => ui.toast(e.message, true)); });
+      time.addEventListener('change', () => { if (!time.value) return; const [hour, minute] = time.value.split(':').map(Number); send({ hour, minute }).catch((e) => { time.value = at(); ui.toast(e.message, true); }); });
       return group('Om natten', [
         row({ icon: 'clock', title: 'Opdatér programmerne selv', on: au.enabled, onToggle: (enabled) => send({ enabled }) }),
         au.enabled && el('label', 'u-row', el('span', 'u-lines', el('span', 'u-t', 'Tidspunkt')), time),
