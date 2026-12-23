@@ -43,6 +43,9 @@ jobs:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
       - name: Build Native Tauri v2 macOS Apps (Apple Silicon & Intel)
         working-directory: desktop-tauri
+        env:
+          # Sign the whole bundle ad hoc. Without this macOS calls the app damaged and offers no "Open Anyway".
+          APPLE_SIGNING_IDENTITY: "-"
         run: |
           VER="${GITHUB_REF_NAME#v}"
           BASE_VER="${VER%%-*}"
@@ -63,6 +66,15 @@ jobs:
           done
           for f in src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg; do
             cp "$f" "dist-upload/AI.CLI.Hub-${VER}-intel-mac.dmg"
+          done
+      - name: Check that the apps are signed correctly
+        working-directory: desktop-tauri
+        run: |
+          for f in dist-upload/*.dmg; do
+            mnt="$(mktemp -d)"
+            hdiutil attach "$f" -nobrowse -readonly -mountpoint "$mnt"
+            codesign --verify --deep --strict --verbose=2 "$mnt/AI CLI Hub.app"
+            hdiutil detach "$mnt" || hdiutil detach "$mnt" -force
           done
       - name: Upload macOS Tauri DMGs to Release
         uses: softprops/action-gh-release@v2
