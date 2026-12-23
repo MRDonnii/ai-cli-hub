@@ -39,7 +39,9 @@
 .sh-more-box.open .nav-item { animation:sh-in .2s ease-out; }
 @keyframes sh-in { from { opacity:0; transform:translateY(-4px); } }
 
-.shell .chat-thread-list { padding:10px 10px 30px; -webkit-mask:linear-gradient(#000 calc(100% - 34px), transparent); mask:linear-gradient(#000 calc(100% - 34px), transparent); gap:1px; scrollbar-width:thin; scrollbar-color:transparent transparent; }
+/* Ingen luft øverst i selve listen: den faste overskrift stopper så lidt nede, og samtalerne ses i sprækken over den. */
+.shell .chat-thread-list > :first-child { margin-top:10px; }
+.shell .chat-thread-list { padding:0 10px 30px; -webkit-mask:linear-gradient(#000 calc(100% - 34px), transparent); mask:linear-gradient(#000 calc(100% - 34px), transparent); gap:1px; scrollbar-width:thin; scrollbar-color:transparent transparent; }
 .shell .chat-thread-list:hover { scrollbar-color:var(--border) transparent; }
 .sh-sec { flex:none; display:flex; align-items:center; min-height:28px; padding:0 10px; font-size:12.5px; color:var(--faint); }
 .sh-sec > span { flex:1; }
