@@ -157,6 +157,13 @@
     const folded = el('div', 'sh-more-box', navItem('skills', 'Skills'), navItem('mcp', 'Værktøjer'), navItem('schedules', 'Planlagt'),
       navItem('terminal', 'Terminal'), navItem('machines', 'Maskiner'), navItem('usage', 'Forbrug'), navItem('history', 'Historik'),
       btn('sh-row', 'Arkiverede', 'arkiv', () => window.__away.open()));
+    const guestRow = () => {
+      const b = btn('sh-row sh-guest', 'Gæsteadgang', 'genveje', () => window.__gaest?.());
+      const own = nav('accounts')?.querySelector('svg');
+      if (own) b.querySelector('svg')?.replaceWith(own.cloneNode(true));
+      return b;
+    };
+    folded.prepend(guestRow());
     const fold = btn('sh-row sh-more-btn', 'Mere', 'mere', () => setFold(!folded.classList.contains('open')));
     fold.append(svg('chevron'));
     function setFold(open) {
@@ -186,7 +193,7 @@
     const logout = $('logout-btn');
     logout.className = 'sh-row';
     accMenu.append(
-      navItem('settings', 'Indstillinger'), navItem('accounts', 'Konti og login'), navItem('updates', 'Opdateringer'),
+      navItem('settings', 'Indstillinger'), guestRow(), navItem('accounts', 'Konti og login'), navItem('updates', 'Opdateringer'),
       el('hr', ''), navItem('dashboard', 'Oversigt'), navItem('projects', 'Mapper'), navItem('remote', 'Remote Control'), btn('sh-row', 'Genveje', 'genveje', showKeys),
       el('hr', ''), logout,
     );

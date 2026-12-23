@@ -3,10 +3,12 @@
   const ui = window.__ui;
   if (!ui) return;
   const { el, api, row, group, note, button } = ui;
-  const HOURS = [[1, '1 time'], [4, '4 timer'], [8, '8 timer'], [24, '24 timer'], [72, '3 dage']];
+  const HOURS = [[1, '1 time'], [4, '4 timer'], [8, '8 timer'], [24, '24 timer'], [72, '3 dage'], [-1, 'Permanent']];
+  const forever = (until) => until >= 4102444800;
   const LEVELS = [['own', 'Kun egne samtaler (almindelig chat)'], ['help', 'Hjælp mig (kan se og styre det hele i chatten)']];
   const keep = (k, v) => { try { if (v === undefined) return localStorage.getItem(k) || ''; localStorage.setItem(k, v); } catch {} return ''; };
   const left = (until) => {
+    if (forever(until)) return 'permanent';
     const m = Math.max(0, Math.round((until - Date.now() / 1000) / 60));
     return m < 60 ? `${m} min` : m < 1440 ? `${Math.floor(m / 60)} t ${m % 60} min` : `${Math.floor(m / 1440)} d ${Math.floor((m % 1440) / 60)} t`;
   };
@@ -50,7 +52,7 @@
     const list = Object.entries(hubs()).filter(([, h]) => usable(h));
     if (!list.length) { document.querySelector('.g-bar')?.remove(); document.body.classList.remove('has-switch'); return; }
     switcher([{ text: 'Min hub', on: true }, ...list.map(([origin, h]) => ({
-      text: h.until ? `${h.name} · ${left(h.until)}` : h.name,
+      text: h.until && !forever(h.until) ? `${h.name} · ${left(h.until)}` : h.name,
       run: () => location.assign(`${origin}/gaest?${new URLSearchParams({ fra: location.origin, som: h.name, retur: '1' })}`),
     }))]);
   }
@@ -82,7 +84,7 @@
     document.body.classList.add('is-guest', `guest-${guest.level}`);
     const goHome = (until) => location.assign(home ? `${home}/#${new URLSearchParams({ gaest: location.origin, til: String(until) })}` : '/gaest');
     const paint = () => {
-      const text = `${name} · ${left(now.expires)}${now.extend ? ' · venter' : ''}`;
+      const text = forever(now.expires) ? name : `${name} · ${left(now.expires)}${now.extend ? ' · venter' : ''}`;
       if (text === drawn) return;
       drawn = text;
       const dots = ui.round('Forlæng eller forlad', 'more', () => menu());
@@ -117,8 +119,8 @@
     }
     function menu() {
       const sheet = ui.sheet({ title: name, body: el('div', 'u-fields',
-        group('', [row({ title: `${left(now.expires)} tilbage`, sub: `${location.hostname} · ${now.level === 'help' ? 'Hjælp' : 'Kun egne samtaler'}`, wrap: true })]),
-        now.extend ? note('Du har søgt om forlængelse og venter på svar.', 'soft') : button('Søg om forlængelse', () => { sheet.close(); extend(); }, { cls: 'lead full' }),
+        group('', [row({ title: forever(now.expires) ? 'Permanent adgang' : `${left(now.expires)} tilbage`, sub: `${location.hostname} · ${now.level === 'help' ? 'Hjælp' : 'Kun egne samtaler'}`, wrap: true })]),
+        forever(now.expires) ? null : now.extend ? note('Du har søgt om forlængelse og venter på svar.', 'soft') : button('Søg om forlængelse', () => { sheet.close(); extend(); }, { cls: 'lead full' }),
         button('Forlad helt', () => { sheet.close(); leave(); }, { cls: 'danger full' })) });
     }
     // Gæster med kun egne samtaler har kun almindelig chat, så siden skal også se sådan ud.
@@ -131,7 +133,7 @@
 
   // --- Ejeren ---
   function asOwner() {
-    let data = { open: false, guests: [] };
+    let data = { open: false, guests: [], saved: [] };
     let sheet = null;
     let drawn = '';
     const chip = el('button', 'g-chip');
@@ -147,13 +149,14 @@
     async function load() {
       try { data = await api('/api/guests'); } catch { return; }
       const ask = waiting()[0];
-      chip.hidden = !(ask || active().length) || Boolean(sheet?.open);
+      const timed = active().filter((g) => !forever(g.expires)); // en permanent gæst skal ikke fylde på skærmen hele tiden
+      chip.hidden = !(ask || timed.length) || Boolean(sheet?.open);
       chip.classList.toggle('asks', Boolean(ask));
       chip.textContent = ask ? `${ask.name} ${ask.extend ? 'vil have mere tid' : 'vil låne din hub'}`
-        : `Gæst: ${active().map((g) => `${g.name} · ${left(g.expires)}`).join(', ')}`;
+        : `Gæst: ${timed.map((g) => `${g.name} · ${left(g.expires)}`).join(', ')}`;
       entry?.querySelector('.u-v')?.replaceChildren(ask ? 'Venter på svar' : active().length ? `${active().length} inde` : data.open ? 'Åben' : 'Lukket');
       // Tegn kun om, når noget har ændret sig, ellers nulstilles valgene mens man sidder med dem.
-      const now = JSON.stringify([data.open, data.guests.map((g) => [g.id, g.status, g.extend, g.expires, g.log.length])]);
+      const now = JSON.stringify([data.open, data.saved, data.guests.map((g) => [g.id, g.status, g.extend, g.expires, g.log.length])]);
       if (sheet?.open && now !== drawn) paint();
     }
     const act = (path, body) => async () => { await api(path, body || {}); await load(); };
@@ -161,22 +164,27 @@
     function asking(g) {
       const hours = ui.select('Hvor længe?', HOURS, 1);
       const level = ui.select('Hvad må gæsten?', LEVELS, 'own');
+      const always = note('Permanent: gæsten kan komme ind når som helst, indtil du smider vedkommende ud.', 'soft');
+      const hint = () => { always.hidden = hours.value !== '-1'; };
+      hours.box.addEventListener('change', hint);
+      hint();
       const warn = note('', 'soft');
       const tell = () => { warn.textContent = level.value === 'help' ? 'Gæsten kan se alle dine samtaler og få dine agenter til at køre kommandoer og læse filer på serveren. Vælg kun det til en, du stoler helt på.' : 'Gæsten kan ikke se dine samtaler, filer eller indstillinger. Forbruget går fra dine abonnementer.'; };
       level.addEventListener('change', tell);
       tell();
       return group(`${g.name} vil låne din hub`, [el('div', 'g-ask',
-        note(`Kode ${g.code}. Spørg gæsten, om de ser den samme.`), hours.box, level.box, warn,
+        note(`Kode ${g.code}. Spørg gæsten, om de ser den samme.`), hours.box, always, level.box, warn,
         el('div', 'g-two', button('Afvis', act(`/api/guests/${g.id}/deny`), { cls: 'danger' }),
           button('Giv adgang', async () => { await api(`/api/guests/${g.id}/approve`, { hours: Number(hours.value), level: level.value }); await load(); }, { cls: 'lead' })))]);
     }
 
     function paint() {
-      drawn = JSON.stringify([data.open, data.guests.map((g) => [g.id, g.status, g.extend, g.expires, g.log.length])]);
+      drawn = JSON.stringify([data.open, data.saved, data.guests.map((g) => [g.id, g.status, g.extend, g.expires, g.log.length])]);
       const address = ui.field('Den andens adresse', { value: keep('aihub_gaest_til'), placeholder: 'fx hub.eksempel.dk', inputMode: 'url' });
       const label = ui.field('Kald den', { value: keep('aihub_gaest_navn'), placeholder: 'fx Bror', maxLength: 16, autocapitalize: 'words' });
       const said = note('', 'bad');
       said.setAttribute('role', 'status');
+      const save = async (url, name, remove) => { data.saved = (await api('/api/guests/saved', { url, name, remove })).saved; };
       const visit = async () => {
         const stop = (text) => { said.textContent = text; };
         stop('');
@@ -191,6 +199,7 @@
         if (problem) return stop(problem);
         const name = label.value.trim().slice(0, 16) || 'Anden hub';
         keep('aihub_gaest_navn', label.value.trim());
+        await save(url.origin, name);
         saveHubs({ ...hubs(), [url.origin]: { name, until: 0, asked: Math.floor(Date.now() / 1000) } });
         url.search = new URLSearchParams({ fra: location.origin, som: name }).toString();
         location.assign(url.href);
@@ -200,8 +209,8 @@
       sheet.body.replaceChildren(el('div', 'u-fields',
         ...data.guests.filter((g) => g.status === 'pending').map(asking),
         ...active().map((g) => group(`${g.name} er gæst`, [
-          row({ title: `${left(g.expires)} tilbage`, sub: g.level === 'help' ? 'Hjælp mig' : 'Kun egne samtaler' }),
-          g.extend && el('div', 'g-ask', note(`Vil have ${g.extend === 1 ? '1 time' : `${g.extend} timer`} mere`), el('div', 'g-two',
+          row({ title: forever(g.expires) ? 'Permanent adgang' : `${left(g.expires)} tilbage`, sub: g.level === 'help' ? 'Hjælp mig' : 'Kun egne samtaler' }),
+          g.extend && el('div', 'g-ask', note(g.extend === -1 ? 'Vil have permanent adgang' : `Vil have ${g.extend === 1 ? '1 time' : `${g.extend} timer`} mere`), el('div', 'g-two',
             button('Nej', act(`/api/guests/${g.id}/extend`, { hours: 0 }), { cls: 'danger' }),
             button('Ja, forlæng', act(`/api/guests/${g.id}/extend`, { hours: g.extend }), { cls: 'lead' }))),
           row({ icon: 'file', title: 'Hvad er der sket?', run: log(g) }),
@@ -209,6 +218,10 @@
         ].filter(Boolean))),
         group('Lån din hub ud', [row({ title: 'Tag imod forespørgsler', on: data.open, onToggle: act('/api/guests/settings', { open: !data.open }) })],
           data.open ? `Den anden skal skrive din hubs adresse ind og bede om adgang. Du siger ja eller nej hver gang.` : 'Lukket: ingen kan bede om adgang.'),
+        ...((data.saved || []).length ? [group('Gemte forbindelser', data.saved.flatMap((c) => [
+          row({ title: c.name, sub: new URL(c.url).host, arrow: true, run: () => { address.value = c.url; label.value = c.name; return visit(); } }),
+          row({ title: `Fjern ${c.name}`, quiet: true, run: async () => { await save(c.url, c.name, true); paint(); } }),
+        ]))] : []),
         group('Besøg en anden hub', [el('div', 'g-ask', address.box, label.box, button('Forbind', visit, { cls: 'lead full' }), said)], 'Du kommer over på den andens side og beder om lov. Øverst kan du skifte frem og tilbage mellem jeres hubbe.'),
         ...(past.length ? [group('Tidligere gæster', past.map((g) => row({ title: g.name, value: g.status === 'denied' ? 'Afvist' : 'Slut', run: log(g) })))] : []),
       ));
@@ -221,6 +234,7 @@
       await load();
     }
 
+    window.__gaest = open; // genvejen i menuen
     // Rækken i Indstillinger, lige efter "Adgang udefra".
     const place = () => {
       if (entry?.isConnected) return;

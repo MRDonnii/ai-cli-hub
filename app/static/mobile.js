@@ -1093,6 +1093,13 @@
     if (name === 'projects') b.firstChild.replaceWith(svg('folder'));
     return b;
   }
+  function guestRow() {
+    if (document.body.classList.contains('is-guest')) return null;
+    const b = row({ icon: 'file', text: 'Gæsteadgang', run: () => { closeSide(true); window.__gaest?.(); } });
+    const own = nav('accounts')?.querySelector('svg');
+    if (own) b.firstChild.replaceChildren(own.cloneNode(true));
+    return b;
+  }
   const sideChat = (c) => {
     const b = row({ icon: kindOf(c), text: titleOf(c), dot: fresh(c), live: busy(c), run: () => openChat(c.id) });
     b.classList.toggle('on', c.id === state.activeChatId);
@@ -1135,7 +1142,7 @@
       ...groups.map((g) => el('div', 'mb-group', g.id ? row({ icon: 'projects', color: colorOf(g), text: g.name, run: () => { closeSide(); openProject(g.id); } }) : el('h3', '', g.name), el('div', 'mb-under', ...g.chats.slice(0, 3).map(sideChat)))),
       el('div', 'mb-group', ...(by === 'projekt' ? [] : show.map(sideChat)), by !== 'projekt' && !sideAll && all.length > 5 && row({ text: 'Vis flere', quiet: true, run: () => { sideAll = true; paintSide(); } }), row({ icon: 'archive', text: 'Arkiverede', quiet: true, run: () => { closeSide(); window.__away.open(); } })),
       el('div', 'mb-group', el('h3', '', 'Projekter'), ...projectsByUse().slice(0, 4).map((p) => row({ icon: 'projects', color: colorOf(p), text: p.name, run: () => { closeSide(); openProject(p.id); } })), projects.length > 4 && row({ text: 'Vis alle', quiet: true, run: () => { closeSide(); go('projects'); } })),
-      el('div', 'mb-group', el('h3', '', 'Sider'), ...PAGES.map(pageRow), row({ icon: 'exit', text: 'Log ud', run: () => { closeSide(true); $('logout-btn').click(); } })),
+      el('div', 'mb-group', el('h3', '', 'Sider'), guestRow(), ...PAGES.map(pageRow), row({ icon: 'exit', text: 'Log ud', run: () => { closeSide(true); $('logout-btn').click(); } })),
     );
   }
   // Søgning: titler med det samme, og ord inde i samtalerne lige efter, hvis hubben kan det.

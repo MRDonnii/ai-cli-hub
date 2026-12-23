@@ -29,6 +29,9 @@ STATE_FILE = DATA_DIR / "guests.json"
 COOKIE = "ai_hub_gaest"
 SCOPE_KEY = "aihub_guest"
 HOURS = (1, 4, 8, 24, 72)
+PERMANENT = -1  # indtil ejeren smider gæsten ud
+FOREVER = 4102444800  # år 2100
+MAX_SAVED = 20
 LEVELS = ("own", "help")
 MAX_PENDING = 3
 PENDING_S = 3600  # en forespørgsel, ingen svarer på, forsvinder
@@ -63,7 +66,9 @@ def _state() -> Iterator[dict[str, Any]]:
         data = _read()
         yield data
         now = time.time()
-        data["guests"] = [g for g in data["guests"] if not (g["status"] == "pending" and now - g["created"] > PENDING_S)][-30:]
+        kept = [g for g in data["guests"] if not (g["status"] == "pending" and now - g["created"] > PENDING_S)]
+        old = {g["id"] for g in kept[:-30] if g["status"] != "active"}  # en gæst med adgang må aldrig falde ud af listen
+        data["guests"] = [g for g in kept if g["id"] not in old]
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         tmp = STATE_FILE.with_name("guests.tmp")
         tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
@@ -94,7 +99,7 @@ def _find(data: dict[str, Any], gid: str) -> dict[str, Any]:
 
 
 def _hours(n: int) -> str:
-    return "1 time" if n == 1 else f"{n} timer"
+    return "permanent" if n == PERMANENT else "1 time" if n == 1 else f"{n} timer"
 
 
 def _note(g: dict[str, Any], text: str) -> None:
@@ -388,7 +393,7 @@ def status(request: Request, response: Response):
     key = request.headers.get("x-gaest-key")
     if key and _live(g):
         https = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
-        response.set_cookie(COOKIE, key, max_age=max(HOURS) * 3600 * 4, httponly=True, samesite="lax", secure=https, path="/")
+        response.set_cookie(COOKIE, key, max_age=400 * 86400 if g["expires"] >= FOREVER else max(HOURS) * 3600 * 4, httponly=True, samesite="lax", secure=https, path="/")
     out = _public(g)
     if g["status"] == "active" and not _live(g):
         out["status"] = "ended"
@@ -399,12 +404,12 @@ def status(request: Request, response: Response):
 def ask_extend(body: dict[str, Any], request: Request):
     hours = int(body.get("hours") or 0)
     g = _guest(request)
-    if not _live(g) or hours not in HOURS:
+    if not _live(g) or g["expires"] >= FOREVER or (hours not in HOURS and hours != PERMANENT):
         raise HTTPException(status_code=400, detail="Der kan ikke søges om forlængelse")
     with _state() as data:
         mine = _find(data, g["id"])
         mine["extend"] = hours
-        _note(mine, f"Søgte om {_hours(hours)} mere")
+        _note(mine, "Søgte om permanent adgang" if hours == PERMANENT else f"Søgte om {_hours(hours)} mere")
     return {"ok": True}
 
 
@@ -441,7 +446,7 @@ def owner_list(_user: str = Depends(_only_owner)):
         if row["status"] == "active" and not _live(g):
             row["status"] = "ended"
         out.append(row)
-    return {"open": data["open"], "guests": out, "now": int(now)}
+    return {"open": data["open"], "guests": out, "saved": data.get("saved", []), "now": int(now)}
 
 
 @router.post("/api/guests/settings")
@@ -451,17 +456,30 @@ async def owner_settings(body: dict[str, Any], _user: str = Depends(_only_owner)
     return {"open": data["open"]}
 
 
+@router.post("/api/guests/saved")
+def save_connection(body: dict[str, Any], _user: str = Depends(_only_owner)):
+    """Hubbe, man selv forbinder til. Gemmes her, så computer og telefon har den samme liste."""
+    url = str(body.get("url") or "").strip().rstrip("/")
+    if len(url) > 200 or not re.fullmatch(r"https?://[\w.\-\[\]:]+", url):
+        raise HTTPException(status_code=400, detail="Adressen kan ikke læses")
+    name = re.sub(r"[^\w .-]", "", str(body.get("name") or "")).strip()[:16]
+    with _state() as data:
+        rest = [c for c in data.get("saved", []) if c["url"] != url]
+        data["saved"] = rest if body.get("remove") else [{"url": url, "name": name or "Anden hub"}, *rest][:MAX_SAVED]
+    return {"saved": data["saved"]}
+
+
 @router.post("/api/guests/{gid}/approve")
 def approve(gid: str, body: dict[str, Any], _user: str = Depends(_only_owner)):
     hours, level = int(body.get("hours") or 0), body.get("level")
-    if hours not in HOURS or level not in LEVELS:
+    if (hours not in HOURS and hours != PERMANENT) or level not in LEVELS:
         raise HTTPException(status_code=400, detail="Vælg tid og adgang")
     with _state() as data:
         g = _find(data, gid)
         if g["status"] != "pending" or time.time() - g["created"] > PENDING_S:
             raise HTTPException(status_code=409, detail="Forespørgslen gælder ikke længere")
-        g.update(status="active", level=level, expires=int(time.time()) + hours * 3600)
-        _note(g, f"Fik adgang i {_hours(hours)}")
+        g.update(status="active", level=level, expires=FOREVER if hours == PERMANENT else int(time.time()) + hours * 3600)
+        _note(g, "Fik permanent adgang" if hours == PERMANENT else f"Fik adgang i {_hours(hours)}")
     return {"ok": True}
 
 
@@ -480,7 +498,7 @@ async def throw_out(gid: str, _user: str = Depends(_only_owner)):
 @router.post("/api/guests/{gid}/extend")
 def answer_extend(gid: str, body: dict[str, Any], _user: str = Depends(_only_owner)):
     hours = int(body.get("hours") or 0)
-    if hours and hours not in HOURS:
+    if hours and hours not in HOURS and hours != PERMANENT:
         raise HTTPException(status_code=400, detail="Vælg en tid")
     with _state() as data:
         g = _find(data, gid)
@@ -488,6 +506,6 @@ def answer_extend(gid: str, body: dict[str, Any], _user: str = Depends(_only_own
             raise HTTPException(status_code=409, detail="Adgangen er allerede slut")
         g["extend"] = None
         if hours:
-            g["expires"] += hours * 3600
-        _note(g, f"Forlænget {_hours(hours)}" if hours else "Forlængelse afvist")
+            g["expires"] = FOREVER if hours == PERMANENT else min(FOREVER, g["expires"] + hours * 3600)
+        _note(g, "Forlængelse afvist" if not hours else "Fik permanent adgang" if hours == PERMANENT else f"Forlænget {_hours(hours)}")
     return {"ok": True}

@@ -61,7 +61,8 @@
 .sh-kind { flex:none; display:inline-flex; color:var(--faint); }
 .sh-kind svg { width:16px; height:16px; }
 .sh-dot { flex:none; width:8px; height:8px; margin-left:auto; margin-right:8px; border-radius:50%; background:var(--focus); }
-.sh-dot-run { background:var(--accent); animation:sh-pulse 1.5s ease-in-out infinite; }
+.sh-dot-run { background:none; box-shadow:inset 0 0 0 1.5px var(--accent); animation:sh-pulse 1.5s ease-in-out infinite; }
+.sh-dot:not(.sh-dot-run) { width:11px; height:11px; background:var(--accent); }
 @keyframes sh-pulse { 50% { opacity:.35; transform:scale(.72); } }
 /* "…" fylder først, når musen er der */
 .chat-thread-list .chat-thread-item > .sh-icon, .proj-group-head > .sh-icon { width:28px; height:28px; border-radius:7px; }

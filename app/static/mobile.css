@@ -300,3 +300,4 @@
   /* Skuffen med filer fylder hele skærmen */
   .shell .git-drawer { inset:0; width:auto; max-width:none; border:0; padding-top:var(--sat); padding-bottom:var(--pad); }
 }
+@media (max-width:820px) { .mb-dot, .shell .mb-title.new::after, .mb-tab.new .mb-ic::after { width:11px; height:11px; background:var(--accent); } }

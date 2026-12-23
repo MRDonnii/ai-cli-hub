@@ -18,3 +18,4 @@ body.guest-own :is(#chat-surface, #chat-project-sel, #chat-cwd, #chat-mode, #cha
 .g-chip.asks { background:var(--primary); color:var(--on-primary); border-color:transparent; font-weight:600; font-size:15px; }
 .g-ask { display:flex; flex-direction:column; gap:12px; padding:14px 16px; }
 .g-two { display:grid; grid-template-columns:1fr 2fr; gap:10px; }
+body.is-guest .sh-guest { display:none !important; }
