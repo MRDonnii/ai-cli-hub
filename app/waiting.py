@@ -1,0 +1,143 @@
+"""Beskeder i kø. De ligger i hubben, så de bliver sendt, selv om telefonen er slukket."""
+from __future__ import annotations
+
+import asyncio
+import json
+import secrets
+import time
+from typing import Any
+
+from app import claude_live, handover
+from app.chat_manager import CHAT_LOCK, cancel_and_wait, is_running, list_chats, load_chat, save_changes, stream_chat_turn
+
+FIELDS = ("prompt", "provider", "model", "effort", "mode", "surface", "cwd", "skill_ids", "attachments")
+MAX = 50
+_sending: dict[str, asyncio.Task[None]] = {}
+_wake = asyncio.Event()
+_loop_task: asyncio.Task[None] | None = None
+
+
+def add(chat_id: str, body: dict[str, Any], first: bool = False) -> list[dict[str, Any]] | None:
+    with CHAT_LOCK:
+        chat = load_chat(chat_id)
+        if chat is None:
+            return None
+        line = list(chat.get("queue") or [])
+        mid = body.get("message_id") or secrets.token_hex(8)
+        # Sendt igen, efter at forbindelsen var væk: den ligger her allerede eller er sendt.
+        if mid not in (chat.get("received_ids") or []) and all(q["id"] != mid for q in line):
+            if len(line) >= MAX:
+                raise ValueError("Der er for mange beskeder i kø")
+            item = {"id": mid, "created_at": int(time.time()), **{k: body.get(k) for k in FIELDS}}
+            line = [item, *line] if first else [*line, item]
+            save_changes(chat_id, {"queue": line})
+    _wake.set()
+    return line
+
+
+def take(chat_id: str, message_id: str) -> dict[str, Any] | None:
+    """Tager en besked ud af køen igen."""
+    with CHAT_LOCK:
+        chat = load_chat(chat_id) or {}
+        line = list(chat.get("queue") or [])
+        item = next((q for q in line if q["id"] == message_id), None)
+        if item:
+            save_changes(chat_id, {"queue": [q for q in line if q is not item]})
+        return item
+
+
+async def send_now(chat_id: str, message_id: str) -> bool:
+    """Stopper det igangværende svar og sender beskeden med det samme."""
+    with CHAT_LOCK:
+        line = list((load_chat(chat_id) or {}).get("queue") or [])
+        item = next((q for q in line if q["id"] == message_id), None)
+        if not item:
+            return False
+        item = {k: v for k, v in item.items() if k != "error"}
+        save_changes(chat_id, {"queue": [{**item, "now": True}, *(q for q in line if q["id"] != message_id)]})
+    if is_running(chat_id):
+        await cancel_and_wait(chat_id)
+    _wake.set()
+    return True
+
+
+async def _send(chat_id: str, item: dict[str, Any]) -> None:
+    started = False
+    refused = ""
+    async for chunk in stream_chat_turn(chat_id, item["prompt"], message_id=item["id"], **{
+        k: item.get(k) for k in FIELDS if k != "prompt"
+    }):
+        if started:
+            continue  # svaret laves færdigt af sig selv, og siden følger det direkte
+        event = json.loads(chunk.strip()[5:])
+        if event.get("type") == "error" and event.get("code") == "busy":
+            return
+        if event.get("type") == "error" and event.get("code") == "refused":
+            refused = str(event.get("message") or "Den blev afvist")
+            break
+        started = True
+        take(chat_id, item["id"])
+    if refused:
+        with CHAT_LOCK:
+            line = (load_chat(chat_id) or {}).get("queue") or []
+            save_changes(chat_id, {"queue": [{**q, "error": refused} if q["id"] == item["id"] else q for q in line]})
+
+
+def _ready(chat_id: str, busy: dict[str, Any]) -> dict[str, Any] | None:
+    if is_running(chat_id) or not (chat := load_chat(chat_id)) or not (line := chat.get("queue")):
+        return None
+    item = line[0]
+    if item.get("error"):
+        return None
+    if not item.get("now") and busy_in_app(chat, busy):
+        return None
+    return item
+
+
+def busy_in_app(chat: dict[str, Any], busy: dict[str, Any]) -> dict[str, Any] | None:
+    sids = list((chat.get("provider_sessions") or {}).values())
+    uid = str(chat.get("imported_uid") or "")
+    return next((busy[s] for s in [*sids, uid.rsplit(":", 1)[-1]] if s in busy), None)
+
+
+async def _loop() -> None:
+    while True:
+        try:
+            await asyncio.wait_for(_wake.wait(), 1.5)
+        except asyncio.TimeoutError:
+            pass
+        _wake.clear()
+        if not handover.is_active():
+            continue
+        try:
+            waiting = [c["id"] for c in await asyncio.to_thread(list_chats) if c.get("queued") and c["id"] not in _sending]
+            busy = await asyncio.to_thread(claude_live.working_elsewhere) if waiting else {}
+            for chat_id in waiting:
+                item = await asyncio.to_thread(_ready, chat_id, busy)
+                if item:
+                    task = _sending[chat_id] = asyncio.create_task(_send(chat_id, item))
+                    task.add_done_callback(lambda t, c=chat_id: _done(c, t))
+        except Exception as exc:
+            print(f"[AI-CLI-Hub] Køen kunne ikke sendes: {exc}", flush=True)
+            await asyncio.sleep(3)
+
+
+def _done(chat_id: str, task: asyncio.Task[None]) -> None:
+    _sending.pop(chat_id, None)
+    if not task.cancelled() and task.exception():
+        print(f"[AI-CLI-Hub] En besked i kø kunne ikke sendes: {task.exception()}", flush=True)
+        take_error(chat_id, str(task.exception()))
+    _wake.set()
+
+
+def take_error(chat_id: str, text: str) -> None:
+    with CHAT_LOCK:
+        line = (load_chat(chat_id) or {}).get("queue") or []
+        if line:
+            save_changes(chat_id, {"queue": [{**line[0], "error": text}, *line[1:]]})
+
+
+def start() -> None:
+    global _loop_task
+    if _loop_task is None or _loop_task.done():
+        _loop_task = asyncio.create_task(_loop())

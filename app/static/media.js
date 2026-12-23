@@ -1,4 +1,4 @@
-// Forhåndsvisning af billeder, diagrammer og sider i svarene, og den store visning.
+// Forhåndsvisning af billeder, diagrammer, sider og dokumenter i samtalen. Den store visning ligger i viewer.js.
 (() => {
   const EXT = '(?:png|jpe?g|gif|webp|avif|svg|html?|pdf|mmd|mermaid)';
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -20,9 +20,9 @@
     const out = [];
     for (const m of text.matchAll(/```([a-zA-Z0-9_-]*)[^\n]*\n([\s\S]*?)```/g)) {
       const lang = m[1].toLowerCase(), code = m[2].trim();
-      if (lang === 'mermaid') out.push({ kind: 'mermaid', code, name: 'Diagram' });
-      else if ((lang === 'svg' || lang === 'xml' || !lang) && /^(<\?xml[^>]*>\s*)?<svg[\s>]/i.test(code)) out.push({ kind: 'svg', code, name: 'Tegning' });
-      else if (/^<!doctype html|^<html[\s>]/i.test(code) || (lang === 'html' && code.length > 200)) out.push({ kind: 'html', code, name: (code.match(/<title>([^<]{1,60})<\/title>/i) || [])[1] || 'Side' });
+      if (lang === 'mermaid') out.push({ kind: 'diagram', code, name: 'Diagram' });
+      else if ((lang === 'svg' || lang === 'xml' || !lang) && /^(<\?xml[^>]*>\s*)?<svg[\s>]/i.test(code)) out.push({ kind: 'diagram', code, name: 'Tegning' });
+      else if (/^<!doctype html|^<html[\s>]/i.test(code) || (lang === 'html' && code.length > 200)) out.push({ kind: 'page', code, name: (code.match(/<title>([^<]{1,60})<\/title>/i) || [])[1] || 'Side' });
     }
     return out;
   }
@@ -43,17 +43,46 @@
       const id = `mm${++mermaidNo}`;
       try { return (await mm.render(id, code)).svg; } finally { document.getElementById(`d${id}`)?.remove(); }
     });
+    job.catch(() => drawn.delete(code));
     drawn.set(code, job);
     return job;
   }
   // Et billede skal have en størrelse i pixels, ellers bliver det tegnet meget småt.
-  const sized = (svg) => svg.replace(/<svg([^>]*?)\swidth="100%"/, (all, a) => {
-    const box = svg.match(/viewBox="[\d.-]+ [\d.-]+ ([\d.]+) ([\d.]+)"/);
-    return box ? `<svg${a} width="${box[1]}" height="${box[2]}"` : all;
-  });
+  function sized(svg) {
+    const tag = svg.match(/<svg[^>]*>/)?.[0];
+    const box = tag?.match(/viewBox="[\d.-]+[ ,]+[\d.-]+[ ,]+([\d.]+)[ ,]+([\d.]+)"/);
+    if (!box || /\sheight="[\d.]+(px)?"/.test(tag)) return svg;
+    return svg.replace(tag, tag.replace(/\s(width|height)="[^"]*"/g, '').replace('<svg', `<svg width="${box[1]}" height="${box[2]}"`));
+  }
+  const source = async (item) => {
+    if (item.code != null) return item.code;
+    const r = await fetch(item.url);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return r.text();
+  };
+  window.__media = { CSP, dataSvg, mermaidSvg, sized, source };
+
+  // Målene huskes, så pladsen kan holdes fri næste gang, før billedet er hentet.
+  let dims = {};
+  try { dims = JSON.parse(localStorage.getItem('aihub_dims') || '{}'); } catch {}
+  function remember(key, w, h) {
+    delete dims[key];
+    dims[key] = [Math.round(w), Math.round(h)];
+    dims = Object.fromEntries(Object.entries(dims).slice(-200));
+    try { localStorage.setItem('aihub_dims', JSON.stringify(dims)); } catch {}
+  }
+
+  const hash = (s) => { let h = 0; for (let i = 0; i < s.length; i += 1) h = (Math.imul(h, 31) + s.charCodeAt(i)) | 0; return `${s.length}.${h >>> 0}`; };
+  const base = (p) => String(p).split('/').pop();
+  // En fil eller en kodeblok, som visningen vil have den.
+  function entry(f) {
+    if (f.code != null) return { ...f, kind: { html: 'page', svg: 'diagram', mermaid: 'diagram' }[f.kind] || f.kind, key: `kode:${hash(f.code)}`, url: '' };
+    const e = (base(f.name || f.path).match(/\.([a-z0-9]+)$/i)?.[1] || '').toLowerCase();
+    const kind = /^(png|jpe?g|gif|webp|avif)$/.test(e) ? 'image' : /^(svg|mmd|mermaid)$/.test(e) ? 'diagram' : /^(html?|pdf)$/.test(e) ? 'page' : 'text';
+    return { kind, name: f.name || base(f.path), path: f.path, url: f.pending ? '' : fileUrl(f), key: f.path, w: f.w, h: f.h, pending: f.pending };
+  }
 
   const lists = new Map();
-  let listNo = 0;
   window.__mediaStrip = (m, cwd) => {
     const text = String(m.content || '');
     const fromTools = (m.tools || []).map((t) => t.input || '').concat((m.steps || []).map((s) => s.detail || '')).join('\n');
@@ -63,9 +92,22 @@
     const files = m.media || [];
     if (!names.length && !blocks.length && !files.length) return '';
     const key = `${m.id || ''}:${text.length}:${names.length}:${blocks.length}:${files.length}:${cwd || ''}`;
-    if (!lists.has(key)) lists.set(key, { id: ++listNo, names, blocks, files, cwd: cwd || '', items: null });
+    if (!lists.has(key)) lists.set(key, { names, blocks, files, cwd: cwd || '', items: null, job: null });
     return `<div class="media-strip" data-media="${esc(key)}"></div>`;
   };
+
+  function merge(list, resolved) {
+    const seen = new Map();
+    for (const f of [...list.files, ...list.names.map((n) => resolved[n]).filter(Boolean)]) seen.set(f.path, { ...seen.get(f.path), ...f });
+    return [...list.blocks, ...seen.values()].slice(0, 24).map(entry);
+  }
+
+  // Indtil serveren har svaret, holdes pladsen fri til det, der ser ud til at komme.
+  function guess(list) {
+    const have = new Set(list.files.map((f) => base(f.path)));
+    const extra = list.names.filter((n) => !have.has(base(n)) && have.add(base(n))).map((n) => ({ path: n, pending: true }));
+    return [...list.blocks, ...list.files, ...extra].slice(0, 24).map(entry);
+  }
 
   async function collect(list) {
     let resolved = {};
@@ -74,126 +116,142 @@
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       resolved = (await r.json()).files || {};
     }
-    const seen = new Set(), items = [];
-    for (const f of [...list.files, ...list.names.map((n) => resolved[n]).filter(Boolean)]) {
-      if (!seen.has(f.path)) { seen.add(f.path); items.push(f); }
-    }
-    return [...list.blocks, ...items].slice(0, 24);
+    return merge(list, resolved);
   }
 
-  function thumb(item, open) {
+  const FILE_ICON = '<svg aria-hidden="true" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3.5h7l4 4V20.5H7zM14 3.5V8h4M9.5 12.5h6M9.5 16h6"/></svg>';
+
+  function button(cls, item, label) {
     const b = document.createElement('button');
     b.type = 'button';
-    b.className = 'media-thumb';
+    b.className = cls;
+    b.dataset.vw = item.key;
+    b.setAttribute('aria-label', label);
     b.title = item.path || item.name;
-    b.innerHTML = `<span class="media-pic"></span><span class="media-name">${esc(item.name)}</span>`;
-    const pic = b.firstChild;
-    const img = (src, fit) => { const i = document.createElement('img'); i.loading = 'lazy'; i.alt = item.name; i.src = src; pic.classList.toggle('fit', !!fit); pic.replaceChildren(i); };
-    const icon = (c) => { pic.innerHTML = `<span class="media-icon">${c}</span>`; };
-    if (item.kind === 'image') img(fileUrl(item));
-    else if (item.kind === 'svg') img(item.code ? dataSvg(item.code) : fileUrl(item), true);
-    else if (item.kind === 'html') {
-      const f = document.createElement('iframe');
-      f.setAttribute('sandbox', ''); f.setAttribute('tabindex', '-1'); f.loading = 'lazy'; f.title = item.name;
-      if (item.code) f.srcdoc = CSP + item.code; else f.src = fileUrl(item);
-      pic.replaceChildren(f);
-    } else if (item.kind === 'mermaid') {
-      icon('◇');
-      source(item).then(mermaidSvg).then((svg) => img(dataSvg(sized(svg)), true)).catch(() => icon('⚠'));
-    } else icon('📄');
-    b.addEventListener('click', open);
+    b.disabled = !!item.pending;
     return b;
   }
 
-  const source = async (item) => item.code ?? (await fetch(fileUrl(item))).text();
-
-  function view(items, start) {
-    let at = start, code = false;
-    const d = document.createElement('dialog');
-    d.className = 'media-view';
-    d.innerHTML = '<div class="media-bar"><button type="button" data-a="prev" aria-label="Forrige">‹</button><button type="button" data-a="next" aria-label="Næste">›</button><b></b>'
-      + '<button type="button" data-a="code">Vis kode</button><a data-a="get">Hent</a><button type="button" data-a="close" aria-label="Luk">✕</button></div><div class="media-stage"></div>';
-    const q = (a) => d.querySelector(`[data-a="${a}"]`), stage = d.querySelector('.media-stage');
-    async function show() {
-      const item = items[at], mine = at;
-      d.querySelector('b').textContent = `${item.name}${items.length > 1 ? `  ·  ${at + 1}/${items.length}` : ''}`;
-      q('prev').hidden = q('next').hidden = items.length < 2;
-      q('code').hidden = !['svg', 'html', 'mermaid'].includes(item.kind);
-      q('code').textContent = code ? 'Vis resultat' : 'Vis kode';
-      const get = q('get');
-      get.hidden = false;
-      if (item.path) { get.href = `${fileUrl(item)}&download=true`; get.download = item.name; }
-      else {
-        const type = { svg: 'image/svg+xml', html: 'text/html', mermaid: 'text/plain' }[item.kind];
-        get.href = URL.createObjectURL(new Blob([item.code], { type }));
-        get.download = `${item.name}.${{ svg: 'svg', html: 'html', mermaid: 'mmd' }[item.kind]}`;
-      }
-      const put = (el) => { if (mine === at) stage.replaceChildren(el); };
-      const make = (tag, props) => Object.assign(document.createElement(tag), props);
-      const picture = (src, vector) => {
-        const i = make('img', { src, alt: item.name, className: vector ? 'vector' : '' });
-        if (!vector) i.addEventListener('click', () => i.classList.toggle('zoomed'));
-        return i;
-      };
-      stage.replaceChildren();
-      try {
-        if (code && !q('code').hidden) put(make('pre', { textContent: await source(item) }));
-        else if (item.kind === 'image') put(picture(fileUrl(item)));
-        else if (item.kind === 'svg') put(picture(item.code ? dataSvg(item.code) : fileUrl(item), true));
-        else if (item.kind === 'mermaid') put(picture(dataSvg(await mermaidSvg(await source(item))), true));
-        else {
-          const f = make('iframe', { title: item.name });
-          if (item.kind === 'html') f.setAttribute('sandbox', 'allow-scripts');
-          if (item.code) f.srcdoc = CSP + item.code; else f.src = fileUrl(item);
-          put(f);
-        }
-      } catch (err) {
-        put(make('pre', { textContent: `Kunne ikke vises: ${err.message || err}\n\n${item.code || ''}` }));
-      }
+  function tile(item, single) {
+    const b = button(`media-thumb ${item.kind}`, item, `Vis ${item.name}`);
+    const pic = document.createElement('span');
+    pic.className = 'media-pic';
+    b.append(pic);
+    const shape = (w, h) => {
+      if (!single) return;
+      const r = Math.min(3, Math.max(0.45, w / h));
+      const natural = item.kind === 'image' ? Math.max(w, 160) : 560;
+      b.style.aspectRatio = r;
+      b.style.width = `min(100%, ${Math.round(Math.min(420 * r, natural))}px)`;
+    };
+    const known = item.w ? [item.w, item.h] : dims[item.key];
+    shape(...(known || [4, 3]));
+    if (item.pending) return b;
+    const img = document.createElement('img');
+    img.alt = item.name;
+    img.draggable = false;
+    img.addEventListener('load', () => {
+      b.classList.add('ready');
+      if (!img.naturalWidth) return;
+      remember(item.key, img.naturalWidth, img.naturalHeight);
+      shape(img.naturalWidth, img.naturalHeight);
+    });
+    const broken = () => { b.classList.add('broken', 'ready'); pic.innerHTML = `${FILE_ICON}<span>Kunne ikke vises</span>`; };
+    img.addEventListener('error', broken);
+    pic.append(img);
+    if (item.kind === 'image') img.src = item.url;
+    else {
+      source(item).then((code) => (code.trim().startsWith('<') ? sized(code) : mermaidSvg(code).then(sized))).then((svg) => { img.src = dataSvg(svg); }).catch(broken);
     }
-    const step = (n) => { at = (at + n + items.length) % items.length; code = false; show(); };
-    q('prev').addEventListener('click', () => step(-1));
-    q('next').addEventListener('click', () => step(1));
-    q('code').addEventListener('click', () => { code = !code; show(); });
-    q('close').addEventListener('click', () => d.close());
-    // Lyttes på hele siden: skjules knappen med fokus, når tastetryk ellers ikke frem til visningen.
-    const keys = (e) => { if (items.length > 1 && e.key === 'ArrowLeft') step(-1); if (items.length > 1 && e.key === 'ArrowRight') step(1); };
-    document.addEventListener('keydown', keys);
-    d.addEventListener('close', () => { document.removeEventListener('keydown', keys); d.remove(); });
-    stage.addEventListener('click', (e) => { if (e.target === stage) d.close(); });
-    document.body.append(d);
-    d.showModal();
-    show();
+    return b;
   }
 
-  async function fill(el) {
+  function frame(item) {
+    const f = document.createElement('iframe');
+    f.setAttribute('sandbox', '');
+    f.tabIndex = -1;
+    f.loading = 'lazy';
+    f.title = item.name;
+    if (item.code) f.srcdoc = CSP + item.code; else f.src = item.url;
+    return f;
+  }
+
+  function card(item) {
+    const pdf = /\.pdf$/i.test(item.path || '');
+    const type = pdf ? 'Dokument · PDF' : item.kind === 'page' ? 'Side · HTML' : 'Dokument';
+    const b = button('media-card', item, `Åbn ${item.name}`);
+    b.innerHTML = `<span class="media-pic">${FILE_ICON}</span><span class="media-info"><b>${esc(item.name.replace(/\.(html?|pdf)$/i, ''))}</b><span>${type}</span></span><span class="media-open">Åbn</span>`;
+    if (item.kind === 'page' && !pdf && !item.pending) {
+      // Siden vises i lille udgave uden scripts.
+      b.firstChild.replaceChildren(frame(item));
+    }
+    return b;
+  }
+
+  // Til galleriet: et lille billede af én ting, og den store visning af hele listen.
+  window.__media.thumb = (f, open) => {
+    const item = entry(f), page = item.kind === 'page', b = page ? button('media-thumb page', item, item.name) : tile(item);
+    if (page) { b.innerHTML = '<span class="media-pic"></span>'; b.firstChild.append(frame(item)); }
+    b.addEventListener('click', open);
+    return b;
+  };
+  window.__media.view = (list, index, el) => window.__viewPictures(list.map(entry), index, el);
+
+  function render(el, items) {
+    const pics = items.filter((i) => i.kind === 'image' || i.kind === 'diagram');
+    const docs = items.filter((i) => !pics.includes(i));
+    const all = [...pics, ...docs];
+    const show = (item, from) => window.__viewPictures(all, all.indexOf(item), from);
+    const out = [];
+    if (pics.length) {
+      const grid = document.createElement('div');
+      grid.className = `media-grid n${Math.min(pics.length, 4)}`;
+      pics.slice(0, 4).forEach((item, i) => {
+        const b = tile(item, pics.length === 1);
+        if (i === 3 && pics.length > 4) {
+          b.insertAdjacentHTML('beforeend', `<span class="media-more">+${pics.length - 4}</span>`);
+          b.setAttribute('aria-label', `Vis ${item.name} og ${pics.length - 4} mere`);
+        }
+        b.addEventListener('click', () => show(item, b));
+        grid.append(b);
+      });
+      out.push(grid);
+    }
+    for (const item of docs) {
+      const b = card(item);
+      b.addEventListener('click', () => show(item, b));
+      out.push(b);
+    }
+    el.replaceChildren(...out);
+  }
+
+  // Vokser samtalen, mens man står nederst, bliver man stående nederst.
+  const keepEnd = (work) => { work(); window.__story?.follow(); };
+
+  function fill(el) {
     el.dataset.filled = '1';
     const list = lists.get(el.dataset.media);
     if (!list) return;
-    try {
-      list.items ||= collect(list);
-      const items = await list.items;
+    if (list.items) return render(el, list.items);
+    render(el, guess(list));
+    list.job ||= collect(list);
+    list.job.then((items) => {
+      list.items = items;
       // Siden tegnes tit om. Kun den række, der stadig vises, fyldes ud.
-      if (!el.isConnected) return;
-      el.replaceChildren(...items.map((item, i) => thumb(item, () => view(items, i))));
-    } catch {
-      list.items = null;
-    }
+      if (el.isConnected) keepEnd(() => render(el, items));
+    }).catch(() => {
+      list.job = null;
+      if (el.isConnected) render(el, merge(list, {}));
+    });
   }
-  const scan = () => document.querySelectorAll('.media-strip:not([data-filled])').forEach(fill);
-  new MutationObserver(scan).observe(document.body, { childList: true, subtree: true });
-  scan();
 
-  // Vedhæftede billeder åbnes i samme visning.
-  window.__openLightbox = (url) => {
-    const name = decodeURIComponent(url.split('?')[0].split('/').pop() || 'Billede');
-    const d = document.createElement('dialog');
-    d.className = 'media-view';
-    d.innerHTML = `<div class="media-bar"><b>${esc(name)}</b><a href="${esc(url)}" download="${esc(name)}">Hent</a><button type="button" aria-label="Luk">✕</button></div><div class="media-stage"><img src="${esc(url)}" alt="${esc(name)}"></div>`;
-    d.querySelector('button').addEventListener('click', () => d.close());
-    d.querySelector('img').addEventListener('click', (e) => e.target.classList.toggle('zoomed'));
-    d.addEventListener('close', () => d.remove());
-    document.body.append(d);
-    d.showModal();
-  };
+  function scan() {
+    const fresh = document.querySelectorAll('.media-strip:not([data-filled])');
+    if (fresh.length) keepEnd(() => fresh.forEach(fill));
+    // Brugerens egne billeder skal også kunne åbnes med tastaturet.
+    document.querySelectorAll('img[data-pic]:not([tabindex])').forEach((i) => { i.tabIndex = 0; i.setAttribute('role', 'button'); });
+  }
+  new MutationObserver(scan).observe(document.body, { childList: true, subtree: true });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches?.('img[data-pic]')) e.target.click(); });
+  scan();
 })();

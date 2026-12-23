@@ -42,7 +42,9 @@
 
   function hideSplash() {
     const sp = $('boot-splash');
-    if (sp) sp.remove();
+    if (!sp) return;
+    sp.classList.add('vaek'); // toner blødt ud
+    setTimeout(() => sp.remove(), 220);
   }
 
   function showLogin() {
@@ -113,6 +115,8 @@
       window.__loadAppSync?.();
     }
   }
+
+  window.__setView = setView;
 
   // --- Data Loaders ---
   async function refreshAll() {
@@ -309,9 +313,9 @@
       cursorBlink: true,
       scrollback: 10000,
       theme: {
-        background: document.documentElement.classList.contains('shell') ? '#17181a' : '#090d14',
-        foreground: '#e6edf7',
-        cursor: '#60a5fa',
+        background: '#1f1e1d',
+        foreground: '#faf9f5',
+        cursor: '#d97757',
       },
     });
     const fitAddon = new window.FitAddon.FitAddon();
@@ -430,7 +434,7 @@
             <div class="card-title">AI CLI Hub <code>v${esc(info.current_version)}</code></div>
             <div class="muted">
               Seneste på GitHub (${esc(info.channel)}): <strong>${esc(info.latest_tag || '—')}</strong>
-              ${info.release_url ? ` · <a href="${esc(info.release_url)}" target="_blank" rel="noopener" style="color:#60a5fa;">Release notes ↗</a>` : ''}
+              ${info.release_url ? ` · <a href="${esc(info.release_url)}" target="_blank" rel="noopener" style="color:var(--link);">Release notes ↗</a>` : ''}
             </div>
           </div>
           <span class="badge ${badgeCls}">${esc(badgeTxt)}</span>
@@ -439,7 +443,7 @@
     if (info.no_downtime) {
       html += '<div class="muted" style="font-size:12px;">Opdateringen sker uden nedetid. Agenter og terminaler kører videre, og svar, der er i gang, bliver gjort færdige.</div>';
     } else if (agents.length && !waiting) {
-      html += `<div class="muted" style="font-size:12px;color:#fbbf24;">⚠️ ${agents.length} aktiv(e) agent(er) arbejder lige nu — sikkerheds-guard beskytter mod utilsigtet genstart.</div>`;
+      html += `<div class="muted" style="font-size:12px;color:var(--warn-text);">⚠️ ${agents.length} aktiv(e) agent(er) arbejder lige nu — sikkerheds-guard beskytter mod utilsigtet genstart.</div>`;
     }
     if (waiting) {
       html += `
@@ -737,7 +741,7 @@
           </span>
         </div>
         ${rcNote(r)}
-        ${r.remote_url ? `<div><a href="${esc(r.remote_url)}" target="_blank" rel="noopener" style="color:#60a5fa;word-break:break-all;font-size:12px;">${esc(r.remote_url)}</a></div>` : ''}
+        ${r.remote_url ? `<div><a href="${esc(r.remote_url)}" target="_blank" rel="noopener" style="color:var(--link);word-break:break-all;font-size:12px;">${esc(r.remote_url)}</a></div>` : ''}
         <div class="btn-row">
           ${r.running
             ? `<button class="btn btn-danger btn-sm" onclick="window.__rcStop('${esc(r.id)}')">Stop</button>`

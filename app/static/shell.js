@@ -238,7 +238,7 @@
       const live = st?.chats.find((c) => c.id === chat?.id);
       title.firstChild.textContent = live?.title || chat?.title || 'Ny opgave';
       title.lastChild.textContent = proj ? proj.name : 'Uden projekt';
-      title.style.setProperty('--proj-color', proj?.color || '#8d9096');
+      title.style.setProperty('--proj-color', proj?.color || '#a19e94');
     }
     const watch = new MutationObserver(syncTitle);
     watch.observe($('chat-thread-list'), { childList: true });
@@ -300,7 +300,7 @@
 
     // Åbent felt: man skriver, der ligger noget i det, eller valgene er fremme.
     let held = false;
-    const bars = ['chat-att-bar', 'chat-queue-bar'].map($).filter(Boolean);
+    const bars = [$('chat-att-bar')].filter(Boolean);
     function syncOpen() {
       const open = held || Boolean(input.value) || !choices.classList.contains('hidden')
         || bars.some((b) => !b.classList.contains('hidden') && b.childElementCount) || Boolean($('chat-skill-bar')?.querySelector('.active'));
@@ -365,7 +365,7 @@
     let away = false;
     function syncAway() {
       const left = box.scrollHeight - box.scrollTop - box.clientHeight;
-      const next = phone.matches && !wrap.classList.contains('sh-open') && left > (away ? 60 : 160);
+      const next = !(phone.matches && wrap.classList.contains('sh-open')) && left > (away ? 60 : 160);
       if (next === away) return;
       away = next;
       chatMain.classList.toggle('sh-away', away);

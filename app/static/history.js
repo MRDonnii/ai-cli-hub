@@ -48,7 +48,7 @@
     if (!el) return;
     el.innerHTML = SOURCES.map(([id, label]) => `
       <button type="button" class="skill-chip ${histState.source === id ? 'active' : ''}" onclick="window.__histSource('${id}')">
-        ${esc(label)} <span style="opacity:0.75;">(${histState.counts[id] || 0})</span>
+        ${esc(label)} <span>(${histState.counts[id] || 0})</span>
       </button>
     `).join('');
   }

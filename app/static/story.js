@@ -1,0 +1,599 @@
+// Visningen af en samtale: svar i den rækkefølge, de blev til, det der sker lige nu, og beskeder i kø.
+(() => {
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const svg = (d, cls = '') => `<svg class="${cls}" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+  const ICON = {
+    command: '<path d="m5 8 4 4-4 4M12 17h7"/>',
+    read: '<path d="M7 3.5h7l4 4V20.5H7zM14 3.5V8h4"/>',
+    edit: '<path d="m4.5 19.5 1-4L16 5l3 3L8.500 18.500z"/>',
+    search: '<circle cx="11" cy="11" r="6"/><path d="m19.500 19.500-4-4"/>',
+    web: '<circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4c3 3 3 13 0 16M12 4c-3 3-3 13 0 16"/>',
+    agent: '<circle cx="12" cy="8" r="3.500"/><path d="M5 19.500c.8-4 3.500-5.500 7-5.500s6.200 1.500 7 5.500"/>',
+    plan: '<path d="m4.500 7 1.500 1.500L8.500 6M4.500 16 6 17.500 8.500 15M12 7.500h7.500M12 16.500h7.500"/>',
+    ask: '<path d="M9.500 9.500a2.500 2.500 0 1 1 3.600 2.200c-.8.400-1.100.9-1.100 1.800M12 16.800v.1"/><circle cx="12" cy="12" r="8.500"/>',
+    tool: '<path d="M14.500 6.500a4 4 0 0 0-5 5L4 17l3 3 5.500-5.500a4 4 0 0 0 5-5L15 12l-3-3z"/>',
+  };
+  const CHEV = svg('<path d="m9 6 6 6-6 6"/>', 'chev');
+  const COPY = svg('<rect x="8.500" y="8.500" width="11" height="11" rx="2.500"/><path d="M15.500 8.500V7a2.500 2.500 0 0 0-2.500-2.500H7A2.500 2.500 0 0 0 4.500 7v6A2.500 2.500 0 0 0 7 15.500h1.500"/>');
+  const DONE = svg('<path d="m5 12.500 4.500 4.500L19 7.500"/>');
+  const WARN = svg('<circle cx="12" cy="12" r="8.500"/><path d="M12 7.800v5M12 16.200v.1"/>');
+  // Vores eget mærke: tolv stråler, der ånder, mens der arbejdes.
+  const RAYS = Array.from({ length: 12 }, (_, i) => `<g transform="rotate(${i * 30} 12 12)"><line x1="12" y1="${i % 2 ? 3.6 : 2.2}" x2="12" y2="11" style="--n:${i % 6}"/></g>`).join('');
+  const spark = (on) => `<svg class="spark${on ? ' on' : ''}" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><g class="rays">${RAYS}</g></svg>`;
+
+  function time(ms) {
+    const s = Math.round(Number(ms || 0) / 1000);
+    if (s < 60) return `${Math.max(1, s)} sek.`;
+    const m = Math.floor(s / 60);
+    return m < 60 ? `${m} min.${s % 60 ? ` ${s % 60} sek.` : ''}` : `${Math.floor(m / 60)} t. ${m % 60} min.`;
+  }
+
+  // --- Trin ---
+  const PAST = {
+    command: (n, s) => (n === 1 ? s.label : `Kørte ${n} kommandoer`),
+    read: (n, s) => (n === 1 ? `Læste ${s.label}` : `Læste ${n} filer`),
+    edit: (n, s) => (n === 1 ? `Rettede ${s.label}` : `Rettede ${n} filer`),
+    search: (n, s) => (n === 1 ? `Søgte efter ${s.label}` : `Søgte ${n} gange`),
+    web: (n) => (n === 1 ? 'Søgte på nettet' : `Søgte på nettet ${n} gange`),
+    agent: (n, s) => (n === 1 ? `Hjælper: ${s.label}` : `Brugte ${n} hjælpere`),
+    plan: () => 'Opdaterede planen',
+    ask: () => 'Stillede et spørgsmål',
+    tool: (n, s) => (n === 1 ? `Brugte ${s.label}` : `Brugte ${n} værktøjer`),
+  };
+  const NOW = {
+    command: (s) => s.label, read: (s) => `Læser ${s.label}`, edit: (s) => `Retter ${s.label}`, search: (s) => `Søger efter ${s.label}`, web: (s) => `Søger på nettet: ${s.label}`,
+    agent: (s) => `Hjælper: ${s.label}`, plan: (s) => s.label, ask: () => 'Har et spørgsmål', tool: (s) => `Bruger ${s.label}`,
+  };
+  const generic = (s) => /^(Kører en|Læser en|Retter en|Sætter en|Opdaterer planen|Har et|Bruger et|Søger$|Søger på nettet$)/.test(s.label);
+  const now = (s) => (s.now ? `${s.label}: ${s.now}` : generic(s) ? s.label : (NOW[s.kind] || NOW.tool)(s));
+  const past = (s) => (generic(s) ? s.label.replace(/^Kører/, 'Kørte').replace(/^Læser/, 'Læste').replace(/^Retter/, 'Rettede').replace(/^Sætter/, 'Satte').replace(/^Opdaterer/, 'Opdaterede').replace(/^Bruger/, 'Brugte').replace(/^Søger/, 'Søgte')
+    : (PAST[s.kind] || PAST.tool)(1, s));
+
+  function summary(steps, cut = 0) {
+    if (steps.length === 1 && !cut) return past(steps[0]);
+    const kinds = new Map();
+    steps.forEach((s) => kinds.set(s.kind, [...(kinds.get(s.kind) || []), s]));
+    const words = [...kinds].map(([k, list]) => {
+      // Samme fil rettet tre gange er én fil.
+      const names = new Set(list.map((s) => s.label));
+      return (PAST[k] || PAST.tool)(['read', 'edit'].includes(k) ? names.size : list.length + (k === 'command' ? cut : 0), list[0]);
+    });
+    const text = words.slice(0, 3).map((w, i) => (i ? w[0].toLowerCase() + w.slice(1) : w)).join(', ');
+    return words.length > 3 ? `${text} og mere` : text;
+  }
+
+  function stepHtml(s, key, live) {
+    const running = live && !s.done;
+    const detail = s.detail && s.detail !== s.label ? String(s.detail) : '';
+    const long = detail.length > 60 || detail.includes('\n');
+    const body = `${long ? `<pre class="wk-in">${esc(detail)}</pre>` : ''}${s.out ? `<pre class="wk-out${s.bad ? ' bad' : ''}">${esc(s.out)}</pre>` : ''}`;
+    const meta = s.sub ? `${s.sub} trin` : s.ms >= 1000 ? time(s.ms) : '';
+    const row = `<span class="wk-ic">${svg(ICON[s.kind] || ICON.tool)}</span><span class="wk-txt">${esc(running ? now(s) : past(s))}${detail ? `<span class="wk-sub">${esc(detail.split('\n')[0])}</span>` : ''}</span>`
+      + `<span class="wk-meta">${meta}</span>${running ? '' : s.bad ? '<span class="wk-bad">fejlede</span>' : `<span class="wk-ok">${DONE}</span>`}`;
+    return body
+      ? `<details class="wk-step${running ? ' run' : ''}" data-k="${esc(key)}"><summary>${row}${CHEV}</summary><div class="wk-body">${body}</div></details>`
+      : `<div class="wk-step${running ? ' run' : ''}" data-k="${esc(key)}">${row}</div>`;
+  }
+  const stepsHtml = (part, key, live) => part.steps.map((s, i) => stepHtml(s, `${key}.${i + (part.cut || 0)}`, live)).join('');
+  const foldLine = (text) => `<summary><span class="wk-txt">${esc(text)}</span>${CHEV}</summary>`;
+
+  // Et sæt trin er én grå linje om det, der er gjort. Det, der sker lige nu, står nederst ved stjernen.
+  function workHtml(part, key, live) {
+    const steps = part.steps || [];
+    const did = live ? steps.filter((s) => s.done) : steps;
+    if (!did.length) return '';
+    const failed = did.filter((s) => s.bad).length;
+    const bad = failed ? `<span class="wk-bad">${failed} fejl</span>` : '';
+    return `<details class="wk" data-k="${esc(key)}">${foldLine(summary(did, part.cut)).replace('</span>', `</span>${bad}`)}<div class="wk-list">${stepsHtml(part, key, live)}</div></details>`;
+  }
+
+  // Svar fra før hubben gemte rækkefølgen: trinene stod for sig selv.
+  const OLD_KIND = { '💻': 'command', '📄': 'read', '✏️': 'edit', '🔍': 'search', '🤖': 'agent', '📋': 'plan' };
+  function oldSteps(m) {
+    const list = (m.steps?.length ? m.steps : (m.tools || []).map((t) => ({ icon: '🔧', label: t.name, detail: t.input })))
+      .filter((s) => !['Start', 'Svar'].includes(s.name));
+    return list.map((s) => {
+      const kind = OLD_KIND[s.icon] || 'tool';
+      const raw = String(s.detail || '');
+      const said = raw.match(/['"]description['"]:\s*['"]([^'"]{3,120})/)?.[1];
+      const file = raw.match(/(?:file_path|path)['"]?:\s*['"]([^'"]+)/)?.[1]?.split('/').pop();
+      const cmd = raw.match(/['"]command['"]:\s*['"](.+?)['"](?:,|\}|$)/s)?.[1];
+      return { kind, label: said || file || cmd?.slice(0, 90) || (raw.startsWith('{') ? s.label : raw.slice(0, 90)) || s.label || s.name || 'Trin', detail: cmd || raw, done: true, ms: s.duration_ms };
+    });
+  }
+
+  function itemsOf(m) {
+    if (m.parts?.length) return m.parts;
+    if (m.stopped) return [];
+    const text = m.content ? [{ t: 'text', text: m.content }] : [];
+    if (m.work) return m.work.length ? [...text, { t: 'work', steps: m.work }] : text;
+    const steps = oldSteps(m);
+    return steps.length ? [{ t: 'work', steps }, ...text] : text;
+  }
+
+  // Korte noter til sig selv foldes sammen, når svaret er færdigt. Længere tekster, kode og billeder bliver stående.
+  const isNote = (p) => p.t === 'work' || (p.text.length < 600 && !/```|!\[|\.(png|jpe?g|svg|html|pdf)\b/i.test(p.text));
+  const stepCount = (items) => items.reduce((n, p) => n + (p.steps?.length || 0) + (p.cut || 0), 0);
+  const md = (text) => window.__markdown(text);
+
+  function textHtml(text) {
+    // Fejl skrives af hubben med dette tegn foran.
+    const [said, ...bad] = text.split(/(?:^|\n\n)⚠️ /);
+    return `${said.trim() ? `<div class="md-body">${md(said)}</div>` : ''}${bad.map((t) => `<div class="oops">${WARN}<div class="md-body">${md(t)}</div></div>`).join('')}`;
+  }
+  const itemHtml = (p, key, live) => (p.t === 'work' ? workHtml(p, key, live) : textHtml(p.text));
+
+  function foldHtml(items, key, title) {
+    // Et enkelt sæt trin foldes i forvejen sammen til én linje.
+    if (items.length === 1 && items[0].t === 'work') return workHtml(items[0], key);
+    return `<details class="wk turn-before work-notes" data-k="${esc(key)}">${foldLine(title)}<div class="turn-list">${items.map((p, i) => (p.t === 'work' ? stepsHtml(p, `${key}.${i}`) : textHtml(p.text))).join('')}</div></details>`;
+  }
+
+  function finishedHtml(items, key, ms) {
+    let last = items.length - 1;
+    while (last >= 0 && items[last].t !== 'text') last -= 1;
+    const out = [];
+    let held = [], from = 0;
+    const flush = () => {
+      if (!held.length) return;
+      const n = stepCount(held);
+      const steps = n ? `${n} trin` : held.length === 1 ? '1 arbejdsnote' : `${held.length} arbejdsnoter`;
+      out.push(foldHtml(held, `${key}.f${from}`, ms && !out.length ? `Arbejdede i ${time(ms)}${n ? ` · ${steps}` : ''}` : steps));
+      held = [];
+    };
+    items.forEach((p, i) => {
+      if (i !== last && isNote(p) && !p.text?.includes('⚠️')) { if (!held.length) from = i; held.push(p); return; }
+      flush();
+      out.push(itemHtml(p, `${key}.${i}`));
+    });
+    flush();
+    return out.join('');
+  }
+
+  // Mens der arbejdes, står det nyeste åbent. Det ældste i et langt svar foldes væk.
+  const OPEN = 10;
+  function liveItems(items, key) {
+    const cut = Math.max(0, items.length - OPEN);
+    const old = items.slice(0, cut);
+    return { old: old.length ? foldHtml(old, `${key}.old`, stepCount(old) ? `Tidligere · ${stepCount(old)} trin` : 'Tidligere') : '', rest: items.slice(cut), cut };
+  }
+
+  function userHtml(m, extra = '') {
+    const files = (m.attachments || []).map((a) => {
+      if (a.is_image && a.url) return `<img class="msg-att-img" src="${esc(a.url)}" alt="${esc(a.name)}" loading="lazy" data-pic="${esc(a.url)}">`;
+      const inner = `<span class="file-ic">${svg(ICON.read)}</span><span>${esc(a.name)}</span>`;
+      return a.url ? `<a class="msg-att-file" href="${esc(a.url)}" target="_blank" rel="noopener">${inner}</a>` : `<span class="msg-att-file">${inner}</span>`;
+    }).join('');
+    const skills = (m.skills || []).map((s) => `<span class="skill-tag">/${esc(s.slug)}</span>`).join('');
+    const text = m.content || '';
+    const long = text.length > 900 || text.split('\n').length > 14;
+    return `${files ? `<div class="msg-att-grid">${files}</div>` : ''}${text || skills ? `<div class="msg-bubble${long ? ' long' : ''}">${skills}<div class="md-body">${md(text)}</div>${long ? '<button type="button" class="more-text">Vis hele</button>' : ''}</div>` : ''}${extra}`;
+  }
+
+  // Hvem der svarer, står der kun, når det skifter undervejs, eller når flere arbejder sammen.
+  function who(m, info, surface) {
+    const p = info(m.provider);
+    const model = m.model && m.model !== '<synthetic>' ? window.__modelName?.(m.provider, m.model) || m.model : '';
+    const name = ((m.surface || surface) === 'chat' && p?.chat_name) || p?.name || m.provider || '';
+    return { name: m.agent_role ? `${m.agent_role} · ${name}` : name, model, color: p?.color || 'var(--accent)' };
+  }
+  const headHtml = (w) => `<div class="msg-head"><span style="--agent:${esc(w.color)}">${esc([w.name, w.model].filter(Boolean).join(' · '))}</span></div>`;
+
+  // Samtalen som rækker. Kun de rækker, der er ændret, tegnes igen, så åbne trin, billeder og markeret tekst får lov at blive.
+  function rows(messages, { run, queue, info, cwd, surface }) {
+    const out = [];
+    const serif = (m) => ((m.surface || surface) === 'chat' ? ' serif' : '');
+    let shown = null; // den, der svarede sidst
+    for (let i = 0; i < messages.length; i += 1) {
+      const m = messages[i];
+      if (m.role === 'user') {
+        out.push({ key: `u${m.mid || m.id || i}`, cls: 'user', html: userHtml(m) });
+        continue;
+      }
+      let end = i;
+      const alone = (x) => x.provider === 'team' || x.agent_role;
+      while (!alone(m) && messages[end + 1]?.role === 'assistant' && messages[end + 1].provider === m.provider && !alone(messages[end + 1])) end += 1;
+      const turn = messages.slice(i, end + 1);
+      const asked = messages[i - 1]?.role === 'user' ? messages[i - 1] : null;
+      const last = turn[turn.length - 1];
+      const going = run?.external && end === messages.length - 1;
+      // Trin, der følger lige efter hinanden, er ét sæt.
+      const items = [];
+      for (const part of turn.flatMap(itemsOf)) {
+        const prev = items[items.length - 1];
+        if (part.t === 'work' && prev?.t === 'work') items[items.length - 1] = { ...prev, steps: [...prev.steps, ...part.steps] };
+        else items.push(part);
+      }
+      const key = `a${m.id || i}`;
+      const model = [...turn].reverse().find((x) => x.model)?.model || '';
+      const by = who({ ...m, model }, info, surface);
+      const changed = m.agent_role || (shown && (shown.name !== by.name || (shown.model && by.model && shown.model !== by.model)));
+      const ms = turn.reduce((n, x) => n + (x.duration_ms || 0), 0) || (asked?.created_at && last.created_at ? (last.created_at - asked.created_at) * 1000 : 0);
+      let body;
+      if (going) {
+        const { old, rest, cut } = liveItems(items, key);
+        body = old + rest.map((p, n) => itemHtml(p, `${key}.${cut + n}`, true)).join('');
+      } else body = finishedHtml(items, key, ms);
+      const thinking = turn.map((x) => x.thinking).filter(Boolean).join('\n\n');
+      const think = thinking && !going ? `<details class="wk think" data-k="${esc(key)}.t"><summary><span class="wk-ic">${svg('<path d="M12 4a5.500 5.500 0 0 0-3 10.100V17h6v-2.900A5.500 5.500 0 0 0 12 4zM10 20h4"/>')}</span><span class="wk-txt">Tankegang</span>${CHEV}</summary><div class="think-body">${esc(thinking)}</div></details>` : '';
+      const strip = window.__mediaStrip?.({
+        id: last.id, role: 'assistant', content: turn.map((x) => x.content || '').join('\n\n'), media: turn.flatMap((x) => x.media || []),
+        tools: items.flatMap((p) => p.steps || []).filter((s) => s.kind === 'edit').map((s) => ({ input: s.detail })),
+      }, cwd) || '';
+      const answer = [...items].reverse().find((p) => p.t === 'text')?.text || '';
+      const facts = [last.stopped ? 'Stoppet' : '', ms ? time(ms) : '', changed ? '' : by.model].filter(Boolean).join(' · ');
+      const retry = end === messages.length - 1 && !run && /(^|\n)⚠️ /.test(answer) ? '<button type="button" data-retry>Prøv igen</button>' : '';
+      const foot = going ? '' : `<div class="msg-foot">${spark(false)}${answer ? `<button type="button" class="ic" data-copy aria-label="Kopiér svaret" title="Kopiér svaret">${COPY}</button>` : ''}${retry}<span>${esc(facts)}</span></div>`;
+      out.push({ key, cls: `assistant${serif(last)}`, copy: answer, html: `${changed ? headHtml(by) : ''}<div class="msg-bubble">${think}${body}${strip}</div>${foot}` });
+      shown = by.model || !shown ? by : { ...by, model: shown.model };
+      i = end;
+    }
+    if (run) {
+      const by = who(run, info, surface);
+      out.push({ key: 'live', cls: `assistant live${serif(run)}`, live: run, head: !run.external && shown && shown.name !== by.name ? headHtml(by) : '' });
+    }
+    for (const q of queue || []) {
+      const acts = `<div class="q-foot">${q.error ? `<span class="q-bad">Blev ikke sendt: ${esc(q.error)}</span>` : `<span>${q.now ? 'Sendes nu' : 'I kø'}</span>`}`
+        + `${q.now || q.pending ? '' : `${run?.external ? '' : `<button type="button" data-q="now">${q.error ? 'Prøv igen' : 'Send nu'}</button>`}<button type="button" data-q="edit">Ret</button><button type="button" data-q="drop">Fjern</button>`}</div>`;
+      out.push({ key: `u${q.id}`, cls: 'user queued', q: q.id, html: userHtml({ content: q.prompt, attachments: q.attachments }, acts) });
+    }
+    // Den sidste række fylder resten af skærmen, så spørgsmålet står øverst, mens svaret vokser under det.
+    const tail = out.findLast((r) => !r.q);
+    if (tail) tail.cls += ' last';
+    return out;
+  }
+
+  const calm = matchMedia('(prefers-reduced-motion:reduce)');
+  const parse = (html) => { const t = document.createElement('template'); t.innerHTML = html; return t.content; };
+
+  // --- Retter kun det, der er ændret, så åbne trin, billeder, animationer og markeret tekst bliver stående ---
+  // Er fresh sat, toner tekst efter tegn nummer fresh.from blødt frem.
+  function groups(el, from) {
+    const out = [];
+    for (let n = from ? from.nextSibling : el.firstChild; n; n = n.nextSibling) {
+      const text = n.nodeType === 3 || n.className === 'fresh';
+      const last = out[out.length - 1];
+      if (text && last?.nodes) { last.nodes.push(n); last.text += n.textContent; } else if (text) out.push({ nodes: [n], text: n.textContent });
+      else out.push({ el: n });
+    }
+    return out;
+  }
+  const first = (g) => g?.el || g?.nodes[0] || null;
+  const drop = (g) => (g.nodes || [g.el]).forEach((n) => n.remove());
+  const same = (a, b) => a.nodeName === b.nodeName && a.dataset?.k === b.dataset?.k && a.dataset?.media === b.dataset?.media;
+
+  function morph(el, want, fresh, from = null) {
+    const have = groups(el, from);
+    let i = 0;
+    for (const w of [...want.childNodes]) {
+      if (w.nodeType === 3) {
+        const run = have[i]?.nodes ? have[i++] : { nodes: [], text: '' };
+        grow(el, run, w.data, first(have[i]), fresh);
+      } else if (w.nodeType === 1) {
+        if (have[i]?.nodes) drop(have[i++]);
+        let n = have[i]?.el;
+        if (n && same(n, w)) i += 1;
+        else { n = w.cloneNode(false); el.insertBefore(n, first(have[i])); }
+        for (const a of w.attributes) if (n.getAttribute(a.name) !== a.value) n.setAttribute(a.name, a.value);
+        for (const a of [...n.attributes]) if (!w.hasAttribute(a.name) && a.name !== 'open' && a.name !== 'data-filled') n.removeAttribute(a.name);
+        if (!n.hasAttribute('data-filled')) morph(n, w, fresh);
+      }
+    }
+    have.slice(i).forEach(drop);
+  }
+
+  function grow(el, run, text, before, fresh) {
+    let keep = 0;
+    while (keep < text.length && keep < run.text.length && text[keep] === run.text[keep]) keep += 1;
+    let extra = run.text.length - keep;
+    while (extra > 0) {
+      const n = run.nodes[run.nodes.length - 1];
+      const size = n.textContent.length;
+      if (size <= extra) { n.remove(); run.nodes.pop(); } else n.textContent = n.textContent.slice(0, size - extra);
+      extra -= size;
+    }
+    const add = text.slice(keep);
+    const old = fresh ? Math.max(0, Math.min(add.length, fresh.from - fresh.pos - keep)) : add.length;
+    if (fresh) fresh.pos += text.length;
+    if (old) {
+      const n = run.nodes[run.nodes.length - 1];
+      if (n?.nodeType === 3) n.data += add.slice(0, old); else el.insertBefore(document.createTextNode(add.slice(0, old)), before);
+    }
+    if (old < add.length) {
+      const s = document.createElement('span');
+      s.className = 'fresh'; s.textContent = add.slice(old); s.__at = fresh.ts;
+      el.insertBefore(s, before);
+    }
+  }
+
+  function setHtml(el, html) {
+    if (el.__html === html) return;
+    el.__html = html;
+    if (el.firstChild) morph(el, parse(html)); else el.innerHTML = html;
+  }
+
+  // --- Rulning. Man følger med det nyeste, til man selv ruller op. Så står teksten helt stille ---
+  const box = document.getElementById('chat-messages');
+  let stick = true, touching = false, gliding = 0, seen = {};
+  const left = () => box.scrollHeight - box.clientHeight - box.scrollTop;
+  const note = () => { seen = { top: box.scrollTop, all: box.scrollHeight, view: box.clientHeight }; };
+  function toEnd(smooth) { stick = true; if (smooth) { follow(); return; } box.scrollTop = box.scrollHeight; note(); }
+  function follow() {
+    if (!stick) return;
+    // Beskeder i kø skal stå stille, så man kan ramme knapperne. Så rykker teksten i stedet en linje ad gangen.
+    if (!touching && box.querySelector('.queued')) { if (left() >= 1) toEnd(); } else gliding ||= requestAnimationFrame((ts) => glide(ts, ts - 16));
+  }
+  function glide(ts, before) {
+    gliding = 0;
+    const rest = left();
+    if (!stick || touching || rest < 1) return;
+    if (calm.matches || rest > box.clientHeight * 2) { toEnd(); return; }
+    const top = box.scrollTop;
+    box.scrollTop = top + Math.max(1, rest * (1 - Math.exp((before - ts) / 90)));
+    note();
+    if (box.scrollTop > top) gliding = requestAnimationFrame((next) => glide(next, ts));
+  }
+  box.addEventListener('scroll', () => {
+    if (left() < 24) stick = true;
+    // Kun en, der ruller, flytter teksten op, uden at indhold eller højde er ændret.
+    else if (box.scrollTop < seen.top - 2 && box.scrollHeight >= seen.all - 1 && box.clientHeight === seen.view) stick = false;
+    note();
+  }, { passive: true });
+  box.addEventListener('wheel', (e) => { if (e.deltaY < 0 && box.scrollTop > 0) stick = false; }, { passive: true });
+  box.addEventListener('touchstart', () => { touching = true; }, { passive: true });
+  for (const ev of ['touchend', 'touchcancel']) box.addEventListener(ev, () => { touching = false; follow(); }, { passive: true });
+  new ResizeObserver(() => { fit(); if (stick) { note(); follow(); } }).observe(box);
+
+  // Læser man længere oppe, skal den øverste synlige tekst blive, hvor den er, når noget over den ændrer højde.
+  function hold() {
+    const edge = box.getBoundingClientRect().top;
+    const texts = () => [...box.querySelectorAll('.md-body, .live-work, .wk')];
+    const el = texts().find((n) => n.getBoundingClientRect().bottom > edge + 4);
+    if (!el) return () => {};
+    const at = el.getBoundingClientRect().top;
+    const start = el.textContent.slice(0, 60);
+    return () => {
+      const now = el.isConnected ? el : texts().find((n) => n.getClientRects().length && n.textContent.startsWith(start));
+      if (now) box.scrollTop += now.getBoundingClientRect().top - at;
+      note();
+    };
+  }
+
+  // Den nye besked glider op i toppen, og svaret skrives under den.
+  let turn = '';
+  function fit() {
+    const list = [...box.children];
+    const last = list.findIndex((n) => n.classList.contains('last'));
+    const asked = list.findLastIndex((n) => n.matches('.user:not(.queued)'));
+    if (box.querySelector('.live')) turn = list[asked]?.dataset.key || '';
+    let room = 0;
+    if (asked >= 0 && last > asked && list[asked].dataset.key === turn) {
+      const css = getComputedStyle(box);
+      const gap = parseFloat(css.rowGap) || 0;
+      room = box.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom);
+      list.forEach((n, i) => { if (i >= asked && i !== last) room -= n.offsetHeight + gap; });
+    }
+    const next = `${Math.max(0, Math.floor(room))}px`;
+    if (box.style.getPropertyValue('--turn-h') !== next) box.style.setProperty('--turn-h', next);
+  }
+
+  function paint(list) {
+    const still = stick ? null : hold();
+    const have = new Map([...box.children].filter((n) => n.dataset?.key).map((n) => [n.dataset.key, n]));
+    // Er svaret lige blevet færdigt, bliver rækken, det blev skrevet i, til det færdige svar.
+    const done = list.findLast((r) => !r.q);
+    const live = have.get('live');
+    let from = null;
+    if (live && done && !done.live && done.cls.startsWith('assistant') && !have.has(done.key)) {
+      from = [...live.querySelectorAll('.md-body')].pop()?.getBoundingClientRect().top;
+      have.delete('live');
+      have.set(done.key, live);
+      live.dataset.key = done.key;
+      live.removeAttribute('id');
+      live.__run = live.__html = null;
+      live.replaceChildren();
+    }
+    const keys = new Set(list.map((r) => r.key));
+    [...box.children].forEach((n) => { if (!keys.has(n.dataset?.key)) n.remove(); });
+    let at = box.firstElementChild;
+    for (const row of list) {
+      let el = have.get(row.key);
+      if (!el) {
+        el = document.createElement('div');
+        el.dataset.key = row.key;
+      }
+      const cls = `msg-row ${row.cls}`;
+      if (el.className !== cls) el.className = cls;
+      if (row.live) liveRow(el, row.live, row.head); else setHtml(el, row.html);
+      el.__copy = row.copy; el.__q = row.q;
+      if (el !== at) box.insertBefore(el, at); else at = at.nextElementSibling;
+    }
+    fit();
+    if (still) { still(); return; }
+    note();
+    const text = from != null && !calm.matches && [...live.querySelectorAll('.md-body')].pop();
+    const moved = text ? from - text.getBoundingClientRect().top : 0;
+    const below = [];
+    for (let n = text; n; n = n.nextElementSibling) below.push(n);
+    if (Math.abs(moved) > 4 && Math.abs(moved) < box.clientHeight) for (const n of [...below, live.querySelector(':scope > .msg-foot')]) n?.animate([{ transform: `translateY(${moved}px)` }, { transform: 'none' }], { duration: 280, easing: 'cubic-bezier(.32,.72,0,1)' });
+    follow();
+  }
+
+  // --- Det svar, der er ved at blive til ---
+  function liveRow(el, run, head) {
+    if (el.__run !== run) {
+      el.__run = run;
+      run.instant = true; // det, der allerede er skrevet, skrives ikke forfra
+      el.id = 'live-run-row';
+      el.innerHTML = `${head}<div class="msg-bubble"><div class="live-old"></div><div class="live-parts"></div></div>
+        <div class="live-foot">${spark(true)}<span id="live-status" class="shine" role="status"></span><span id="live-timer"></span></div>`;
+    }
+    syncLive(el, run);
+  }
+
+  function doing(run) {
+    const parts = run.parts || [];
+    const last = parts[parts.length - 1];
+    const step = last?.t === 'work' && [...last.steps].reverse().find((s) => !s.done);
+    if (step) return now(step);
+    if (last?.t === 'text' && /^Skriver/.test(run.status || '')) return 'Skriver';
+    return String(run.status || 'Tænker').replace(/(\.\.\.|…)$/, '');
+  }
+
+  function syncLive(el, run) {
+    const { old, rest, cut } = liveItems(run.parts || [], 'live');
+    setHtml(el.querySelector('.live-old'), old);
+    const list = el.querySelector('.live-parts');
+    const have = new Map([...list.children].map((n) => [Number(n.dataset.at), n]));
+    have.forEach((n, at) => { if (at < cut || at >= cut + rest.length) n.remove(); });
+    rest.forEach((p, i) => {
+      if (!p) return;
+      const at = cut + i;
+      const text = p.t === 'text';
+      let node = have.get(at);
+      if (!node) {
+        node = document.createElement('div');
+        node.dataset.at = at;
+        node.className = text ? 'md-body' : 'live-work';
+        list.insertBefore(node, [...list.children].find((n) => Number(n.dataset.at) > at) || null);
+      }
+      if (text) typing(node, p.text.replaceAll('⚠️ ', ''), i === rest.length - 1 && !run.instant);
+      else setHtml(node, workHtml(p, `live.${at}`, true));
+    });
+    run.instant = false;
+    const st = el.querySelector('#live-status');
+    const words = doing(run);
+    if (st.textContent !== words) st.textContent = words;
+    tick(el, run);
+    follow();
+  }
+
+  function tick(el, run) {
+    const t = el.querySelector('#live-timer');
+    const s = Math.floor((Date.now() - (run.startedAt || Date.now())) / 1000);
+    if (t) t.textContent = s < 3 ? '' : s < 60 ? `${s} s` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  }
+  setInterval(() => { const el = document.getElementById('live-run-row'); if (el?.__run) tick(el, el.__run); }, 1000);
+
+  // Teksten kommer i klumper. Den vises i et jævnt tempo, og de nyeste ord toner frem.
+  const FADE = 420;
+  const typers = new Set();
+  let waiting = [], lastFrame = 0;
+  function typing(node, text, animate) {
+    // done er antallet af tegn i færdige afsnit, og end er det sidste element i dem. De røres ikke igen.
+    const t = node.__type ||= { node, text: '', shown: 0, done: 0, end: null };
+    if (!text.startsWith(t.text.slice(0, t.shown))) { t.shown = 0; t.done = 0; t.end = null; }
+    t.text = text;
+    if (!animate || calm.matches || document.hidden) {
+      typers.delete(t);
+      if (t.shown < text.length || t.full !== text) { t.shown = text.length; draw(t, 0); t.full = text; }
+      return;
+    }
+    if (t.shown >= text.length) return;
+    if (!typers.size) requestAnimationFrame(frame);
+    typers.add(t);
+  }
+  function frame(ts) {
+    if (typers.size) requestAnimationFrame(frame);
+    if (typers.size && ts - lastFrame < 30) return;
+    const dt = Math.min(200, ts - lastFrame) / 1000;
+    lastFrame = ts;
+    for (const t of typers) {
+      if (!t.node.isConnected) { typers.delete(t); continue; }
+      const rest = t.text.length - t.shown;
+      if (rest > 0) {
+        // Jo mere der venter, jo hurtigere. Så hænger visningen aldrig bagefter.
+        const speed = waiting.length ? Math.max(300, rest / 0.15) : Math.max(70, rest / 0.45);
+        t.shown = Math.min(t.text.length, t.shown + Math.max(2, Math.ceil(speed * dt)));
+        if (/[\uD800-\uDBFF]/.test(t.text[t.shown - 1])) t.shown += 1;
+        t.drawn = ts;
+        draw(t, ts);
+      } else {
+        settle(t.node, ts);
+        if (ts - t.drawn > FADE) typers.delete(t);
+      }
+    }
+    if (![...typers].some((t) => t.shown < t.text.length)) waiting.splice(0).forEach((ok) => ok());
+    follow();
+  }
+  // Ord, der er tonet færdig, bliver til almindelig tekst.
+  function settle(node, ts) {
+    node.querySelectorAll('.fresh').forEach((s) => {
+      if (ts - s.__at < FADE) return;
+      if (s.previousSibling?.nodeType === 3) { s.previousSibling.data += s.textContent; s.remove(); } else s.replaceWith(s.textContent);
+    });
+  }
+  // Et stykke tekst midt i en sætning: halvfærdige tegn for fed, kode, links og lister må ikke blinke forbi.
+  function tidy(text) {
+    let s = text.replace(/(^|\n)`{1,2}$/, '$1');
+    if ((s.match(/^```/gm) || []).length % 2) return `${s}${/\n```[^\n]*$|^```[^\n]*$/.test(s) ? '\n' : ''}\n\`\`\``;
+    s = s.replace(/(^|\n)[ \t]*([-*•]|\d+[.)]?|#{1,6}|>|[-*]{2,})[ \t]*$/, '$1').replace(/\[([^\]\n]*)(\]\([^)\n]*)?$/, '$1');
+    const at = s.lastIndexOf('\n') + 1;
+    let line = s.slice(at);
+    if ((line.match(/`/g) || []).length % 2) line = line.endsWith('`') ? line.slice(0, -1) : `${line}\``;
+    const plain = line.replace(/`[^`]*`/g, '');
+    if ((plain.match(/\*\*/g) || []).length % 2) line = /\*\*$/.test(line) ? line.slice(0, -2) : `${line.replace(/\s*\*?$/, '')}**`;
+    return s.slice(0, at) + line;
+  }
+  function draw(t, ts) {
+    settle(t.node, ts || Infinity);
+    const text = t.text.slice(0, t.shown);
+    const show = (part, whole) => {
+      let from = 0;
+      for (let n = t.end ? t.end.nextSibling : t.node.firstChild; n; n = n.nextSibling) from += n.textContent.length;
+      morph(t.node, parse(window.__markdown(whole ? part : tidy(part), false)), ts ? { from, pos: 0, ts } : null, t.end);
+    };
+    // Et afsnit er færdigt ved en tom linje, der ikke står inde i kode eller en liste.
+    for (let cut = text.indexOf('\n\n', t.done); cut >= 0; cut = text.indexOf('\n\n', cut + 2)) {
+      const next = text.slice(cut + 2);
+      const part = text.slice(t.done, cut);
+      if (!next.trim() || (part.match(/^```/gm) || []).length % 2) continue;
+      if (/^\s*([-*•]|\d+[.)]?)(\s|$)/.test(next) || /^\s/.test(next)) continue;
+      show(part, true);
+      t.end = t.node.lastChild;
+      t.done = cut + 2;
+    }
+    show(text.slice(t.done), !ts && t.shown >= t.text.length && !(text.match(/^```/gm)?.length % 2));
+  }
+  // Skriver resten færdig, før det færdige svar tager over.
+  const finish = () => new Promise((ok) => {
+    if (document.hidden || ![...typers].some((t) => t.shown < t.text.length)) { ok(); return; }
+    waiting.push(ok);
+    setTimeout(ok, 700);
+  });
+
+  // --- Knapper i samtalen ---
+  async function copyText(text) {
+    if (navigator.clipboard) return navigator.clipboard.writeText(text);
+    // Uden https giver browseren ikke adgang til udklipsholderen.
+    const t = document.createElement('textarea');
+    t.value = text; t.style.cssText = 'position:fixed;opacity:0';
+    document.body.append(t); t.select();
+    const ok = document.execCommand('copy');
+    t.remove();
+    if (!ok) throw new Error('Kunne ikke kopiere');
+  }
+  document.addEventListener('click', (e) => {
+    const copy = e.target.closest?.('[data-copy], [data-copy-code]');
+    if (copy) {
+      const text = 'copyCode' in copy.dataset ? copy.closest('.code-wrap').querySelector('code').textContent : copy.closest('.msg-row')?.__copy || '';
+      copyText(text).then(() => {
+        copy.innerHTML = DONE; copy.classList.add('ok');
+        setTimeout(() => { copy.innerHTML = COPY; copy.classList.remove('ok'); }, 1400);
+      }).catch(() => {});
+      return;
+    }
+    if (e.target.closest?.('[data-retry]')) { window.__retry?.(); return; }
+    const more = e.target.closest?.('.more-text');
+    if (more) { more.textContent = more.parentElement.classList.toggle('all') ? 'Vis mindre' : 'Vis hele'; return; }
+    const q = e.target.closest?.('[data-q]');
+    if (q) { window.__queueAct?.(q.dataset.q, q.closest('.msg-row').__q); return; }
+    const pic = e.target.closest?.('[data-pic]');
+    if (pic) {
+      const all = [...(pic.closest('.msg-att-grid')?.querySelectorAll('[data-pic]') || [pic])];
+      window.__viewPictures?.(all.map((i) => ({ url: i.dataset.pic, name: i.alt })), all.indexOf(pic), pic);
+    }
+  });
+
+  window.__story = { rows, paint, paintLive: syncLive, finish, follow, fit, toEnd, spark, time, svg, ICON, COPY, doing, now, past, summary };
+})();

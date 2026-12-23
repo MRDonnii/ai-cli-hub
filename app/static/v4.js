@@ -18,7 +18,7 @@
     }[c]));
   }
 
-  // ==================== 1. NOTIFIKATIONER & LYD ====================
+  // ==================== 1. LYD ====================
   function playDoneChime() {
     try {
       const ctx = new (window.AudioContext || window.webkitAudioContext)();
@@ -36,97 +36,10 @@
     } catch {}
   }
 
-  window.__notifyTaskDone = (title, chatId) => {
-    playDoneChime();
-    if ('Notification' in window) {
-      if (Notification.permission === 'granted' && document.hidden) {
-        const n = new Notification('AI CLI Hub · Svar klar', { body: title || 'Din opgave har fået et nyt svar' });
-        n.onclick = () => {
-          window.focus();
-          if (chatId && window.__openChat) window.__openChat(chatId);
-        };
-      }
-    }
-  };
+  window.__notifyTaskDone = () => playDoneChime();
 
-  // Bed venligt om notifikationstilladelse ved første brugerklik
-  document.addEventListener('click', () => {
-    if ('Notification' in window && Notification.permission === 'default') {
-      Notification.requestPermission().catch(() => {});
-    }
-  }, { once: true });
-
-  // ==================== 2. GLOBAL KOMMANDOPALETTE (Ctrl+K / Cmd+K) ====================
-  let cmdkItems = [];
-
-  async function openCmdK() {
-    const modal = $('cmdk-modal');
-    if (!modal) return;
-    modal.classList.remove('hidden');
-    $('cmdk-input').value = '';
-    $('cmdk-input').focus();
-
-    const navActions = [
-      { label: '💬 Ny opgave i Chat-Agent', group: 'Handling', run: () => { document.querySelector('.nav-item[data-view="chat"]')?.click(); $('chat-new-btn')?.click(); } },
-      { label: '👥 Start Multi-Agent Team', group: 'Handling', run: () => { document.querySelector('.nav-item[data-view="chat"]')?.click(); $('chat-team-btn')?.click(); } },
-      { label: '📊 Forbrug & Abonnementer', group: 'Fane', run: () => document.querySelector('.nav-item[data-view="usage"]')?.click() },
-      { label: '🗂️ Alle Samtaler (Historik)', group: 'Fane', run: () => document.querySelector('.nav-item[data-view="history"]')?.click() },
-      { label: '🧩 Skills', group: 'Fane', run: () => document.querySelector('.nav-item[data-view="skills"]')?.click() },
-      { label: '🔌 MCP-kontrolpanel', group: 'Fane', run: () => document.querySelector('.nav-item[data-view="mcp"]')?.click() },
-      { label: '🕒 Planlagte opgaver', group: 'Fane', run: () => document.querySelector('.nav-item[data-view="schedules"]')?.click() },
-      { label: '⌘ Web-Terminal', group: 'Fane', run: () => document.querySelector('.nav-item[data-view="terminal"]')?.click() },
-      { label: '⬆ CLI-opdateringer', group: 'Fane', run: () => document.querySelector('.nav-item[data-view="updates"]')?.click() },
-    ];
-
-    try {
-      const cdata = await api('/api/chats');
-      const chatActions = (cdata.chats || []).slice(0, 40).map((c) => ({
-        label: `💬 ${c.title}`,
-        group: c.provider,
-        run: () => {
-          document.querySelector('.nav-item[data-view="chat"]')?.click();
-          setTimeout(() => window.__openChat && window.__openChat(c.id), 60);
-        },
-      }));
-      cmdkItems = [...navActions, ...chatActions];
-    } catch {
-      cmdkItems = navActions;
-    }
-    renderCmdK('');
-  }
-
-  function renderCmdK(q) {
-    const list = $('cmdk-list');
-    if (!list) return;
-    const ql = (q || '').trim().toLowerCase();
-    const matches = cmdkItems.filter((it) => !ql || it.label.toLowerCase().includes(ql) || it.group.toLowerCase().includes(ql)).slice(0, 25);
-    list.innerHTML = matches.map((it, idx) => `
-      <button type="button" class="cmdk-item" data-idx="${idx}">
-        <span>${esc(it.label)}</span>
-        <span class="badge badge-muted">${esc(it.group)}</span>
-      </button>
-    `).join('') || '<div class="muted" style="padding:12px;">Ingen resultater</div>';
-    list.querySelectorAll('.cmdk-item').forEach((btn, idx) => {
-      btn.onclick = () => {
-        $('cmdk-modal').classList.add('hidden');
-        matches[idx].run();
-      };
-    });
-  }
-
-  $('cmdk-open-btn')?.addEventListener('click', openCmdK);
-  $('cmdk-input')?.addEventListener('input', (e) => renderCmdK(e.target.value));
-  $('cmdk-modal')?.addEventListener('click', (e) => {
-    if (e.target === $('cmdk-modal')) $('cmdk-modal').classList.add('hidden');
-  });
   window.addEventListener('keydown', (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-      e.preventDefault();
-      openCmdK();
-    } else if (e.key === 'Escape') {
-      $('cmdk-modal')?.classList.add('hidden');
-      $('preview-modal')?.classList.add('hidden');
-    }
+    if (e.key === 'Escape') $('preview-modal')?.classList.add('hidden');
   });
 
   // ==================== 3. FIL-BROWSER & KODEFREMVISER I HØJRE SKUFFE ====================
@@ -190,7 +103,7 @@
 
   // ==================== 4. LIVE HTML/SVG PREVIEW (ARTIFACTS) ====================
   window.__previewCode = (btn) => {
-    const code = btn.parentElement.querySelector('code')?.textContent || '';
+    const code = btn.closest('.code-wrap').querySelector('code')?.textContent || '';
     const frame = $('preview-frame');
     if (frame) frame.srcdoc = code;
     $('preview-modal')?.classList.remove('hidden');

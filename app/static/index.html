@@ -4,32 +4,99 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
   <title>AI CLI Hub</title>
-  <link rel="manifest" href="/static/manifest.json?v=4131" crossorigin="use-credentials" />
-  <link rel="apple-touch-icon" sizes="180x180" href="/static/icon-180.png?v=4131" />
-  <link rel="icon" type="image/png" sizes="192x192" href="/static/icon-192.png?v=4131" />
-  <link rel="icon" type="image/svg+xml" href="/static/icon.svg" />
-  <meta name="theme-color" content="#0b0f17" />
+  <link rel="manifest" href="/static/manifest.json?v=4140" crossorigin="use-credentials" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/static/icon-180.png?v=4140" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/static/icon-192.png?v=4140" />
+  <link rel="icon" type="image/svg+xml" href="/static/icon.svg?v=4140" />
+  <meta name="theme-color" content="#262624" />
+  <!-- Startbilleder til iPhone fra hjemmeskærmen -->
+  <link rel="apple-touch-startup-image" data-tema="dark" media="(device-width: 375px) and (device-height: 667px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait) and (prefers-color-scheme: dark)" href="/static/start/750x1334-m.png?v=4140" />
+  <link rel="apple-touch-startup-image" data-tema="light" media="(device-width: 375px) and (device-height: 667px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait) and (prefers-color-scheme: light)" href="/static/start/750x1334-l.png?v=4140" />
+  <link rel="apple-touch-startup-image" data-tema="dark" media="(device-width: 414px) and (device-height: 736px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait) and (prefers-color-scheme: dark)" href="/static/start/1242x2208-m.png?v=4140" />
+  <link rel="apple-touch-startup-image" data-tema="light" media="(device-width: 414px) and (device-height: 736px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait) and (prefers-color-scheme: light)" href="/static/start/1242x2208-l.png?v=4140" />
+  <link rel="apple-touch-startup-image" data-tema="dark" media="(device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait) and (prefers-color-scheme: dark)" href="/static/start/828x1792-m.png?v=4140" />
+  <link rel="apple-touch-startup-image" data-tema="light" media="(device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait) and (prefers-color-scheme: light)" href="/static/start/828x1792-l.png?v=4140" />
+  <link rel="apple-touch-startup-image" data-tema="dark" media="(device-width: 375px) and (device-height: 812px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait) and (prefers-color-scheme: dark)" href="/static/start/1125x2436-m.png?v=4140" />
+  <link rel="apple-touch-startup-image" data-tema="light" media="(device-width: 375px) and (device-height: 812px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait) and (prefers-color-scheme: light)" href="/static/start/1125x2436-l.png?v=4140" />
+  <link rel="apple-touch-startup-image" data-tema="dark" media="(device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait) and (prefers-color-scheme: dark)" href="/static/start/1242x2688-m.png?v=4140" />
+  <link rel="apple-touch-startup-image" data-tema="light" media="(device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait) and (prefers-color-scheme: light)" href="/static/start/1242x2688-l.png?v=4140" />
+  <link rel="apple-touch-startup-image" data-tema="dark" media="(device-width: 390px) and (device-height: 844px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait) and (prefers-color-scheme: dark)" href="/static/start/1170x2532-m.png?v=4140" />
+  <link rel="apple-touch-startup-image" data-tema="light" media="(device-width: 390px) and (device-height: 844px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait) and (prefers-color-scheme: light)" href="/static/start/1170x2532-l.png?v=4140" />
+  <link rel="apple-touch-startup-image" data-tema="dark" media="(device-width: 428px) and (device-height: 926px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait) and (prefers-color-scheme: dark)" href="/static/start/1284x2778-m.png?v=4140" />
+  <link rel="apple-touch-startup-image" data-tema="light" media="(device-width: 428px) and (device-height: 926px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait) and (prefers-color-scheme: light)" href="/static/start/1284x2778-l.png?v=4140" />
+  <link rel="apple-touch-startup-image" data-tema="dark" media="(device-width: 393px) and (device-height: 852px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait) and (prefers-color-scheme: dark)" href="/static/start/1179x2556-m.png?v=4140" />
+  <link rel="apple-touch-startup-image" data-tema="light" media="(device-width: 393px) and (device-height: 852px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait) and (prefers-color-scheme: light)" href="/static/start/1179x2556-l.png?v=4140" />
+  <link rel="apple-touch-startup-image" data-tema="dark" media="(device-width: 430px) and (device-height: 932px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait) and (prefers-color-scheme: dark)" href="/static/start/1290x2796-m.png?v=4140" />
+  <link rel="apple-touch-startup-image" data-tema="light" media="(device-width: 430px) and (device-height: 932px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait) and (prefers-color-scheme: light)" href="/static/start/1290x2796-l.png?v=4140" />
+  <link rel="apple-touch-startup-image" data-tema="dark" media="(device-width: 402px) and (device-height: 874px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait) and (prefers-color-scheme: dark)" href="/static/start/1206x2622-m.png?v=4140" />
+  <link rel="apple-touch-startup-image" data-tema="light" media="(device-width: 402px) and (device-height: 874px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait) and (prefers-color-scheme: light)" href="/static/start/1206x2622-l.png?v=4140" />
+  <link rel="apple-touch-startup-image" data-tema="dark" media="(device-width: 440px) and (device-height: 956px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait) and (prefers-color-scheme: dark)" href="/static/start/1320x2868-m.png?v=4140" />
+  <link rel="apple-touch-startup-image" data-tema="light" media="(device-width: 440px) and (device-height: 956px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait) and (prefers-color-scheme: light)" href="/static/start/1320x2868-l.png?v=4140" />
+  <link rel="apple-touch-startup-image" data-tema="dark" media="(device-width: 420px) and (device-height: 912px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait) and (prefers-color-scheme: dark)" href="/static/start/1260x2736-m.png?v=4140" />
+  <link rel="apple-touch-startup-image" data-tema="light" media="(device-width: 420px) and (device-height: 912px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait) and (prefers-color-scheme: light)" href="/static/start/1260x2736-l.png?v=4140" />
+  <script>
+    // Udseende (auto, light, dark) lægges på, før siden tegnes, så den aldrig blinker
+    (() => {
+      let valg = 'dark';
+      try { valg = localStorage.getItem('aihub_tema') || 'dark'; } catch {}
+      const lyst = matchMedia('(prefers-color-scheme: light)');
+      const saet = () => {
+        const lys = valg === 'light' || (valg === 'auto' && lyst.matches);
+        document.documentElement.dataset.theme = lys ? 'light' : 'dark';
+        document.querySelector('meta[name="theme-color"]').content = lys ? '#faf9f5' : '#262624';
+        // Er udseendet valgt fast, skal startbilledet følge det og ikke telefonen
+        document.querySelectorAll('link[data-tema]').forEach((l) => {
+          l.dataset.m ||= l.media;
+          l.media = valg === 'auto' ? l.dataset.m : l.dataset.tema === valg ? l.dataset.m.replace(/ and \(prefers-color-scheme: \w+\)/, '') : 'not all';
+        });
+        dispatchEvent(new Event('aihub-tema'));
+      };
+      window.aihubTema = { get: () => valg, set: (v) => { valg = v; try { localStorage.setItem('aihub_tema', v); } catch {} saet(); } };
+      lyst.addEventListener?.('change', saet);
+      saet();
+    })();
+  </script>
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="AI CLI Hub" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <link rel="stylesheet" href="/static/bundle.css?v=4131" />
-  <link rel="stylesheet" href="/static/shell.css?v=4131" />
+  <link rel="stylesheet" href="/static/bundle.css?v=4140" />
+  <link rel="stylesheet" href="/static/shell.css?v=4140" />
+  <link rel="stylesheet" href="/static/theme.css?v=4140" />
+  <link rel="stylesheet" href="/static/story.css?v=4140" />
+  <link rel="stylesheet" href="/static/viewer.css?v=4140" />
+  <link rel="stylesheet" href="/static/pages.css?v=4140" />
+  <link rel="stylesheet" href="/static/mobile.css?v=4140" />
+  <link rel="stylesheet" href="/static/extras.css?v=4140" />
+  <style>
+    #boot-splash { position:fixed; inset:0 0 auto; height:100%; z-index:999; background:var(--bg); color:var(--muted); font:14px system-ui,sans-serif; text-align:center; transition:opacity .2s; }
+    #boot-splash.vaek { opacity:0; pointer-events:none; }
+    #boot-splash svg { position:absolute; left:calc(50% - 56px); top:calc(50% - 56px); width:112px; height:112px; fill:var(--accent); animation:boot-aand 2.4s ease-in-out infinite; }
+    #boot-splash-msg { position:absolute; left:24px; right:24px; top:calc(50% + 64px); margin:0; opacity:0; animation:boot-frem .3s 3s forwards; }
+    @keyframes boot-aand { 50% { transform:scale(.92); opacity:.7; } }
+    @keyframes boot-frem { to { opacity:1; } }
+    @media (prefers-reduced-motion:reduce) { #boot-splash svg { animation:none; } }
+  </style>
 </head>
 <body>
-  <div id="boot-splash" style="position:fixed;inset:0;display:grid;place-items:center;background:#0b0f17;color:#94a3b8;font:14px system-ui,sans-serif;z-index:999;">
-    <div style="text-align:center;">
-      <div style="font-weight:700;color:#e6edf7;font-size:16px;margin-bottom:6px;">AI CLI Hub</div>
-      <div id="boot-splash-msg">Indlæser brugerflade...</div>
-    </div>
+  <!-- Ser ud præcis som iPhones startbillede: samme mærke (112 pt) midt på skærmen -->
+  <div id="boot-splash" role="status" aria-label="Indlæser">
+    <svg viewBox="0 0 512 512" aria-hidden="true"><path d="M292.3 268.7L143.8 148.5A38 38 0 0 1 197.5 94.8L317.7 243.3A18 18 0 0 1 292.3 268.7ZM305.0 274.0L135.0 294.0A38 38 0 0 1 135.0 218.0L305.0 238.0A18 18 0 0 1 305.0 274.0ZM317.7 268.7L197.5 417.2A38 38 0 0 1 143.8 363.5L292.3 243.3A18 18 0 0 1 317.7 268.7ZM308 374H388A27 27 0 0 1 388 428H308A27 27 0 0 1 308 374Z"/></svg>
+    <p id="boot-splash-msg">Et øjeblik …</p>
   </div>
+  <script>
+    // Åbnet fra hjemmeskærmen melder iPhone først en for lav side, så midten regnes efter skærmens højde
+    if (navigator.standalone && innerHeight > innerWidth) document.getElementById('boot-splash').style.height = screen.height + 'px';
+  </script>
   <!-- LOGIN OVERLAY -->
   <div id="login-screen" class="login-screen hidden">
     <form id="login-form" class="login-card">
-      <div class="brand-badge">SERVER · AI CLI HUB</div>
+      <svg class="login-star" viewBox="0 0 48 48" aria-hidden="true"><path d="M24.0 20.0L24.0 4.0M26.2 20.6L32.1 11.4M27.6 22.3L41.3 16.1M28.0 24.6L39.8 26.3M27.0 26.6L39.9 37.8M25.1 27.8L28.2 38.4M22.9 27.8L18.9 41.3M21.0 26.6L11.2 35.1M20.0 24.6L4.2 26.8M20.4 22.3L10.4 17.8M21.8 20.6L13.7 8.0" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"/></svg>
       <h1>Velkommen tilbage</h1>
-      <p class="muted">Log ind for at styre Claude, Codex (GPT) og Antigravity fra alle enheder.</p>
+      <p class="muted">Log ind på AI CLI Hub</p>
       <label>
         <span>Brugernavn</span>
-        <input id="login-user" type="text" autocomplete="username" value="Admin" required />
+        <input id="login-user" type="text" autocomplete="username" required />
       </label>
       <label>
         <span>Adgangskode</span>
@@ -125,7 +192,7 @@
         <div class="topbar-usage" id="topbar-usage" title="Live abonnementsforbrug — klik for detaljer"></div>
         <span id="pc-companion-badge" class="pc-badge hidden" title="Din Desktop-app er forbundet med lokal PC-kontrol">🖥️ PC klar</span>
         <div class="topbar-actions" style="display:flex;gap:6px;align-items:center;">
-          <button class="btn btn-ghost btn-sm" id="cmdk-open-btn" title="Hurtigsøgning (Ctrl+K)">🔍 Ctrl+K</button>
+          <button class="btn btn-ghost btn-sm" id="cmdk-open-btn" title="Hurtigsøgning (Ctrl+K)">Søg</button>
           <button class="btn btn-primary btn-sm" id="quick-new-btn">+ Ny session</button>
         </div>
       </header>
@@ -258,7 +325,6 @@
 
             <div class="chat-composer-wrap">
               <div id="slash-menu" class="slash-menu hidden"></div>
-              <div id="chat-queue-bar" class="chat-queue-bar hidden"></div>
               <div class="composer-shell">
                 <div class="chat-skill-bar" id="chat-skill-bar"></div>
                 <div class="chat-att-bar hidden" id="chat-att-bar"></div>
@@ -800,14 +866,6 @@
   <!-- HØJREKLIK-KONTEKSTMENU TIL SAMTALER & PROJEKTER -->
   <div id="chat-ctx-menu" class="ctx-menu hidden"></div>
 
-  <!-- GLOBAL KOMMANDOPALETTE (Ctrl+K) -->
-  <div id="cmdk-modal" class="cmdk-modal hidden">
-    <div class="cmdk-box">
-      <input id="cmdk-input" class="cmdk-input" type="text" placeholder="Søg samtaler, faner, handlinger... (Esc lukker)" />
-      <div id="cmdk-list" class="cmdk-list"></div>
-    </div>
-  </div>
-
   <!-- MODAL: LIVE HTML/SVG PREVIEW -->
   <div id="preview-modal" class="modal hidden">
     <div class="modal-card modal-wide" style="max-width:960px;">
@@ -873,9 +931,6 @@
   </div>
 
   <!-- MODAL: IMAGE LIGHTBOX -->
-  <div id="img-lightbox" class="modal hidden" onclick="this.classList.add('hidden')">
-    <img id="img-lightbox-el" class="lightbox-img" alt="Forhåndsvisning" />
-  </div>
 
   <!-- MODAL: SIKKERHEDS-GUARD VED GENSTART / OPDATERING -->
   <div id="upd-guard-modal" class="modal hidden">
@@ -910,13 +965,19 @@
   <script>
     window.addEventListener('error', function(e) {
       var m = document.getElementById('boot-splash-msg');
-      if (m) m.innerHTML = '<span style="color:#fca5a5;">Fejl ved indlæsning: ' + (e.message || 'ukendt') + '</span><br><button onclick="location.reload(true)" style="margin-top:10px;padding:6px 12px;border-radius:8px;border:1px solid #334155;background:#1e293b;color:#fff;cursor:pointer;">Prøv igen</button>';
+      if (m) m.style.cssText = 'animation:none;opacity:1';
+      if (m) m.innerHTML = '<span style="color:var(--err-text);">Fejl ved indlæsning: ' + (e.message || 'ukendt') + '</span><br><button class="btn btn-ghost" onclick="location.reload()" style="margin-top:10px;border:1px solid var(--border-2);">Prøv igen</button>';
     });
   </script>
   <script src="/static/vendor/xterm.js" defer></script>
   <script src="/static/vendor/addon-fit.js" defer></script>
   <script src="/static/vendor/addon-web-links.js" defer></script>
-  <script src="/static/bundle.js?v=4131" defer></script>
-  <script src="/static/shell.js?v=4131" defer></script>
+  <script src="/static/bundle.js?v=4140" defer></script>
+  <script src="/static/shell.js?v=4140" defer></script>
+  <script src="/static/viewer.js?v=4140" defer></script>
+  <script src="/static/pages.js?v=4140" defer></script>
+  <script src="/static/mobile.js?v=4140" defer></script>
+  <script src="/static/extras.js?v=4140" defer></script>
+  <script src="/static/theme.js?v=4140" defer></script>
 </body>
 </html>

@@ -25,14 +25,17 @@
     activeRuns: {},
     streamingChats: new Set(),
     abortByChat: {},
+    sigs: {},
     recognition: null,
   };
 
+  // Køen ligger i hubben. Her står kun de beskeder, der er på vej derop.
   function getChatQueue(cid) {
     if (!cid) return [];
-    if (!chatState.queuesByChat[cid]) chatState.queuesByChat[cid] = [];
-    return chatState.queuesByChat[cid];
+    const saved = chatState.activeChatId === cid ? chatState.activeChat?.queue || [] : [];
+    return [...saved, ...(chatState.queuesByChat[cid] || []).filter((q) => !saved.some((x) => x.id === q.id))];
   }
+  const queueLength = (c) => Math.max(c.queued || 0, (chatState.queuesByChat[c.id] || []).length);
 
   function isChatBusy(cid) {
     return Boolean(cid && (chatState.streamingChats.has(cid) || chatState.activeRuns[cid]));
@@ -40,8 +43,10 @@
 
   function syncComposerControls() {
     const busy = isChatBusy(chatState.activeChatId);
-    $('chat-send-now-btn')?.classList.toggle('hidden', !busy);
-    $('chat-stop-btn')?.classList.toggle('hidden', !busy);
+    // Arbejder Claude-appen selv i samtalen, kan hubben hverken stoppe svaret eller komme foran.
+    const mine = busy && !chatState.activeRuns[chatState.activeChatId]?.external;
+    $('chat-send-now-btn')?.classList.toggle('hidden', !mine);
+    $('chat-stop-btn')?.classList.toggle('hidden', !mine);
     const sendBtn = $('chat-send-btn');
     if (sendBtn) sendBtn.title = busy ? 'Læg besked i kø' : 'Send';
   }
@@ -145,15 +150,28 @@
     return out.join('');
   }
 
-  function renderMarkdown(text) {
+  const written = new Map(); // samme tekst tegnes mange gange
+  function renderMarkdown(text, keep = true) {
+    const key = String(text || '');
+    if (!keep) return markdownHtml(key); // et halvt svar tegnes kun denne ene gang
+    let html = written.get(key);
+    if (html === undefined) {
+      html = markdownHtml(key);
+      if (written.size > 600) written.clear();
+      written.set(key, html);
+    }
+    return html;
+  }
+  window.__markdown = renderMarkdown;
+
+  function markdownHtml(text) {
     // De to tegn bruges internt til at holde pladsen for kode og links, så de må aldrig komme udefra.
     const src = String(text || '').replace(/[\x00\x01]/g, '');
     const blocks = [];
     let safe = src.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
       const idx = blocks.length;
       const isPrev = /^(html|svg|xml)$/i.test(lang || '') || code.trim().startsWith('<svg') || code.trim().startsWith('<!doctype html') || code.trim().startsWith('<html');
-      const prevBtn = isPrev ? `<button class="code-copy" style="right:68px;" onclick="window.__previewCode(this)">🎨 Preview</button>` : '';
-      const html = `<div class="code-wrap">${prevBtn}<button class="code-copy" onclick="window.__copyCode(this)">Kopiér</button><pre><code>${esc(code)}</code></pre></div>`;
+      const html = `<div class="code-wrap"><div class="code-head"><span>${esc(lang)}</span>${isPrev ? '<button type="button" class="code-copy" onclick="window.__previewCode(this)">Vis</button>' : ''}<button type="button" class="code-copy ic" data-copy-code aria-label="Kopiér kode" title="Kopiér kode">${window.__story.COPY}</button></div><pre><code>${esc(code)}</code></pre></div>`;
       // Det, der vises som forhåndsvisning under svaret, fylder ikke også som kode.
       const shown = /^mermaid$/i.test(lang) || /^(<\?xml[^>]*>\s*)?<svg[\s>]|^<!doctype html|^<html[\s>]/i.test(code.trim()) || (/^html$/i.test(lang) && code.trim().length > 200);
       blocks.push(shown ? `<details class="media-code"><summary>Vis kode</summary>${html}</details>` : html);
@@ -167,13 +185,6 @@
     });
     return safe;
   }
-
-  window.__copyCode = (btn) => {
-    const code = btn.parentElement.querySelector('code')?.textContent || '';
-    navigator.clipboard?.writeText(code);
-    btn.textContent = 'Kopieret!';
-    setTimeout(() => { btn.textContent = 'Kopiér'; }, 1200);
-  };
 
   // Chat = almindelig samtale uden adgang til filer og servere. Agent = arbejder i dine projekter.
   let surface = 'agent';
@@ -371,9 +382,9 @@
     if (provId === 'claude-secondary') return { label: 'Claude 2', color: '#c084fc' };
     if (provId === 'codex') return { label: 'GPT', color: '#10a37f' };
     if (provId === 'codex-2') return { label: 'GPT 2', color: '#14b8a6' };
-    if (provId === 'agy') return { label: 'Agy', color: '#60a5fa' };
-    if (provId === 'ollama') return { label: 'Ollama', color: '#e5e7eb' };
-    return { label: provId || 'AI', color: '#94a3b8' };
+    if (provId === 'agy') return { label: 'Agy', color: '#6a9bcc' };
+    if (provId === 'ollama') return { label: 'Ollama', color: '#a19e94' };
+    return { label: provId || 'AI', color: '#a19e94' };
   }
 
   function renderThreadItem(c) {
@@ -382,7 +393,7 @@
     if (c.surface === 'chat') tag.label = `${tag.label === 'Agy' ? 'Gemini' : tag.label} · chat`;
     const isUnread = chatState.unreadChatIds.has(c.id) && c.id !== chatState.activeChatId;
     const isRun = !!c.running || isChatBusy(c.id);
-    const qLen = (chatState.queuesByChat[c.id] || []).length;
+    const qLen = queueLength(c);
     const badgeDot = isRun
       ? '<span class="running-dot" title="Arbejder på svar..."></span>'
       : (isUnread ? '<span class="unread-dot" title="Nyt svar klar!"></span>' : '');
@@ -399,7 +410,7 @@
           </div>
           <div class="chat-thread-meta">
             <span class="thread-prov-tag" style="border-left:2px solid ${esc(tag.color)};">${esc(tag.label)}</span>
-            ${c.message_count} besk.${qLen ? ` · <strong style="color:#f59e0b;">📥 ${qLen} i kø</strong>` : ''}${isUnread ? ' · <strong style="color:#60a5fa;">Nyt svar</strong>' : ''}
+            ${c.message_count} besk.${qLen ? ` · <strong style="color:var(--warn-text);">📥 ${qLen} i kø</strong>` : ''}${isUnread ? ' · <strong style="color:var(--link);">Nyt svar</strong>' : ''}
           </div>
         </div>
         ${badgeDot}
@@ -409,6 +420,7 @@
   }
 
   function matchesThreadFilter(c) {
+    if (window.__pages?.leaving(c.id)) return false; // er ved at blive slettet og kan fortrydes
     const fp = chatState.filterProvider || 'all';
     if (fp !== 'all' && familyOf(c.provider) !== fp) return false;
     const q = (chatState.filterQuery || '').trim().toLowerCase();
@@ -425,9 +437,9 @@
     const filtered = chatState.chats.filter(matchesThreadFilter);
     const groups = [
       ...chatState.chatProjects.map((p) => ({
-        id: p.id, name: p.name, icon: p.icon || '📁', color: p.color || '#60a5fa', cwd: p.cwd || '',
+        id: p.id, name: p.name, icon: p.icon || '📁', color: p.color || '#a19e94', cwd: p.cwd || '',
       })),
-      { id: '', name: 'Uden projekt', icon: '📥', color: '#94a3b8', cwd: '' },
+      { id: '', name: 'Uden projekt', icon: '📥', color: '#a19e94', cwd: '' },
     ];
 
     const known = new Set(groups.map((g) => g.id));
@@ -463,7 +475,7 @@
             ${g.id ? `<button class="proj-group-add" onclick="event.stopPropagation(); window.__newChatInProj('${esc(g.id)}')" title="Ny opgave i ${esc(g.name)}">+</button>` : ''}
           </div>
           <div class="proj-group-items">
-            ${visibleItems.map(renderThreadItem).join('') || '<div class="muted" style="font-size:11px;padding:4px 8px;opacity:0.6;">Træk samtaler herind</div>'}
+            ${visibleItems.map(renderThreadItem).join('') || '<div class="muted" style="font-size:11px;padding:4px 8px;">Træk samtaler herind</div>'}
             ${moreBtn}
           </div>
         </div>
@@ -590,38 +602,29 @@
     if (auto && opening && opening.cid !== cid) return opening.done;
     const mine = { cid };
     opening = mine;
-    mine.done = openChat(cid, () => opening === mine).finally(() => { if (opening === mine) opening = null; });
+    mine.done = openChat(cid, () => opening === mine, auto).finally(() => { if (opening === mine) opening = null; });
     return mine.done;
   };
 
-  async function openChat(cid, isLatest) {
+  async function openChat(cid, isLatest, auto) {
     chatState.unreadChatIds.delete(cid);
     const data = await api(`/api/chats/${cid}`);
     if (!isLatest()) return;
+    leaveRun(cid);
+    chatState.sigs[cid] = data.sig;
     const prevCid = chatState.activeChatId;
-    if (prevCid && prevCid !== cid) {
-      const inp = $('chat-input');
-      if (inp) chatState.draftsByChat[prevCid] = inp.value;
-      chatState.attachmentsByChat[prevCid] = [...chatState.attachments];
-    }
+    // Fra forsiden til en ny, tom samtale følger teksten med. Til en gammel samtale bliver den på forsiden.
+    const from = prevCid || (atHome && data.chat.messages?.length ? HOME : '');
+    if (from === HOME) keepHomePick();
+    atHome = false;
+    if (from !== cid) stowDraft(from);
     chatState.activeChatId = cid;
     try { localStorage.setItem('aihub_active_chat_id', cid); } catch {}
     chatState.activeChat = data.chat;
     chatState.lastMsgCountByChat[cid] = (data.chat.messages || []).length;
     if (data.active_run) {
       if (!chatState.activeRuns[cid] || !chatState.streamingChats.has(cid)) {
-        chatState.activeRuns[cid] = {
-          provider: data.active_run.provider,
-          model: data.active_run.model,
-          mode: data.active_run.mode || 'auto',
-          surface: data.active_run.surface,
-          startedAt: (data.active_run.started_at || (Date.now() / 1000)) * 1000,
-          status: data.active_run.status || 'Arbejder...',
-          thinking: data.active_run.thinking || '',
-          phases: data.active_run.phases || [],
-          tasks: data.active_run.tasks || [],
-          text: data.active_run.partial_text || '',
-        };
+        if (following?.cid !== cid) chatState.activeRuns[cid] = runFrom(data.active_run);
       }
     } else if (!chatState.streamingChats.has(cid)) {
       delete chatState.activeRuns[cid];
@@ -629,22 +632,88 @@
     if (prevCid !== cid) {
       const inp = $('chat-input');
       // Det, man nåede at skrive, før den første samtale var åbnet, bliver stående.
-      if (inp) inp.value = chatState.draftsByChat[cid] || (prevCid ? '' : inp.value);
-      if (prevCid || chatState.attachmentsByChat[cid]) chatState.attachments = [...(chatState.attachmentsByChat[cid] || [])];
+      if (inp) inp.value = chatState.draftsByChat[cid] || (from ? '' : inp.value);
+      if (from || chatState.attachmentsByChat[cid]) chatState.attachments = [...(chatState.attachmentsByChat[cid] || [])];
       renderAttachments();
       hideSlashMenu();
     }
-    showSurface(data.chat.surface);
-    populateModelSelectors(data.chat.provider, data.chat.model, data.chat.effort);
-    populateChatProjects(data.chat.cwd);
-    if ($('chat-mode')) $('chat-mode').value = data.chat.mode || 'auto';
-    if ($('chat-project-sel')) $('chat-project-sel').value = data.chat.project_id || '';
+    // Er samtalen allerede åben, kan man have valgt en anden model til den næste besked. Det valg bliver stående.
+    if (prevCid !== cid || !auto) {
+      showSurface(data.chat.surface);
+      populateModelSelectors(data.chat.provider, data.chat.model, data.chat.effort);
+      populateChatProjects(data.chat.cwd);
+      if ($('chat-mode')) $('chat-mode').value = data.chat.mode || 'auto';
+      if ($('chat-project-sel')) $('chat-project-sel').value = data.chat.project_id || '';
+    }
     renderChatThreads();
-    renderMessages(prevCid === cid);
-    renderQueue();
+    renderMessages();
+    if (prevCid !== cid) window.__story.toEnd();
     syncComposerControls();
+    if (data.active_run && !data.active_run.external) followRun(cid);
     $('chat-sidebar')?.classList.remove('open');
   }
+
+  // Forsiden: ingen samtale er valgt, og der oprettes først en, når man sender. Teksten på forsiden huskes under HOME.
+  const HOME = 'forside';
+  let atHome = false;
+  function stowDraft(key) {
+    if (!key) return;
+    chatState.draftsByChat[key] = $('chat-input')?.value || '';
+    chatState.attachmentsByChat[key] = [...chatState.attachments];
+  }
+  // Forsiden husker sin egen agent og model, så et kig i en gammel samtale ikke ændrer dem.
+  function keepHomePick() {
+    const pick = { surface, provider: $('chat-provider').value, model: $('chat-model').value, effort: $('chat-effort').value, mode: $('chat-mode').value };
+    try { localStorage.setItem('aihub_home_pick', JSON.stringify(pick)); } catch {}
+  }
+  function useHomePick() {
+    let pick = null;
+    try { pick = JSON.parse(localStorage.getItem('aihub_home_pick')); } catch {}
+    pick = pick || chatState.chats[0];
+    if (!pick || !chatState.catalog.providers.length) return;
+    showSurface(pick.surface);
+    populateModelSelectors(pick.provider, pick.model, pick.effort);
+    $('chat-mode').value = pick.mode || 'auto';
+  }
+  window.__closeChat = () => {
+    opening = null;
+    if (atHome) return;
+    stowDraft(chatState.activeChatId);
+    leaveRun('');
+    atHome = true;
+    chatState.activeChatId = null;
+    chatState.activeChat = null;
+    try { localStorage.removeItem('aihub_active_chat_id'); } catch {}
+    $('chat-input').value = chatState.draftsByChat[HOME] || '';
+    chatState.attachments = chatState.attachmentsByChat[HOME] || [];
+    delete chatState.draftsByChat[HOME];
+    delete chatState.attachmentsByChat[HOME];
+    $('chat-project-sel').value = '';
+    populateChatProjects();
+    useHomePick();
+    hideSlashMenu();
+    renderAttachments();
+    renderChatThreads();
+    renderMessages();
+    renderQueue();
+    syncComposerControls();
+  };
+
+  // Telefonen åbner på forsiden, medmindre samtalen er brugt for nylig, der svares i den, eller der er kommet nyt i den.
+  const onPhone = () => document.documentElement.classList.contains('shell') && matchMedia('(max-width:820px)').matches;
+  const usedAt = () => { try { return Number(localStorage.getItem('aihub_used_at')) || 0; } catch { return 0; } };
+  function inUse(c) {
+    const changed = (c?.updated_at || 0) * 1000;
+    return Boolean(c && (c.running || isChatBusy(c.id) || Math.max(changed, usedAt()) > Date.now() - 600000 || (usedAt() && changed > usedAt())));
+  }
+  document.addEventListener('visibilitychange', async () => {
+    const cid = chatState.activeChatId;
+    if (!cid) return;
+    if (document.hidden) { try { localStorage.setItem('aihub_used_at', Date.now()); } catch {} return; }
+    if (!onPhone() || Date.now() - usedAt() < 600000 || !$('view-chat').classList.contains('active')) return;
+    await loadChats().catch(() => {});
+    if (chatState.activeChatId === cid && !$('chat-input').value && !chatState.attachments.length && !inUse(chatState.chats.find((c) => c.id === cid))) window.__closeChat();
+  });
 
   window.__deleteChat = async (cid) => {
     await api(`/api/chats/${cid}`, { method: 'DELETE' });
@@ -671,7 +740,7 @@
   // Genbrug projektets tomme samtale i stedet for at lave en ny tom for hvert tryk.
   async function reuseOrCreateChat(opts) {
     const empty = chatState.chats.find((c) => !c.message_count && !c.running && !isChatBusy(c.id)
-      && !(chatState.queuesByChat[c.id] || []).length && (c.title || 'Ny opgave') === 'Ny opgave' && (c.project_id || '') === (opts.project_id || ''));
+      && !queueLength(c) && (c.title || 'Ny opgave') === 'Ny opgave' && (c.project_id || '') === (opts.project_id || ''));
     if (empty) {
       await api(`/api/chats/${empty.id}`, { method: 'PATCH', body: JSON.stringify(opts) });
       return empty.id;
@@ -694,211 +763,12 @@
     return id;
   }
 
-  function fmtDurationMs(ms) {
-    const totalSec = Math.max(0, Number(ms || 0) / 1000);
-    if (totalSec < 60) return `${totalSec.toFixed(1)}s`;
-    const totalMin = Math.floor(totalSec / 60);
-    if (totalMin < 60) {
-      const remSec = Math.floor(totalSec % 60);
-      return `${totalMin}m ${remSec}s`;
-    }
-    const hrs = Math.floor(totalMin / 60);
-    const remMin = totalMin % 60;
-    return `${hrs}t ${remMin}m`;
-  }
-
-  function renderPhaseRow(ph) {
-    const items = ph.items || [];
-    const stIcon = ph.done ? '<span style="color:#4ade80;font-weight:700;">✓</span>' : '<span class="wf-wait">⏳</span>';
-    const dur = (typeof ph.duration_ms === 'number' && ph.duration_ms > 0)
-      ? `<span>${fmtDurationMs(ph.duration_ms)}</span>`
-      : '';
-    const cnt = items.length ? `<span>${items.length} ${items.length === 1 ? 'handling' : 'handlinger'}</span>` : '';
-    const chev = items.length ? '<span class="ag-phase-chev">▸</span>' : '';
-    const itemsHtml = items.length ? `
-      <div class="ag-phase-items">
-        ${items.map((it) => `
-          <div class="ag-phase-sub">
-            <span class="wf-icon">${esc(it.icon || '•')}</span>
-            <span style="flex-shrink:0;">${esc(it.label || '')}</span>
-            ${it.detail && it.detail !== it.label ? `<code title="${esc(it.detail)}">${esc(it.detail)}</code>` : ''}
-          </div>
-        `).join('')}
-      </div>
-    ` : '';
-    return `
-      <details class="ag-phase ${ph.done ? 'done' : 'active'}">
-        <summary>
-          ${stIcon}
-          <span class="wf-icon">${esc(ph.icon || '🔧')}</span>
-          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(ph.title || 'Arbejder')}</span>
-          <span class="ag-phase-meta">${cnt}${dur}${chev}</span>
-        </summary>
-        ${itemsHtml}
-      </details>
-    `;
-  }
-
-  function renderWorkflowStepRow(s) {
-    const icon = s.icon || (s.done ? '✅' : '⏳');
-    const stIcon = s.done ? '<span style="color:#4ade80;">✓</span>' : '<span class="wf-wait">⏳</span>';
-    const dur = (typeof s.duration_ms === 'number' && s.duration_ms > 0)
-      ? `<span class="wf-step-dur">${fmtDurationMs(s.duration_ms)}</span>`
-      : '';
-    const detail = s.detail && s.detail !== s.label
-      ? `<div class="wf-step-detail" title="${esc(s.detail)}">${esc(s.detail)}</div>`
-      : '';
-    return `
-      <div class="live-task-item ${s.done ? 'done' : 'active'}">
-        ${stIcon}
-        <div class="wf-step-body">
-          <div class="wf-step-title">
-            <span class="wf-icon">${esc(icon)}</span>
-            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(s.label || s.name || 'Trin')}</span>
-            ${dur}
-          </div>
-          ${detail}
-        </div>
-      </div>
-    `;
-  }
-
-  function renderMessageBubble(m, i = 0, all = []) {
-    const prev = all[i - 1];
-    const same = m.role !== 'user' && prev && prev.role === m.role && prev.provider === m.provider && prev.model === m.model;
-    const isUser = m.role === 'user';
-    const p = providerInfo(m.provider);
-    const metaParts = [];
-    if (!isUser) {
-      const effTag = (m.effort && !/-(low|medium|high|xhigh|max)$/i.test(m.model || '')) ? ` · ${esc(m.effort)}` : '';
-      metaParts.push(`<span class="badge badge-muted" style="border-left:3px solid ${esc(p?.color || '#60a5fa')}">${esc(providerName(p, m.surface || 'agent') || m.provider)} · ${esc(m.model || 'default')}${effTag}</span>`);
-      if (m.duration_ms) metaParts.push(`<span>${fmtDurationMs(m.duration_ms)}</span>`);
-      if (m.usage?.output_tokens) metaParts.push(`<span>${m.usage.output_tokens} out tok</span>`);
-    } else {
-      if (m.skills?.length) {
-        m.skills.forEach((s) => metaParts.push(`<span class="badge badge-ok">/${esc(s.slug)}</span>`));
-      }
-      if (m.attachments?.length) {
-        m.attachments.forEach((a) => metaParts.push(`<span class="badge badge-muted">📎 ${esc(a.name)}</span>`));
-      }
-    }
-
-    let toolsHtml = '';
-    if (!isUser) {
-      const phases = Array.isArray(m.phases) && m.phases.length
-        ? m.phases.map((ph) => ({ ...ph, done: true }))
-        : null;
-      const steps = Array.isArray(m.steps) && m.steps.length
-        ? m.steps.map((s) => ({ ...s, done: true }))
-        : (m.tools || []).map((t) => ({ icon: '🔧', label: t.name, detail: t.input || '', done: true }));
-      if ((phases && phases.length) || steps.length || m.thinking) {
-        const durTxt = m.duration_ms ? ` · ${fmtDurationMs(m.duration_ms)}` : '';
-        const thinkHtml = m.thinking
-          ? `<details class="ag-wf-think"><summary>Tankegang</summary><div class="ag-wf-think-body">${esc(m.thinking)}</div></details>`
-          : '';
-        const bodyHtml = phases
-          ? `<div class="ag-phase-list">${phases.map(renderPhaseRow).join('')}</div>`
-          : `<div class="live-task-list">${steps.map(renderWorkflowStepRow).join('')}</div>`;
-        const summaryCnt = phases ? `${phases.length} faser` : `${steps.length} trin`;
-        toolsHtml = `
-          <details class="ag-wf-done">
-            <summary>Arbejdsgang · ${summaryCnt}${durTxt}</summary>
-            ${bodyHtml}
-            ${thinkHtml}
-          </details>
-        `;
-      }
-    }
-
-    let attHtml = '';
-    if (isUser && m.attachments?.length) {
-      const items = m.attachments.map((a) => {
-        if (a.is_image && a.url) {
-          return `<img class="msg-att-img" src="${esc(a.url)}" alt="${esc(a.name)}" onclick="window.__openLightbox('${esc(a.url)}')" />`;
-        }
-        return a.url
-          ? `<a class="msg-att-file" href="${esc(a.url)}" target="_blank" rel="noopener">📄 ${esc(a.name)}</a>`
-          : `<span class="msg-att-file">📄 ${esc(a.name)}</span>`;
-      }).join('');
-      attHtml = `<div class="msg-att-grid">${items}</div>`;
-    }
-
-    return `
-      <div class="msg-row ${isUser ? 'user' : 'assistant'}${same ? ' same' : ''}">
-        <div class="msg-head">${metaParts.join('')}</div>
-        <div class="msg-bubble">
-          ${attHtml}
-          ${toolsHtml}
-          <div class="md-body">${renderMarkdown(m.content)}</div>
-          ${window.__mediaStrip?.(m, chatState.chats.find((c) => c.id === chatState.activeChatId)?.cwd || '') || ''}
-        </div>
-      </div>
-    `;
-  }
-
-  function renderActiveRunBlock(run) {
-    const p = providerInfo(run.provider);
-    const elapsed = fmtDurationMs(Date.now() - (run.startedAt || Date.now()));
-    const phases = run.phases || [];
-    const tasks = run.tasks || [];
-    const listHtml = phases.length
-      ? `<div class="ag-phase-list" id="live-task-list">${phases.map(renderPhaseRow).join('')}</div>`
-      : `<div class="live-task-list" id="live-task-list">${(tasks.length ? tasks : [{ icon: '🔎', label: 'Analyserer opgave & kontekst...', done: false }]).map(renderWorkflowStepRow).join('')}</div>`;
-    const countTxt = phases.length ? `${phases.length} ${phases.length === 1 ? 'fase' : 'faser'}` : `${tasks.length || 1} trin`;
-    const thinkHtml = run.thinking
-      ? `<details class="ag-wf-think"><summary>Tankegang</summary><div class="ag-wf-think-body" id="live-think-body">${esc(run.thinking)}</div></details>`
-      : `<details class="ag-wf-think hidden" id="live-think-wrap"><summary>Tankegang</summary><div class="ag-wf-think-body" id="live-think-body"></div></details>`;
-    return `
-      <div class="msg-row assistant" id="live-run-row">
-        <div class="msg-head">
-          <span class="badge badge-muted" style="border-left:3px solid ${esc(p?.color || '#60a5fa')}">${esc(providerName(p, run.surface || 'agent') || run.provider)} · ${esc(run.model || 'default')} · ${esc(run.mode || 'auto')}</span>
-        </div>
-        <div class="msg-bubble">
-          <div class="live-activity-card" id="live-act-card">
-            <div class="live-act-head">
-              <span class="pulse-dot"></span>
-              <span id="live-status">${esc(run.status || 'Arbejder...')}</span>
-              <span class="badge badge-muted" id="live-step-count" style="font-size:10.5px;">${countTxt}</span>
-              <span class="live-act-timer" id="live-timer">${elapsed}</span>
-            </div>
-            ${listHtml}
-            ${thinkHtml}
-          </div>
-          <div class="md-body" id="live-md">${run.text ? renderMarkdown(run.text) : ''}</div>
-        </div>
-      </div>
-    `;
-  }
-
-  // Korte noter, agenten skriver til sig selv undervejs, foldes sammen. Selve svaret er det sidste, før brugeren skriver igen.
-  const isNote = (m, i, all) => m.role === 'assistant' && all[i + 1]?.role === 'assistant' && m.provider !== 'team' && !m.agent_role
-    && !m.media?.length && (m.content || '').length < 600 && !/```|!\[|\.(png|jpe?g|svg|html|pdf)\b/i.test(m.content || '');
-  function renderThread(all, openNotes) {
-    let out = '';
-    for (let i = 0; i < all.length; i++) {
-      let end = i;
-      while (end < all.length && isNote(all[end], end, all)) end++;
-      if (end === i) { out += renderMessageBubble(all[i], i, all); continue; }
-      const key = String(all[i].id || i);
-      out += `<details class="work-notes" data-first="${esc(key)}"${openNotes.has(key) ? ' open' : ''}><summary>${end - i === 1 ? '1 arbejdsnote' : `${end - i} arbejdsnoter`}</summary>
-        ${all.slice(i, end).map((m) => `<div class="md-body">${renderMarkdown(m.content)}</div>`).join('')}</details>`;
-      i = end - 1;
-    }
-    return out;
-  }
-
-  // Følg kun med ned, når man allerede er ved bunden. Ellers hopper teksten, mens man læser længere oppe.
-  const atEnd = (box) => box.scrollHeight - box.scrollTop - box.clientHeight < 140;
-
-  function renderMessages(stay = false) {
+  function renderMessages() {
     const box = $('chat-messages');
     if (!box) return;
-    const keep = stay && !atEnd(box) ? box.scrollTop : null;
-    const prevOpenPhases = new Set(
-      [...box.querySelectorAll('#live-task-list details.ag-phase[open]')].map((el, idx) => el.dataset.pkey || String(idx))
-    );
     const activeRun = chatState.activeChatId ? chatState.activeRuns[chatState.activeChatId] : null;
-    if ((!chatState.activeChat || !chatState.activeChat.messages.length) && !activeRun) {
+    const waiting = getChatQueue(chatState.activeChatId);
+    if ((!chatState.activeChat || !chatState.activeChat.messages.length) && !activeRun && !waiting.length) {
       box.innerHTML = `
         <div class="chat-empty">
           <div class="brand-badge">AI CLI HUB · CLAUDE · GPT · ANTIGRAVITY</div>
@@ -926,83 +796,83 @@
       `;
       return;
     }
-    const openNotes = new Set([...box.querySelectorAll('details.work-notes[open]')].map((d) => d.dataset.first));
-    const msgsHtml = renderThread(chatState.activeChat?.messages || [], openNotes);
-    box.innerHTML = msgsHtml + (activeRun ? renderActiveRunBlock(activeRun) : '');
-    if (activeRun && prevOpenPhases.size) {
-      const phs = activeRun.phases || [];
-      box.querySelectorAll('#live-task-list details.ag-phase').forEach((el, idx) => {
-        const k = `${phs[idx]?.key || ''}:${idx}`;
-        el.dataset.pkey = k;
-        if (prevOpenPhases.has(k)) el.open = true;
-      });
-    }
-    box.scrollTop = keep ?? box.scrollHeight;
+    if (box.querySelector('.chat-empty')) box.replaceChildren();
+    window.__story.paint(window.__story.rows(chatState.activeChat?.messages || [], {
+      run: activeRun, queue: waiting, info: providerInfo, cwd: chatState.chats.find((c) => c.id === chatState.activeChatId)?.cwd || '', surface: chatState.activeChat?.surface,
+    }));
   }
+  window.__repaint = () => renderMessages();
+  window.__modelName = (pid, id) => {
+    const m = modelsFor(providerInfo(pid) || {}).find((x) => x.id === id || x.id?.replace(/\[.*\]$/, '') === id);
+    return (m?.label || id).replace(/^Claude (?=.)/, '').replace(/^claude-([a-z]+)-(\d+)-(\d+).*$/, (_, n, a, b) => `${n[0].toUpperCase()}${n.slice(1)} ${a}.${b}`);
+  };
 
   function renderQueue() {
-    const bar = $('chat-queue-bar');
-    if (!bar) return;
-    const cid = chatState.activeChatId;
-    const qList = cid ? (chatState.queuesByChat[cid] || []) : [];
-    bar.classList.toggle('hidden', !qList.length);
-    if (!qList.length) {
-      bar.innerHTML = '';
-      return;
+    if (chatState.activeChatId) renderMessages();
+  }
+
+  // Lægger en besked i køen i hubben. Den sendes derfra, også hvis siden bliver lukket.
+  async function enqueue(cid, payload, first = false) {
+    const id = payload.messageId || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+    const local = { ...payload, id, pending: true };
+    (chatState.queuesByChat[cid] ||= [])[first ? 'unshift' : 'push'](local);
+    renderQueue();
+    renderChatThreads();
+    const { chatId, messageId, ...body } = payload;
+    for (let wait = 1000; ; wait = Math.min(wait * 1.5, 8000)) {
+      try {
+        const { queue } = await api(`/api/chats/${cid}/queue${first ? '?first=true' : ''}`, { method: 'POST', body: JSON.stringify({ ...body, message_id: id }), signal: AbortSignal.timeout(10000) });
+        if (chatState.activeChat?.id === cid) chatState.activeChat.queue = queue;
+        break;
+      } catch (err) {
+        if (!(err instanceof TypeError) && err.name !== 'TimeoutError' && !/HTTP 50[234]/.test(err.message)) {
+          giveBack(cid, payload);
+          alert(`Beskeden blev ikke lagt i kø: ${err.message}`);
+          break;
+        }
+        await new Promise((ok) => setTimeout(ok, wait));
+      }
     }
-    bar.innerHTML = `
-      <div class="queue-head">
-        <span>📥 Beskeder i kø (${qList.length}) — sendes automatisk når denne samtale er færdig</span>
-        <button type="button" class="btn btn-ghost btn-sm" onclick="window.__clearQueue()">Tøm kø</button>
-      </div>
-      ${qList.map((q, i) => `
-        <div class="queue-item">
-          <span class="queue-item-txt">${i + 1}. ${esc(q.prompt)}</span>
-          <button type="button" class="btn btn-primary btn-sm" onclick="window.__sendQueuedNow(${i})">⚡ Send nu</button>
-          <button type="button" class="chat-thread-del" onclick="window.__rmQueue(${i})">✕</button>
-        </div>
-      `).join('')}
-    `;
+    chatState.queuesByChat[cid] = (chatState.queuesByChat[cid] || []).filter((q) => q !== local);
+    renderQueue();
+    renderChatThreads();
+    return id;
   }
 
-  window.__rmQueue = (i) => {
-    const cid = chatState.activeChatId;
-    if (!cid) return;
-    getChatQueue(cid).splice(i, 1);
-    renderQueue();
-    renderChatThreads();
-  };
-  window.__clearQueue = () => {
-    const cid = chatState.activeChatId;
-    if (!cid) return;
-    chatState.queuesByChat[cid] = [];
-    renderQueue();
-    renderChatThreads();
-  };
-  // Lægger beskeden forrest og stopper det igangværende svar. Køen går selv videre, når samtalen er ledig.
-  async function sendFirst(cid, item) {
-    getChatQueue(cid).unshift(item);
-    renderQueue();
-    renderChatThreads();
-    if (isChatBusy(cid)) await stopMessage(cid);
-    else sendNext(cid);
+  // Lægger en besked tilbage i skrivefeltet foran det, der ellers er skrevet.
+  function giveBack(cid, item) {
+    const both = (now) => [item.prompt, now].filter((t) => t && t.trim()).join('\n\n');
+    const input = $('chat-input');
+    if (chatState.activeChatId === cid && input) {
+      input.value = both(input.value);
+      chatState.attachments = [...(item.attachments || []), ...chatState.attachments];
+      renderAttachments();
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    } else {
+      chatState.draftsByChat[cid] = both(chatState.draftsByChat[cid]);
+      chatState.attachmentsByChat[cid] = [...(item.attachments || []), ...(chatState.attachmentsByChat[cid] || [])];
+    }
   }
 
-  // Sender den næste besked i køen, hvis samtalen er ledig.
-  function sendNext(cid) {
-    if (isChatBusy(cid)) return;
-    const item = getChatQueue(cid).shift();
-    if (!item) return;
-    renderQueue();
-    renderChatThreads();
-    sendMessagePayload({ ...item, chatId: cid });
-  }
-
-  window.__sendQueuedNow = async (i) => {
+  window.__queueAct = async (what, id) => {
     const cid = chatState.activeChatId;
     if (!cid) return;
-    const item = getChatQueue(cid).splice(i, 1)[0];
-    if (item) await sendFirst(cid, item);
+    const list = chatState.activeChat?.queue || [];
+    try {
+      if (what === 'now') {
+        const item = list.find((q) => q.id === id);
+        if (item) { item.now = true; delete item.error; renderQueue(); }
+        await api(`/api/chats/${cid}/queue/${id}/now`, { method: 'POST' });
+      } else {
+        const { item } = await api(`/api/chats/${cid}/queue/${id}`, { method: 'DELETE' });
+        if (chatState.activeChat?.id === cid) chatState.activeChat.queue = list.filter((q) => q.id !== id);
+        if (what === 'edit') { giveBack(cid, item); $('chat-input')?.focus(); }
+      }
+    } catch (err) {
+      if (!/allerede sendt/.test(err.message)) alert(err.message);
+    }
+    renderQueue();
+    pollSoon();
   };
 
   async function sendMessage(forceNow = false) {
@@ -1015,6 +885,8 @@
     const attachments = chatState.attachments;
     input.value = '';
     chatState.attachments = [];
+    if (!opening) window.__onSend?.(prompt);
+    if (atHome) keepHomePick();
     let targetChatId;
     try {
       // Har man lige valgt en samtale, skal beskeden i den og ikke i den forrige.
@@ -1024,6 +896,7 @@
       if (!input.value) input.value = prompt;
       if (!chatState.attachments.length) chatState.attachments = attachments;
       renderAttachments();
+      window.__onSend?.(null);
       alert(err.message);
       return;
     }
@@ -1047,13 +920,8 @@
     hideSlashMenu();
 
     if (isChatBusy(targetChatId)) {
-      if (forceNow) {
-        await sendFirst(targetChatId, payload);
-      } else {
-        getChatQueue(targetChatId).push(payload);
-        renderQueue();
-        renderChatThreads();
-      }
+      const id = await enqueue(targetChatId, payload, forceNow);
+      if (forceNow) await api(`/api/chats/${targetChatId}/queue/${id}/now`, { method: 'POST' }).catch(() => {});
       return;
     }
 
@@ -1078,16 +946,15 @@
       model,
       mode,
       startedAt: Date.now(),
-      status: sf === 'chat' ? 'Tænker...' : 'Analyserer opgave...',
+      status: 'Tænker',
       thinking: '',
-      phases: [{ key: 'analyze', icon: '🔎', title: sf === 'chat' ? 'Tænker' : 'Analyserer opgave & kontekst', done: false, items: [] }],
-      tasks: [{ icon: '🧠', name: 'Start', label: sf === 'chat' ? 'Tænker...' : 'Analyserer opgave og kontekst...', detail: '', done: false }],
-      text: '',
+      parts: [],
     };
     chatState.activeRuns[runChatId] = runObj;
     chatState.streamingChats.add(runChatId);
 
     const shown = {
+      mid: messageId,
       role: 'user',
       content: prompt,
       provider,
@@ -1100,6 +967,7 @@
     if (chatState.activeChatId === runChatId && chatState.activeChat) {
       chatState.activeChat.messages.push(shown);
       renderMessages();
+      window.__story.toEnd(true);
     }
     // Fjerner beskeden fra visningen igen, når den ikke blev modtaget.
     const takeBack = () => {
@@ -1107,51 +975,11 @@
       if (at >= 0) chatState.activeChat.messages.splice(at, 1);
     };
 
-    function syncLiveDom() {
-      if (chatState.activeChatId !== runChatId) return;
-      const box = $('chat-messages');
-      const follow = box && atEnd(box);
-      const st = $('live-status');
-      if (st) st.textContent = runObj.status;
-      const sc = $('live-step-count');
-      const phs = runObj.phases || [];
-      if (sc) sc.textContent = phs.length ? `${phs.length} ${phs.length === 1 ? 'fase' : 'faser'}` : `${runObj.tasks.length || 1} trin`;
-      const listEl = $('live-task-list');
-      if (listEl) {
-        if (phs.length) {
-          // Bevar åbne faser så brugeren kan klikke og læse detaljer live uden at de lukker!
-          const openKeys = new Set([...listEl.querySelectorAll('details.ag-phase[open]')].map((el, idx) => el.dataset.pkey || String(idx)));
-          listEl.className = 'ag-phase-list';
-          listEl.innerHTML = phs.map(renderPhaseRow).join('');
-          listEl.querySelectorAll('details.ag-phase').forEach((el, idx) => {
-            const k = `${phs[idx]?.key || ''}:${idx}`;
-            el.dataset.pkey = k;
-            if (openKeys.has(k)) el.open = true;
-          });
-        } else {
-          listEl.innerHTML = runObj.tasks.map(renderWorkflowStepRow).join('');
-        }
-      }
-      const tw = $('live-think-wrap');
-      const tb = $('live-think-body');
-      if (runObj.thinking && tb) {
-        if (tw) tw.classList.remove('hidden');
-        tb.textContent = runObj.thinking;
-      }
-      const md = $('live-md');
-      if (md && runObj.text) md.innerHTML = renderMarkdown(runObj.text);
-      if (follow) box.scrollTop = box.scrollHeight;
-    }
-
-    function pushLiveTask(label, statusTxt, icon = '🔧', detail = '') {
-      runObj.tasks.forEach((s) => { s.done = true; });
-      runObj.tasks.push({ icon, label, detail, done: false });
-      if (statusTxt) runObj.status = statusTxt;
-      syncLiveDom();
-    }
+    const syncLiveDom = () => syncLive(runChatId, runObj);
 
     const ac = new AbortController();
     let lost = false;
+    let ended = false; // svaret er kommet helt i hus
     let busy = false; // hubben er i gang med et andet svar i samtalen
     let refused = '';
     let lastByte = Date.now();
@@ -1200,34 +1028,7 @@
           const line = chunk.trim();
           if (!line.startsWith('data:')) continue;
           const ev = JSON.parse(line.slice(5).trim());
-          if (ev.type === 'start' && ev.switched_provider) {
-            pushLiveTask('Overtager kontekst fra forrige model', 'Overtager kontekst...', '🔄');
-          } else if (ev.type === 'phases' && Array.isArray(ev.phases)) {
-            runObj.phases = ev.phases;
-            if (ev.step) {
-              runObj.tasks.forEach((s) => { s.done = true; });
-              runObj.tasks.push(ev.step);
-            }
-            if (ev.status) runObj.status = ev.status;
-            syncLiveDom();
-          } else if (ev.type === 'step' && ev.step) {
-            runObj.tasks.forEach((s) => { s.done = true; });
-            runObj.tasks.push(ev.step);
-            if (ev.status) runObj.status = ev.status;
-            syncLiveDom();
-          } else if (ev.type === 'delta') {
-            if (!runObj.text) pushLiveTask('Skriver svar til dig', 'Skriver svar...', '✍️');
-            runObj.text += ev.text;
-            runObj.status = 'Skriver svar...';
-            syncLiveDom();
-          } else if (ev.type === 'tool') {
-            // Håndteres allerede af structured 'step'-event hvis sendt
-            if (!runObj.tasks.some((s) => !s.done && s.name === ev.tool?.name)) {
-              pushLiveTask(ev.tool.name, `Kører ${ev.tool.name}...`, '🔧', (ev.tool.input || '').slice(0, 140));
-            }
-          } else if (ev.type === 'thinking') {
-            runObj.thinking = ((runObj.thinking || '') + (ev.text || '')).slice(-4000);
-            runObj.status = 'Tænker...';
+          if (applyEvent(runObj, ev)) {
             syncLiveDom();
           } else if (ev.type === 'received') {
             lost = true;
@@ -1236,14 +1037,16 @@
           } else if (ev.type === 'error' && ev.code === 'refused') {
             refused = ev.message;
           } else if (ev.type === 'error') {
-            runObj.text += `\n\n⚠️ ${ev.message}`;
+            addText(runObj, `\n\n⚠️ ${ev.message}`);
             syncLiveDom();
           } else if (ev.type === 'done') {
+            if (chatState.activeChatId === runChatId) await window.__story.finish();
             delete chatState.activeRuns[runChatId];
             if (window.__notifyTaskDone) window.__notifyTaskDone(ev.title || chatState.activeChat?.title, runChatId);
             if (chatState.activeChatId === runChatId) {
               await window.__openChat(runChatId, true);
             }
+            ended = true;
             await loadChats();
           }
         }
@@ -1272,14 +1075,9 @@
       return;
     }
     {
-      if (chatState.activeRuns[runChatId] && chatState.activeChatId === runChatId) {
-        // Sluttede uden et færdigt svar (stoppet eller fejl): kortet må ikke se ud, som om der stadig arbejdes.
-        $('live-act-card')?.classList.add('stopped');
-        if ($('live-status')) $('live-status').textContent = 'Stoppet';
-      }
-      delete chatState.activeRuns[runChatId];
-      // Hent det halve svar, som hubben har gemt, så samtalen straks ser færdig ud.
-      if (ac.userStopped && chatState.activeChatId === runChatId) await window.__openChat(runChatId, true).catch(() => {});
+      // Sluttede uden et færdigt svar (stoppet eller fejl): hent det, hubben nåede at gemme.
+      const cutOff = delete chatState.activeRuns[runChatId] && !busy && !refused;
+      if (cutOff && chatState.activeChatId === runChatId && !ended) await window.__openChat(runChatId, true).catch(() => {});
       chatState.streamingChats.delete(runChatId);
       if (chatState.abortByChat[runChatId] === ac) {
         delete chatState.abortByChat[runChatId];
@@ -1289,29 +1087,96 @@
       if (busy || refused) {
         // Beskeden blev ikke modtaget. Læg den tilbage, så den ikke går tabt.
         takeBack();
-        const input = $('chat-input');
-        if (refused) {
-          // Den bliver afvist igen, så den må ikke i køen. Den lægges i feltet foran det, der ellers er skrevet.
-          const both = (now) => [prompt, now].filter((t) => t && t.trim()).join('\n\n');
-          if (chatState.activeChatId === runChatId && input) {
-            input.value = both(input.value);
-            chatState.attachments = [...attachments, ...chatState.attachments];
-            renderAttachments();
-          } else {
-            chatState.draftsByChat[runChatId] = both(chatState.draftsByChat[runChatId]);
-            chatState.attachmentsByChat[runChatId] = [...attachments, ...(chatState.attachmentsByChat[runChatId] || [])];
-          }
-        } else {
-          getChatQueue(runChatId).unshift({ ...payload, messageId });
-        }
+        // Afvist: tilbage i feltet. Optaget af et andet svar: i køen.
+        if (refused) giveBack(runChatId, payload);
+        else await enqueue(runChatId, { ...payload, messageId }, true);
         if (chatState.activeChatId === runChatId) renderMessages();
         renderQueue();
         renderChatThreads();
         if (refused) alert(`Beskeden blev ikke sendt: ${refused}`);
-        return; // en optaget samtale prøves igen af synkroniseringen, når den er ledig
+        return;
       }
-      sendNext(runChatId);
+      pollSoon(); // ligger der en besked i kø, er hubben allerede i gang med den
     }
+  }
+
+  function addText(run, text) {
+    const last = run.parts[run.parts.length - 1];
+    if (last?.t === 'text') last.text += text;
+    else if (text.trim()) run.parts.push({ t: 'text', text: text.replace(/^\n+/, '') });
+  }
+
+  // Det, hubben fortæller om et svar, mens det bliver til.
+  function applyEvent(run, ev) {
+    if (ev.type === 'part') {
+      run.parts[ev.at] = ev.part;
+      run.status = ev.status || run.status;
+    } else if (ev.type === 'delta') {
+      addText(run, ev.text);
+      run.status = 'Skriver';
+    } else if (ev.type === 'thinking') {
+      run.status = 'Tænker';
+    } else if (ev.type === 'phases' && ev.status) {
+      run.status = ev.status === 'Analyserer opgave...' ? 'Tænker' : ev.status;
+    } else if (ev.type === 'start' && ev.switched_provider) {
+      run.status = 'Læser samtalen igennem';
+    } else return false;
+    return true;
+  }
+
+  function syncLive(cid, run) {
+    if (chatState.activeChatId !== cid) return;
+    const row = $('live-run-row');
+    if (row?.__run === run) window.__story.paintLive(row, run);
+    else renderMessages();
+  }
+
+  const runFrom = (r) => ({
+    provider: r.provider, model: r.model, mode: r.mode || 'auto', surface: r.surface, external: !!r.external,
+    startedAt: (r.started_at || (Date.now() / 1000)) * 1000, status: r.status === 'Analyserer opgave...' ? 'Tænker' : r.status || 'Arbejder', thinking: r.thinking || '',
+    parts: r.parts?.length ? r.parts : (r.partial_text ? [{ t: 'text', text: r.partial_text }] : []), instant: true,
+  });
+
+  // Følger et svar, som siden ikke selv har sendt: fra køen, fra en anden enhed eller fra før siden blev åbnet.
+  let following = null;
+  async function followRun(cid) {
+    if (following?.cid === cid || chatState.streamingChats.has(cid)) return;
+    following?.ac.abort();
+    const mine = following = { cid, ac: new AbortController() };
+    let run = null;
+    try {
+      const res = await fetch(`/api/chats/${cid}/stream`, { credentials: 'same-origin', signal: mine.ac.signal });
+      if (!res.ok) return;
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done || following !== mine) break;
+        buf += decoder.decode(value, { stream: true });
+        const chunks = buf.split('\n\n');
+        buf = chunks.pop() || '';
+        for (const chunk of chunks) {
+          if (!chunk.startsWith('data:')) continue;
+          const ev = JSON.parse(chunk.slice(5));
+          if (ev.type === 'snapshot') {
+            run = chatState.activeRuns[cid] = Object.assign(chatState.activeRuns[cid] || {}, runFrom(ev.run));
+            syncLive(cid, run);
+          } else if (run && applyEvent(run, ev)) syncLive(cid, run);
+        }
+      }
+      if (following === mine && chatState.activeChatId === cid) await window.__story.finish();
+    } catch {} finally {
+      if (following === mine) following = null;
+      mine.ac.abort();
+    }
+    if (run && chatState.activeChatId === cid && !mine.left) {
+      delete chatState.activeRuns[cid];
+      await window.__openChat(cid, true).catch(pollSoon);
+    }
+  }
+  function leaveRun(cid) {
+    if (following && following.cid !== cid) { following.left = true; following.ac.abort(); following = null; }
   }
 
   // Venter, til hubben svarer igen, og fortæller, om beskeden nåede frem. Så sendes den hverken to gange eller slet ikke.
@@ -1344,6 +1209,17 @@
       slowSync();
     }
   }
+
+  // Prøver det seneste spørgsmål igen efter en fejl.
+  window.__retry = () => {
+    const asked = [...(chatState.activeChat?.messages || [])].reverse().find((m) => m.role === 'user');
+    const cid = chatState.activeChatId;
+    if (!asked || isChatBusy(cid)) return;
+    sendMessagePayload({
+      chatId: cid, prompt: asked.content, provider: $('chat-provider').value, model: $('chat-model').value, effort: $('chat-effort').value, mode: $('chat-mode')?.value || 'auto',
+      surface, cwd: $('chat-cwd').value, skill_ids: (asked.skills || []).map((s) => s.id), attachments: asked.attachments || [],
+    });
+  };
 
   async function stopMessage(targetChatId) {
     const cid = (typeof targetChatId === 'string' && targetChatId) ? targetChatId : chatState.activeChatId;
@@ -1459,15 +1335,6 @@
     return `${(n / (1024 * 1024)).toFixed(1)} MB`;
   }
 
-  window.__openLightbox = (url) => {
-    const lb = $('img-lightbox');
-    const img = $('img-lightbox-el');
-    if (lb && img) {
-      img.src = url;
-      lb.classList.remove('hidden');
-    }
-  };
-
   function renderAttachments() {
     const bar = $('chat-att-bar');
     if (!bar) return;
@@ -1496,14 +1363,21 @@
   async function uploadFiles(fileList) {
     const files = [...(fileList || [])];
     if (!files.length) return;
-    if (!chatState.activeChatId) await createNewChat();
-    for (const f of files) {
-      const fd = new FormData();
-      fd.append('file', f, f.name || `billede_${Date.now()}.png`);
-      const res = await api(`/api/chats/${chatState.activeChatId}/upload`, { method: 'POST', body: fd });
-      chatState.attachments.push(res.attachment);
+    window.__onUpload?.(files);
+    try {
+      if (!chatState.activeChatId) await createNewChat();
+      for (const f of files) {
+        const fd = new FormData();
+        fd.append('file', f, f.name || `billede_${Date.now()}.png`);
+        const res = await api(`/api/chats/${chatState.activeChatId}/upload`, { method: 'POST', body: fd });
+        chatState.attachments.push(res.attachment);
+      }
+    } catch (err) {
+      alert(`Filen kom ikke med: ${err.message}`);
+    } finally {
+      window.__onUpload?.(null);
+      renderAttachments();
     }
-    renderAttachments();
   }
 
   // --- Init & Wiring ---
@@ -1514,8 +1388,9 @@
     if (chatState.chats.length && !chatState.activeChatId && !opening) {
       let savedId = null;
       try { savedId = localStorage.getItem('aihub_active_chat_id'); } catch {}
-      const target = (savedId && chatState.chats.some((c) => c.id === savedId)) ? savedId : chatState.chats[0].id;
-      await window.__openChat(target, true);
+      const saved = chatState.chats.find((c) => c.id === savedId);
+      if (onPhone() && !inUse(saved)) window.__closeChat();
+      else await window.__openChat((saved || chatState.chats[0]).id, true);
     } else {
       renderMessages();
     }
@@ -1907,7 +1782,7 @@
     if (!el) {
       el = document.createElement('div');
       el.id = 'voice-notice';
-      el.style.cssText = 'position:fixed;bottom:84px;right:22px;max-width:380px;z-index:1300;background:#1e293b;color:#e2e8f0;border:1px solid rgba(96,165,250,0.45);border-radius:12px;padding:10px 14px;font-size:12.5px;line-height:1.45;box-shadow:0 12px 32px rgba(0,0,0,0.45);';
+      el.style.cssText = 'position:fixed;bottom:84px;right:22px;max-width:380px;z-index:1300;background:var(--panel);color:var(--text);border:1px solid var(--border-2);border-radius:12px;padding:10px 14px;font-size:12.5px;line-height:1.45;box-shadow:0 12px 32px var(--shadow-c);';
       document.body.appendChild(el);
     }
     el.innerHTML = msg;
@@ -2008,7 +1883,7 @@
     }
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      showVoiceNotice('<strong>🔒 Mikrofon kræver HTTPS</strong><br>Åbn AI CLI Hub via <a href="https://your-ai-hub-domain" style="color:#60a5fa;text-decoration:underline;">https://your-ai-hub-domain</a> (eller <code>https://ai-hub.local</code>) for at bruge mikrofonen.', 9000);
+      showVoiceNotice('<strong>🔒 Mikrofon kræver HTTPS</strong><br>Åbn AI CLI Hub via <a href="https://ai-cli-hub.dhole-hops.ts.net" style="color:var(--link);text-decoration:underline;">https://ai-cli-hub.dhole-hops.ts.net</a> (eller <code>https://aihub.home</code>) for at bruge mikrofonen.', 9000);
       return;
     }
 
@@ -2101,8 +1976,8 @@
     // Saml lydbidder hvert 0,5 sekund så vi fanger de allerførste ord og opdaterer hurtigt live
     voiceRecorder.start(500);
     btn.textContent = '⏹';
-    btn.style.background = 'rgba(239,68,68,0.22)';
-    btn.style.borderColor = 'rgba(239,68,68,0.65)';
+    btn.style.background = 'color-mix(in srgb, var(--err) 22%, transparent)';
+    btn.style.borderColor = 'color-mix(in srgb, var(--err) 65%, transparent)';
     showVoiceNotice('<strong>🔴 Lytter (0s)...</strong> Teksten skrives live — klik <strong>⏹</strong> når du er færdig.', 0);
 
     voiceTickTimer = setInterval(() => {
@@ -2179,20 +2054,12 @@
     }
   }
 
-  // Global live timer for aktiv kørsel (virker også efter F5 / fuld refresh!)
-  setInterval(() => {
-    const cid = chatState.activeChatId;
-    const run = cid ? chatState.activeRuns[cid] : null;
-    if (!run) return;
-    const el = $('live-timer');
-    if (el) el.textContent = fmtDurationMs(Date.now() - (run.startedAt || Date.now()));
-  }, 250);
 
   // Sandt, når intet går tabt, hvis siden genindlæses: ingen kladder, filer, svar eller beskeder i kø i nogen samtale.
   window.__chatIdle = () => {
     const unsent = (c) => chatState.queuesByChat[c.id]?.length
       || (c.id !== chatState.activeChatId && (chatState.draftsByChat[c.id]?.trim() || chatState.attachmentsByChat[c.id]?.length));
-    return !$('chat-input')?.value && !chatState.attachments.length && !chatState.streamingChats.size && !chatState.chats.some(unsent)
+    return !$('chat-input')?.value && !chatState.draftsByChat[HOME]?.trim() && !chatState.attachments.length && !chatState.streamingChats.size && !chatState.chats.some(unsent)
       && document.activeElement?.closest?.('.xterm') == null;
   };
 
@@ -2214,7 +2081,8 @@
 
   // Automatisk live-synk af aktiv chat, igangværende server-proces (active_run) + samtaleliste (hvert 1,5 sek)
   let syncing = false, skipped = 0;
-  setInterval(async () => {
+  const pollSoon = () => setTimeout(poll, 60);
+  async function poll() {
     if (document.hidden || syncing) return;
     // Uden login spørges kun hvert 15. sekund.
     if (!$('login-screen').classList.contains('hidden') && ++skipped % 10) return;
@@ -2244,10 +2112,9 @@
       newChats.forEach((c) => {
         if (c.running || c.id === chatState.activeChatId || chatState.streamingChats.has(c.id)) return;
         if (chatState.activeRuns[c.id]) ended = delete chatState.activeRuns[c.id];
-        sendNext(c.id);
       });
-      const prevSig = chatState.chats.map((c) => `${c.id}:${c.updated_at}:${c.message_count}:${c.running}`).join('|');
-      const nextSig = newChats.map((c) => `${c.id}:${c.updated_at}:${c.message_count}:${c.running}`).join('|');
+      const prevSig = chatState.chats.map((c) => `${c.id}:${c.updated_at}:${c.message_count}:${c.running}:${c.queued}:${c.doing}:${c.title}`).join('|');
+      const nextSig = newChats.map((c) => `${c.id}:${c.updated_at}:${c.message_count}:${c.running}:${c.queued}:${c.doing}:${c.title}`).join('|');
       if (prevSig !== nextSig || ended) {
         chatState.chats = newChats;
         const badge = $('nav-chat-count');
@@ -2258,50 +2125,37 @@
       if (chatState.activeChatId && !chatState.streamingChats.has(chatState.activeChatId)) {
         const cid = chatState.activeChatId;
         const sent = chatState.sendCount[cid];
-        const cdata = await api(`/api/chats/${cid}`, { signal: AbortSignal.timeout(10000) });
+        const cdata = await api(`/api/chats/${cid}?have=${encodeURIComponent(chatState.sigs[cid] || '')}`, { signal: AbortSignal.timeout(10000) });
         // Er der sendt en besked eller åbnet en anden samtale imens, er svaret her forældet.
         if (chatState.activeChatId !== cid || chatState.streamingChats.has(cid) || chatState.sendCount[cid] !== sent) return;
-        const fresh = cdata.chat;
         const srvRun = cdata.active_run;
-        let runChanged = false;
-        if (srvRun) {
-          const prevRun = chatState.activeRuns[cid];
-          const nextRun = {
-            provider: srvRun.provider,
-            model: srvRun.model,
-            mode: srvRun.mode || 'auto',
-            surface: srvRun.surface,
-            startedAt: (srvRun.started_at || (Date.now() / 1000)) * 1000,
-            status: srvRun.status || 'Arbejder...',
-            thinking: srvRun.thinking || '',
-            phases: srvRun.phases || [],
-            tasks: srvRun.tasks || [],
-            text: srvRun.partial_text || '',
-          };
-          const prevTaskSig = JSON.stringify(prevRun?.phases || prevRun?.tasks || []);
-          const nextTaskSig = JSON.stringify(nextRun.phases || nextRun.tasks || []);
-          if (!prevRun || prevRun.status !== nextRun.status || prevRun.text !== nextRun.text || prevRun.thinking !== nextRun.thinking || prevTaskSig !== nextTaskSig) {
-            chatState.activeRuns[cid] = nextRun;
-            runChanged = true;
-          }
-        } else if (chatState.activeRuns[cid]) {
-          delete chatState.activeRuns[cid];
-          runChanged = true;
+        const prev = chatState.activeRuns[cid];
+        let changed = false;
+        if (cdata.chat) {
+          chatState.activeChat = cdata.chat;
+          chatState.sigs[cid] = cdata.sig;
+          chatState.lastMsgCountByChat[cid] = cdata.chat.messages?.length || 0;
+          changed = true;
         }
-        const curMsgs = chatState.activeChat?.messages || [];
-        const newMsgs = fresh?.messages || [];
-        const msgChanged =
-          curMsgs.length !== newMsgs.length ||
-          (newMsgs.length > 0 && curMsgs[curMsgs.length - 1]?.content !== newMsgs[newMsgs.length - 1]?.content);
-        if (msgChanged || runChanged) {
-          chatState.activeChat = fresh;
-          renderMessages(true);
+        if (srvRun && following?.cid !== cid) {
+          const next = runFrom(srvRun);
+          if (!prev || !!prev.external !== next.external) changed = true;
+          if (prev?.external && next.external) { changed ||= prev.status !== next.status; Object.assign(prev, next); }
+          else chatState.activeRuns[cid] = next;
+          if (!srvRun.external) followRun(cid);
+        } else if (!srvRun && prev && following?.cid !== cid) {
+          delete chatState.activeRuns[cid];
+          changed = true;
+        }
+        if (changed) {
+          renderMessages();
           syncComposerControls();
         }
-        if (!srvRun) sendNext(cid);
       }
     } catch {} finally {
       syncing = false;
     }
-  }, 1500);
+  }
+  setInterval(poll, 1500);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
 })();

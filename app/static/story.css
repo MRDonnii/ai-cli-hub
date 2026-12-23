@@ -1,0 +1,156 @@
+/* Samtalen: beskeder, arbejdstrin, det svar der er ved at blive til, og beskeder i kø. Hører sammen med story.js. */
+:where(:root) { --faint:#8f8c82; --accent:#d97757; --hover:rgba(222,220,209,.08); --active:rgba(222,220,209,.13); --serif:Georgia, serif; }
+
+.msg-row { flex:0 0 auto; display:flex; flex-direction:column; width:100%; max-width:760px; margin:0 auto; }
+.msg-row.user { align-items:flex-end; }
+.msg-row.last { min-height:var(--turn-h, 0px); }
+.msg-bubble { max-width:100%; font-size:16px; line-height:1.6; overflow-wrap:anywhere; }
+.msg-row.assistant .msg-bubble { width:100%; color:var(--text); }
+.msg-row.serif .md-body { font-family:var(--serif); font-size:17px; line-height:1.58; }
+
+/* Hvem der svarer, når det skifter */
+.msg-head { display:flex; align-items:center; gap:12px; margin-bottom:14px; font-size:13px; color:var(--faint); }
+.msg-head::before, .msg-head::after { content:""; flex:1; height:1px; background:var(--border); }
+.msg-head span { display:flex; align-items:center; gap:7px; }
+.msg-head span::before { content:""; width:6px; height:6px; border-radius:50%; background:var(--agent); }
+
+/* Det, man selv har skrevet */
+.msg-row.user .msg-bubble { max-width:85%; padding:10px 16px; border-radius:20px; background:var(--panel); color:var(--text); line-height:1.5; }
+.msg-bubble.long > .md-body { max-height:calc(1.5em * 9); overflow:hidden; mask-image:linear-gradient(#000 calc(100% - 3em), transparent); -webkit-mask-image:linear-gradient(#000 calc(100% - 3em), transparent); }
+.msg-bubble.long.all > .md-body { max-height:none; mask-image:none; -webkit-mask-image:none; }
+.more-text { display:block; min-height:36px; margin:0 0 -6px; padding:0; border:0; background:none; color:var(--muted); font-size:14px; cursor:pointer; }
+.more-text:hover { color:var(--text); }
+.msg-att-grid { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; max-width:85%; margin-bottom:8px; }
+.msg-att-img { display:block; max-width:min(240px, 100%); max-height:200px; border-radius:16px; object-fit:cover; cursor:zoom-in; }
+.msg-att-file { display:inline-flex; align-items:center; gap:8px; min-height:44px; max-width:100%; padding:0 14px 0 10px; border:1px solid var(--border); border-radius:14px; color:var(--text); font-size:14px; text-decoration:none; }
+.msg-att-file > :last-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+a.msg-att-file:hover { background:var(--hover); }
+.file-ic { display:inline-flex; color:var(--muted); }
+.file-ic svg { width:20px; height:20px; }
+.skill-tag { display:inline-block; margin:0 6px 4px 0; padding:1px 8px; border-radius:7px; background:var(--active); color:var(--muted); font-size:13px; }
+
+/* Tekst i svar */
+.md-body > :first-child { margin-top:0; }
+.md-body > :last-child { margin-bottom:0; }
+.md-body p { margin:0 0 14px; }
+.md-body :is(h1, h2, h3, h4) { margin:24px 0 8px; font-weight:600; line-height:1.35; color:var(--text); }
+.md-body h1 { font-size:1.35em; }
+.md-body h2 { font-size:1.2em; }
+.md-body :is(h3, h4) { font-size:1.06em; }
+.md-body :is(ul, ol) { margin:4px 0 14px; padding-left:24px; }
+.md-body li { margin-bottom:6px; padding-left:2px; }
+.md-body li::marker { color:var(--faint); }
+.md-body li > ul { margin:6px 0 0; }
+.md-body a { color:inherit; text-decoration:underline; text-decoration-color:var(--faint); text-underline-offset:3px; }
+.md-body a:hover { text-decoration-color:currentColor; }
+.md-body code { padding:2px 5px; border-radius:6px; background:var(--active); font-size:.86em; }
+.md-body blockquote { margin:0 0 14px; padding:2px 0 2px 16px; border-left:3px solid var(--border-2, var(--border)); color:var(--muted); }
+.md-body hr { height:0; margin:22px 0; border:0; border-top:1px solid var(--border); }
+.md-table { overflow-x:auto; margin:6px 0 16px; }
+.md-table table { border-collapse:collapse; font-size:.93em; }
+.md-table :is(th, td) { padding:8px 18px 8px 0; border-bottom:1px solid var(--border); text-align:left; vertical-align:top; }
+.md-table th { font-weight:600; }
+.code-wrap { margin:12px 0 16px; border:1px solid var(--border); border-radius:14px; background:var(--bg-2); font-family:var(--sans, inherit); }
+.code-head { display:flex; align-items:center; gap:4px; min-height:40px; padding:0 4px 0 14px; font-family:system-ui, sans-serif; font-size:13px; line-height:1; color:var(--faint); }
+.code-head span { flex:1; }
+.code-wrap { position:relative; }
+.code-head:has(> span:empty) { position:absolute; top:0; right:0; }
+.code-head:has(> span:empty) + pre { padding:11px 48px 11px 14px; }
+.code-copy { min-height:36px; padding:0 10px; border:0; border-radius:9px; background:none; color:var(--muted); font-size:13px; cursor:pointer; }
+.code-wrap pre { margin:0; padding:2px 14px 14px; overflow-x:auto; font-size:13.5px; line-height:1.55; color:var(--text); }
+.md-body pre code { padding:0; background:none; font-size:inherit; }
+
+/* Små knapper med ikon */
+:is(.code-copy, .msg-foot button).ic { display:inline-flex; align-items:center; justify-content:center; width:36px; padding:0; }
+:is(.code-copy, .msg-foot button) svg { width:18px; height:18px; }
+:is(.code-copy, .msg-foot button):hover { background:var(--hover); color:var(--text); }
+:is(.code-copy, .msg-foot button):active { transform:scale(.94); }
+:is(.code-copy, .msg-foot button).ok { color:var(--ok-text); }
+
+/* Under svaret */
+.msg-foot { display:flex; align-items:center; gap:4px; min-height:36px; margin:8px 0 0 -9px; font-size:13px; color:var(--faint); }
+.msg-foot button { height:36px; padding:0 12px; border:0; border-radius:10px; background:none; color:var(--muted); font-size:14px; cursor:pointer; }
+.msg-foot .spark { display:none; margin:0 4px 0 9px; }
+.last .msg-foot .spark { display:block; }
+.oops { display:flex; gap:12px; margin:12px 0; padding:14px 16px; border-radius:16px; background:rgba(224,108,90,.12); }
+.oops > svg { flex:none; width:20px; height:20px; margin-top:3px; color:var(--err-text); }
+.oops > .md-body { flex:1; min-width:0; font-family:inherit; font-size:15px; line-height:1.5; }
+.oops .code-wrap { margin-bottom:0; }
+
+/* Arbejdstrin: én rolig grå linje, der kan åbnes */
+.wk { margin:2px 0 10px; font-size:15px; line-height:1.4; color:var(--muted); }
+.wk summary { display:flex; align-items:center; cursor:pointer; list-style:none; -webkit-tap-highlight-color:transparent; }
+.wk summary::-webkit-details-marker { display:none; }
+.wk > summary { width:fit-content; max-width:100%; min-height:36px; gap:6px; }
+.msg-bubble > .wk:first-child { margin-top:-8px; }
+.wk > summary .wk-txt { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.wk[open] > summary { color:var(--text); }
+@media (hover:hover) { .wk summary:hover { color:var(--text); } }
+.chev { flex:none; width:16px; height:16px; color:var(--faint); transition:transform .2s cubic-bezier(.32,.72,0,1); }
+details[open] > summary > .chev { transform:rotate(90deg); }
+.wk-bad { flex:none; font-size:13px; color:var(--err-text); }
+
+/* Åbnet: en tynd linje med ikoner */
+:is(.wk-list, .turn-list) { position:relative; padding:4px 0 6px; animation:wk-in .22s cubic-bezier(.32,.72,0,1); }
+:is(.wk-list, .turn-list)::before { content:""; position:absolute; left:10px; top:14px; bottom:18px; width:1px; background:var(--border-2, var(--border)); }
+@keyframes wk-in { from { opacity:0; transform:translateY(-4px); } }
+.turn-list > .md-body { padding:6px 0 6px 34px; font-family:inherit !important; font-size:15px !important; line-height:1.5 !important; color:var(--text); }
+:is(div.wk-step, .wk-step > summary) { display:flex; align-items:flex-start; gap:8px; padding:7px 0; }
+.wk-ic { position:relative; flex:none; display:flex; width:21px; height:21px; margin-right:5px; align-items:center; justify-content:center; background:var(--bg); }
+.wk-ic svg { width:17px; height:17px; }
+.wk-step .wk-txt { flex:1; min-width:0; overflow-wrap:anywhere; }
+.wk-sub { display:block; margin-top:1px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font:12.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; color:var(--faint); }
+.wk-step :is(.wk-meta, .wk-bad) { flex:none; font-size:13px; line-height:21px; color:var(--faint); }
+.wk-step .wk-bad { color:var(--err-text); }
+.wk-ok { flex:none; display:flex; height:21px; align-items:center; }
+.wk-ok svg { width:15px; height:15px; color:var(--faint); }
+.wk-step > summary .chev { margin-top:3px; }
+.wk-body { margin:0 0 8px 34px; border-radius:12px; overflow:hidden; background:var(--bg-2); }
+.wk-body pre { max-height:280px; margin:0; padding:10px 12px; overflow:auto; overscroll-behavior:contain; white-space:pre-wrap; overflow-wrap:anywhere; font:12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color:var(--muted); }
+.wk-body pre + pre { border-top:1px solid var(--border); }
+.wk-in { color:var(--text) !important; }
+.wk-out.bad { color:var(--err-text) !important; }
+.think-body { padding:4px 0 6px 14px; border-left:1px solid var(--border-2, var(--border)); white-space:pre-wrap; color:var(--muted); }
+
+/* Det, der sker lige nu */
+.live-parts > * { margin-bottom:10px; }
+.live-parts > .live-work:empty { display:none; }
+.live-foot { display:flex; align-items:center; gap:10px; min-height:36px; margin-top:4px; font-size:15px; color:var(--muted); }
+#live-status { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#live-timer { flex:none; font-size:13px; font-variant-numeric:tabular-nums; color:var(--faint); }
+.spark { flex:none; width:22px; height:22px; color:var(--accent); }
+.spark line { transform-origin:12px 12px; }
+.spark.on .rays { transform-origin:12px 12px; animation:spark-turn 4.8s steps(24) infinite; }
+.spark.on line { animation:spark-ray 1.5s ease-in-out infinite alternate; animation-delay:calc(var(--n) * -.37s); }
+@keyframes spark-turn { to { transform:rotate(360deg); } }
+@keyframes spark-ray { from { transform:scaleY(1); } to { transform:scaleY(.74); } }
+.shine { background:linear-gradient(100deg, var(--muted) 40%, var(--text) 50%, var(--muted) 60%) 100% 0 / 260% 100%; -webkit-background-clip:text; background-clip:text; color:transparent; animation:shine 2.2s linear infinite; }
+@keyframes shine { to { background-position:-30% 0; } }
+.fresh { animation:fresh .42s ease-out both; }
+@keyframes fresh { from { opacity:0; } }
+
+/* I kø */
+.msg-row.queued + .queued { margin-top:-12px; }
+.msg-row.queued .msg-bubble { background:none; box-shadow:inset 0 0 0 1px var(--border-2, var(--border)); color:var(--muted); }
+.msg-row.queued :is(.msg-att-img, .msg-att-file) { opacity:.6; }
+.q-foot { display:flex; align-items:center; justify-content:flex-end; flex-wrap:wrap; margin:0 4px 0 0; font-size:13px; color:var(--faint); }
+.q-foot button { min-height:36px; padding:0 9px; border:0; border-radius:9px; background:none; color:var(--muted); font-size:14px; cursor:pointer; }
+.q-foot button:hover { background:var(--hover); color:var(--text); }
+.q-foot span { margin-right:4px; }
+.q-bad { color:var(--err-text); }
+
+/* Pilen ned til det nyeste. Prikken betyder, at der stadig svares. */
+.shell .sh-away .sh-down { display:inline-flex; position:absolute; z-index:16; left:50%; bottom:calc(var(--composer-h, 70px) + 12px); width:44px; height:44px; margin-left:-22px; border:1px solid var(--border); border-radius:50%; background:var(--panel); color:var(--text); box-shadow:0 4px 16px rgba(0,0,0,.35); animation:wk-in .2s ease-out; }
+.sh-away:has(#chat-stop-btn:not(.hidden)) .sh-down::after { content:""; position:absolute; top:1px; right:1px; width:10px; height:10px; border-radius:50%; background:var(--accent); }
+
+@media (pointer:coarse) {
+  .wk > summary, .msg-foot, .live-foot { min-height:44px; }
+  :is(div.wk-step, .wk-step > summary) { padding:11px 0; }
+  .q-foot button, .code-copy, .msg-foot button { min-height:44px; }
+  .code-copy.ic, .msg-foot button.ic { width:44px; }
+  .msg-foot { margin-left:-13px; }
+  .msg-foot .spark { margin-left:13px; }
+}
+@media (prefers-reduced-motion:reduce) {
+  .shine { background:none; color:inherit; }
+}

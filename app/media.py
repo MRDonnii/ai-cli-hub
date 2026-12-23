@@ -2,10 +2,14 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 import os
+import struct
 import urllib.request
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
@@ -48,7 +52,7 @@ def _hidden_ok(parts: tuple[str, ...]) -> bool:
     return True
 
 
-def locate(name: str, cwd: str = "") -> Path | None:
+def locate(name: str, cwd: str = "", kinds: dict[str, str] = KINDS) -> Path | None:
     """Den rigtige fil bag et navn fra et svar, eller None hvis den ikke findes eller ikke må vises."""
     if not name or len(name) > 1000 or "\x00" in name:
         return None
@@ -62,7 +66,7 @@ def locate(name: str, cwd: str = "") -> Path | None:
         return None
     try:
         path = path.resolve(strict=True)
-        if path.suffix.lower() not in KINDS or not path.is_file() or path.stat().st_size > MAX_SIZE:
+        if path.suffix.lower() not in kinds or not path.is_file() or path.stat().st_size > MAX_SIZE:
             return None
         for root in _roots():
             root = root.resolve()
@@ -73,9 +77,48 @@ def locate(name: str, cwd: str = "") -> Path | None:
     return None
 
 
+def _pixels(path: Path) -> tuple[int, int] | None:
+    """Et billedes mål læst i filens hoved, så siden kan holde pladsen fri, mens det hentes."""
+    try:
+        with path.open("rb") as f:
+            head = f.read(256 * 1024)
+        if head.startswith(b"\x89PNG"):
+            return struct.unpack(">II", head[16:24])
+        if head.startswith(b"GIF8"):
+            return struct.unpack("<HH", head[6:10])
+        if head[8:15] == b"WEBPVP8":
+            if head[15:16] == b"X":
+                return 1 + int.from_bytes(head[24:27], "little"), 1 + int.from_bytes(head[27:30], "little")
+            if head[15:16] == b"L":
+                bits = int.from_bytes(head[21:25], "little")
+                return 1 + (bits & 0x3FFF), 1 + (bits >> 14 & 0x3FFF)
+            return tuple(n & 0x3FFF for n in struct.unpack("<HH", head[26:30]))
+        if head.startswith(b"\xff\xd8"):
+            at, turned = 2, False
+            while at + 9 < len(head) and head[at] == 0xFF:
+                mark, length = head[at + 1], int.from_bytes(head[at + 2:at + 4], "big")
+                if 0xC0 <= mark <= 0xCF and mark not in (0xC4, 0xC8, 0xCC):
+                    h, w = struct.unpack(">HH", head[at + 5:at + 9])
+                    return (h, w) if turned else (w, h)
+                if mark == 0xE1:  # telefonbilleder gemmes ofte liggende med besked om at dreje dem
+                    block = head[at + 4:at + 2 + length]
+                    for tag, byte in ((b"\x01\x12\x00\x03\x00\x00\x00\x01", 9), (b"\x12\x01\x03\x00\x01\x00\x00\x00", 8)):
+                        hit = block.find(tag)
+                        if hit >= 0:
+                            turned = block[hit + byte:hit + byte + 1] in (b"\x05", b"\x06", b"\x07", b"\x08")
+                at += 2 + length
+    except (OSError, struct.error):
+        pass
+    return None
+
+
 def describe(path: Path) -> dict[str, Any]:
     st = path.stat()
-    return {"path": str(path), "name": path.name, "kind": KINDS[path.suffix.lower()], "size": st.st_size, "mtime": int(st.st_mtime)}
+    found = {"path": str(path), "name": path.name, "kind": KINDS.get(path.suffix.lower(), "text"), "size": st.st_size, "mtime": int(st.st_mtime)}
+    size = _pixels(path) if found["kind"] == "image" else None
+    if size and all(size):
+        found["w"], found["h"] = size
+    return found
 
 
 def generated(provider: str, session_id: str | None, since: float) -> list[dict[str, Any]]:
@@ -97,6 +140,33 @@ def generated(provider: str, session_id: str | None, since: float) -> list[dict[
             except OSError:
                 continue
     return sorted(found, key=lambda f: f["mtime"])[-12:]
+
+
+PICTURES = DATA_DIR / "uploads" / "fra-appen"
+
+
+def pictures(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Billeder, brugeren har sendt i Claude-appen. De ligger inde i samtalefilen og gemmes her, så siden kan vise dem."""
+    found = []
+    for b in blocks:
+        src = b.get("source") if b.get("type") == "image" else None
+        if not isinstance(src, dict) or src.get("type") != "base64":
+            continue
+        ext = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}.get(str(src.get("media_type")))
+        data = str(src.get("data") or "")
+        if not ext or not data:
+            continue
+        file = PICTURES / f"{hashlib.sha256(data.encode()).hexdigest()[:24]}{ext}"
+        try:
+            if not file.exists():
+                file.parent.mkdir(parents=True, exist_ok=True)
+                tmp = file.with_suffix(".tmp")
+                tmp.write_bytes(base64.b64decode(data))
+                tmp.replace(file)
+        except (OSError, ValueError):
+            continue
+        found.append({"name": f"Billede{ext}", "path": str(file), "is_image": True, "size": file.stat().st_size, "url": f"/api/media/file?path={quote(str(file))}"})
+    return found
 
 
 class ResolveBody(BaseModel):

@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, AsyncGenerator
 
 from app import media
-from app import claude_live, handover, ollama_manager, plain_text
+from app import claude_live, flow, handover, ollama_manager, plain_text, push
 from app.ollama_chat import OllamaError
 from app.skills_manager import resolve_skills_for_prompt
 
@@ -211,6 +211,27 @@ def _classify_tool_step(name: str, detail: str = "") -> tuple[str, str, str]:
     if any(k in low for k in ("update_steps", "todowrite", "todo", "plan")):
         return ("📋", "Opdaterer plan", "Opdaterer arbejdsgang...")
     return ("🔧", detail or name or "Værktøj", f"Kører {detail or name or 'værktøj'}...")
+
+
+def _codex_name(item: dict[str, Any]) -> str:
+    if item.get("type") == "mcp_tool_call":
+        return f"mcp__{item.get('server') or ''}__{item.get('tool') or ''}"
+    return str(item.get("type") or "")
+
+
+def _codex_input(item: dict[str, Any]) -> Any:
+    kind = item.get("type")
+    if kind == "command_execution":
+        # Codex pakker kommandoen ind i en skal, fx: bash -lc 'ls'
+        cmd = str(item.get("command") or "")
+        inner = re.match(r"^\S*(?:bash|sh|zsh) -l?c (['\"])(.*)\1$", cmd, re.S)
+        return {"command": inner.group(2) if inner else cmd}
+    if kind == "file_change":
+        paths = [str(c.get("path")) for c in item.get("changes") or [] if isinstance(c, dict) and c.get("path")]
+        return {"path": paths[0] if len(paths) == 1 else ", ".join(p.rsplit("/", 1)[-1] for p in paths) or item.get("path")}
+    if kind == "mcp_tool_call":
+        return item.get("arguments") if isinstance(item.get("arguments"), dict) else {}
+    return {"query": item.get("query")}
 
 
 def _classify_phase(name: str, detail: str = "") -> tuple[str, str, str]:
@@ -749,9 +770,39 @@ def save_changes(chat_id: str, changes: dict[str, Any]) -> dict[str, Any] | None
 _LIST_CACHE: dict[str, tuple[int, int, dict[str, Any]]] = {}
 
 
+def _preview(chat: dict[str, Any]) -> str:
+    """Den seneste linje i samtalen, til listen."""
+    for m in reversed(chat.get("messages") or []):
+        text = " ".join(re.sub(r"```.*?```|[*#`>|]", " ", str(m.get("content") or "")[:2000], flags=re.S).split())
+        if text:
+            return ("Dig: " if m.get("role") == "user" else "") + text[:110]
+    return ""
+
+
+def _question(chat: dict[str, Any]) -> str:
+    """Det spørgsmål, agenten sluttede med, og som brugeren ikke har svaret på endnu."""
+    last = next(iter((chat.get("messages") or [])[-1:]), {})
+    if last.get("role") != "assistant":
+        return ""
+    text = re.sub(r"[*_`]", "", str(last.get("content") or "")[-600:]).strip()
+    if not text.endswith("?"):
+        return ""
+    return re.split(r"(?<=[.!?:])\s+", text.splitlines()[-1].lstrip("-> #"))[-1][:160]
+
+
+def run_doing(run: dict[str, Any]) -> str:
+    """Det, der sker lige nu i et svar."""
+    for part in reversed(run.get("parts") or []):
+        for step in reversed(part.get("steps") or []):
+            if not step.get("done"):
+                return step.get("now") or step["label"]
+    return str(run.get("status") or "")
+
+
 def list_chats() -> list[dict[str, Any]]:
     CHATS_DIR.mkdir(parents=True, exist_ok=True)
     items: list[dict[str, Any]] = []
+    elsewhere = claude_live.working_elsewhere()
     for f in CHATS_DIR.glob("*.json"):
         try:
             st = f.stat()
@@ -773,12 +824,21 @@ def list_chats() -> list[dict[str, Any]]:
                     "sync_hidden": bool(c.get("sync_hidden")),
                     "app_url": (c.get("app") or {}).get("url", ""),
                     "app_mine": bool((c.get("app") or {}).get("mine")),
+                    "queued": len(c.get("queue") or []),
+                    "sids": [*(c.get("provider_sessions") or {}).values(), str(c.get("imported_uid") or "").rsplit(":", 1)[-1]],
+                    "preview": _preview(c),
+                    "question": _question(c),
                 })
         except Exception:
             continue
         if hit[2]["sync_hidden"]:
             continue
-        items.append({**hit[2], "running": is_running(hit[2]["id"])})
+        item = {k: v for k, v in hit[2].items() if k != "sids"}
+        run = _ACTIVE_RUNS.get(item["id"])
+        there = next((s for s in hit[2]["sids"] if s in elsewhere), None)
+        item["running"] = is_running(item["id"]) or bool(there)
+        item["doing"] = run_doing(run) if run else ""
+        items.append(item)
     items.sort(key=lambda x: x["updated_at"], reverse=True)
     return items
 
@@ -1130,6 +1190,7 @@ async def stream_chat_turn(
     now = int(time.time())
     user_msg = {
         "id": secrets.token_hex(4),
+        "mid": message_id or "",
         "role": "user",
         "content": raw_prompt.strip(),
         "skills": [{"id": s["id"], "slug": s["slug"], "name": s["name"]} for s in applied_skills],
@@ -1334,7 +1395,10 @@ async def stream_chat_turn(
             "duration_ms": None,
         }],
         "partial_text": "",
+        "parts": [],
     }
+    story = flow.Flow()
+    run_state["parts"] = story.parts
     _ACTIVE_RUNS[chat_id] = run_state
 
     sub_q: asyncio.Queue[str | None] = asyncio.Queue()
@@ -1402,6 +1466,13 @@ async def stream_chat_turn(
         _broadcast({"type": "phases", "phases": run_state["phases"], "step": step, "status": run_state["status"]})
         return step
 
+    def _show_part(at: int | None, status: str = "") -> None:
+        """Sender den del af forløbet, der er ny eller ændret."""
+        if status:
+            run_state["status"] = status
+        if at is not None:
+            _broadcast({"type": "part", "at": at, "part": story.parts[at], "status": run_state["status"]})
+
     def _persist_session_id(sid: str | None) -> None:
         if not sid:
             return
@@ -1429,7 +1500,7 @@ async def stream_chat_turn(
                 run_state["status"] = text
                 _broadcast({"type": "phases", "phases": run_state["phases"], "status": text})
 
-        def _save_answer() -> tuple[dict[str, Any], dict[str, Any]]:
+        def _save_answer(stopped: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
             _finish_open_steps(close_phases=True)
             asst_msg = {
                 "id": secrets.token_hex(4),
@@ -1442,6 +1513,7 @@ async def stream_chat_turn(
                 "tools": tools_log,
                 "steps": run_state["tasks"],
                 "phases": run_state["phases"],
+                "parts": story.saved(),
                 "thinking": "".join(thinking_parts).strip()[:4000],
                 "duration_ms": int((time.time() - t0) * 1000),
                 "usage": usage_info,
@@ -1450,6 +1522,8 @@ async def stream_chat_turn(
             made = media.generated(active_provider, new_session_id, t0)
             if made:
                 asst_msg["media"] = made
+            if stopped:
+                asst_msg["stopped"] = True
             chat["messages"].append(asst_msg)
             chat["last_provider"] = active_provider
             chat["last_surface"] = active_surface
@@ -1520,11 +1594,29 @@ async def stream_chat_turn(
                         _persist_session_id(new_session_id)
                         used_model = ev.get("model") or used_model
                         _broadcast({"type": "meta", "model": used_model, "session_id": new_session_id})
+                    elif ev.get("parent_tool_use_id"):
+                        for blk in (ev.get("message") or {}).get("content") or [] if etype == "assistant" else ():
+                            if isinstance(blk, dict) and blk.get("type") == "tool_use":
+                                _show_part(story.helper(ev["parent_tool_use_id"], str(blk.get("name")), blk.get("input")))
+                    elif etype == "user":
+                        found = (ev.get("message") or {}).get("content")
+                        for blk in found if isinstance(found, list) else ():
+                            if isinstance(blk, dict) and blk.get("type") == "tool_result":
+                                _show_part(story.end(str(blk.get("tool_use_id")), blk.get("content"), bool(blk.get("is_error"))), "Tænker...")
                     elif etype == "stream_event":
                         inner = ev.get("event") or {}
                         delta = inner.get("delta") or {}
-                        if delta.get("type") == "text_delta" and delta.get("text"):
+                        opened = inner.get("content_block") or {}
+                        if opened.get("type") == "text" and full_text and not full_text.endswith("\n"):
+                            # Et nyt afsnit. Uden luft imellem ville de to tekster løbe sammen.
+                            full_text += "\n\n"
+                            story.text("\n\n")
+                            _broadcast({"type": "delta", "text": "\n\n"})
+                        elif opened.get("type") == "tool_use":
+                            _show_part(story.begin(str(opened.get("id")), str(opened.get("name"))), "Arbejder...")
+                        elif delta.get("type") == "text_delta" and delta.get("text"):
                             chunk = delta["text"]
+                            story.text(chunk)
                             if not full_text:
                                 _push_run_task("Skriver svar til dig", "Skriver svar...", icon="✍️", name="Svar")
                             full_text += chunk
@@ -1548,15 +1640,18 @@ async def stream_chat_turn(
                                 tools_log.append(titem)
                                 icon, cat_label, st_txt = _classify_tool_step(tname, tinp)
                                 _push_run_task(cat_label, st_txt, icon=icon, name=tname, detail=tinp[:140])
+                                _show_part(story.begin(str(blk.get("id") or ""), tname, blk.get("input")))
                                 _broadcast({"type": "tool", "tool": titem})
                             elif btype == "text" and blk.get("text") and not full_text:
                                 full_text = blk["text"]
+                                story.text(full_text)
                                 run_state["partial_text"] = full_text[-12000:]
                                 _broadcast({"type": "delta", "text": full_text})
                     elif etype == "result":
                         new_session_id = ev.get("session_id") or new_session_id
                         if ev.get("result") and not full_text:
                             full_text = ev["result"]
+                            story.text(full_text)
                             run_state["partial_text"] = full_text[-12000:]
                             _broadcast({"type": "delta", "text": full_text})
                         usage_info = ev.get("usage") or {}
@@ -1578,11 +1673,13 @@ async def stream_chat_turn(
                         if not full_text:
                             _push_run_task("Skriver svar til dig", "Skriver svar...", icon="✍️", name="Svar")
                         full_text += ev["text"]
+                        story.text(ev["text"])
                         run_state["partial_text"] = full_text[-12000:]
                         _broadcast({"type": "delta", "text": ev["text"]})
                     elif etype == "result":
                         usage_info = ev.get("usage") or {}
                         if ev.get("cut"):
+                            story.text("\n\n*Svaret stoppede her, fordi modellen ikke kan huske mere. Vælg en længere hukommelse under Konti og login.*")
                             full_text += "\n\n*Svaret stoppede her, fordi modellen ikke kan huske mere. Vælg en længere hukommelse under Konti og login.*"
 
                 # --- CODEX EXEC --JSON PARSER ---
@@ -1602,6 +1699,7 @@ async def stream_chat_turn(
                             if full_text and not full_text.endswith("\n"):
                                 chunk = "\n\n" + chunk
                             full_text += chunk
+                            story.text(chunk)
                             run_state["partial_text"] = full_text[-12000:]
                             _broadcast({"type": "delta", "text": chunk})
                         elif itype == "reasoning" and item.get("text"):
@@ -1616,9 +1714,14 @@ async def stream_chat_turn(
                             tools_log.append(titem)
                             icon, cat_label, st_txt = _classify_tool_step(itype, detail)
                             _push_run_task(cat_label, st_txt, icon=icon, name=itype, detail=detail[:140])
+                            _show_part(story.begin(str(item.get("id") or ""), _codex_name(item), _codex_input(item)))
                             _broadcast({"type": "tool", "tool": titem})
                         elif etype == "item.completed" and itype in ("command_execution", "mcp_tool_call", "file_change", "web_search"):
                             _finish_open_steps()
+                            key = str(item.get("id") or "")
+                            story.begin(key, _codex_name(item), _codex_input(item))
+                            failed = item.get("exit_code") not in (None, 0) or item.get("status") == "failed"
+                            _show_part(story.end(key, item.get("aggregated_output"), failed), "Tænker...")
                     elif etype == "turn.completed":
                         usage_info = ev.get("usage") or {}
 
@@ -1638,6 +1741,7 @@ async def stream_chat_turn(
                             if not full_text:
                                 _push_run_task("Skriver svar til dig", "Skriver svar...", icon="✍️", name="Svar")
                             full_text += chunk
+                            story.text(chunk)
                             run_state["partial_text"] = full_text[-12000:]
                             _broadcast({"type": "delta", "text": chunk})
                         elif stype in ("thought", "thinking") and su.get("text_delta"):
@@ -1647,20 +1751,27 @@ async def stream_chat_turn(
                             run_state["status"] = "Tænker..."
                             _broadcast({"type": "thinking", "text": tchunk})
                         elif stype not in ("user_input", "agent_response", "thought", "thinking", ""):
+                            info = su.get("tool_info") or {}
+                            tool = str(su.get("tool_name") or info.get("name") or stype)
                             detail = str(su.get("title") or su.get("tool_name") or su.get("summary") or "")[:300]
+                            agy_step = str(su.get("step_index", ""))
                             if sstate == "ACTIVE":
                                 titem = {"name": stype, "input": detail}
                                 tools_log.append(titem)
                                 icon, cat_label, st_txt = _classify_tool_step(stype, detail)
                                 _push_run_task(detail or cat_label, st_txt, icon=icon, name=stype, detail=detail[:140])
+                                _show_part(story.begin(agy_step, tool, info.get("parameters") or detail))
                                 _broadcast({"type": "tool", "tool": titem})
                             elif sstate in ("DONE", "COMPLETED", "ERROR", "FAILED"):
                                 _finish_open_steps()
+                                out = re.sub(r"^Command exited with code \d+\.\s*Command output:\s*", "", str(info.get("output") or ""))
+                                _show_part(story.end(agy_step, out, sstate in ("ERROR", "FAILED")), "Tænker...")
                     elif ename == "result":
                         res = ev.get("result") or {}
                         new_session_id = res.get("conversation_id") or new_session_id
                         if res.get("response") and not full_text:
                             full_text = res["response"]
+                            story.text(full_text)
                             run_state["partial_text"] = full_text[-12000:]
                             _broadcast({"type": "delta", "text": full_text})
                         usage_info = res.get("usage") or {}
@@ -1676,27 +1787,37 @@ async def stream_chat_turn(
                 note_txt = f"⚠️ {''.join(stderr_lines).strip() or 'Ollama svarede ikke.'}"
                 note_txt = f"\n\n{note_txt}" if full_text else note_txt
                 full_text += note_txt
+                story.text(note_txt)
                 _broadcast({"type": "delta", "text": note_txt})
             elif not full_text and rc != 0:
                 err_txt = "".join(stderr_lines)[-1500:].strip() or f"CLI afsluttede med kode {rc}"
-                full_text = f"⚠️ Fejl fra {active_provider}:\n```\n{err_txt}\n```"
+                full_text = f"⚠️ {_provider(active_provider).get('name') or 'Agenten'} svarede med en fejl:\n```\n{err_txt}\n```"
+                story.text(full_text)
                 _broadcast({"type": "delta", "text": full_text})
+
+            elif rc > 0 and stderr_lines:
+                note_txt = f"\n\n⚠️ Svaret blev afbrudt:\n```\n{''.join(stderr_lines)[-1500:].strip()}\n```"
+                full_text += note_txt
+                story.text(note_txt)
+                _broadcast({"type": "delta", "text": note_txt})
 
             if is_chat and not full_text and rc == 0:
                 full_text = "Der kom intet svar. Skulle der bruges en fil eller et system, så skift til Agent under skrivefeltet."
+                story.text(full_text)
                 _broadcast({"type": "delta", "text": full_text})
 
             asst_msg, saved = _save_answer()
             _broadcast({"type": "done", "message": asst_msg, "title": saved["title"]})
+            push.answer_done(chat_id, saved["title"], asst_msg, failed=rc > 0)
         except asyncio.CancelledError:
             if proc and proc.returncode is None:
                 try:
                     proc.terminate()
                 except Exception:
                     pass
-            if full_text:  # det, der nåede at komme, må ikke gå tabt
-                full_text += "\n\n*Stoppet.*"
-                _save_answer()
+            # Det, der nåede at komme, må ikke gå tabt.
+            full_text = f"{full_text}\n\n*Stoppet.*".strip()
+            _save_answer(stopped=True)
             raise
         except Exception as exc:
             message = str(exc)
@@ -1706,6 +1827,11 @@ async def stream_chat_turn(
                 elif not shutil.which(cmd[0], path=env.get("PATH")):
                     message = f"Programmet {os.path.basename(cmd[0])} er ikke installeret i hubben. Det skal installeres, før denne agent kan bruges."
             _broadcast({"type": "error", "message": message})
+            # Gemmes også, ellers forsvinder fejlen, når samtalen hentes igen.
+            full_text = f"{full_text}\n\n⚠️ {message}".strip()
+            story.text(f"\n\n⚠️ {message}")
+            _save_answer()
+            push.answer_done(chat_id, chat.get("title", ""), {"content": message}, failed=True)
         finally:
             _RUNNING_PROCS.pop(chat_id, None)
             _ACTIVE_RUNS.pop(chat_id, None)
@@ -1717,14 +1843,34 @@ async def stream_chat_turn(
 
     try:
         yield start_event
+        async for chunk in _listen(chat_id, sub_q):
+            yield chunk
+    except asyncio.CancelledError:
+        # Browseren lukkede eller trykkede F5 — lad baggrundsopgaven fortsætte uforstyrret!
+        return
+
+
+async def follow_run(chat_id: str) -> AsyncGenerator[str, None]:
+    """Følger et svar, der allerede er i gang: først det, der er sket, og så resten direkte."""
+    run = _ACTIVE_RUNS.get(chat_id)
+    if run is None:
+        yield f"data: {json.dumps({'type': 'idle'})}\n\n"
+        return
+    sub_q: asyncio.Queue[str | None] = asyncio.Queue()
+    _RUN_SUBSCRIBERS.setdefault(chat_id, []).append(sub_q)
+    snapshot = json.dumps({"type": "snapshot", "run": run})
+    yield f"data: {snapshot}\n\n"
+    async for chunk in _listen(chat_id, sub_q):
+        yield chunk
+
+
+async def _listen(chat_id: str, sub_q: asyncio.Queue[str | None]) -> AsyncGenerator[str, None]:
+    try:
         while True:
             chunk = await sub_q.get()
             if chunk is None:
                 break
             yield chunk
-    except asyncio.CancelledError:
-        # Browseren lukkede eller trykkede F5 — lad baggrundsopgaven fortsætte uforstyrret!
-        return
     finally:
         subs = _RUN_SUBSCRIBERS.get(chat_id)
         if subs and sub_q in subs:
@@ -1852,4 +1998,5 @@ async def stream_team_turn(
             _append_message(chat_id, msg)
             yield f"data: {json.dumps({'type': 'agent_done', 'index': idx, 'message': msg})}\n\n"
 
+    push.answer_done(chat_id, chat["title"], {"content": "Agenterne er færdige", "duration_ms": push.LONG_ENOUGH * 1000})
     yield f"data: {json.dumps({'type': 'team_done'})}\n\n"

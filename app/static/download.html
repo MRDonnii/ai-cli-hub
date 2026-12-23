@@ -4,22 +4,24 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Hent AI CLI Hub</title>
-<link rel="icon" type="image/png" href="/static/icon-192.png">
+<link rel="icon" type="image/png" href="/static/icon-192.png?v=4140">
+<script>try { const v = localStorage.getItem('aihub_tema'); if (v === 'light' || (v === 'auto' && matchMedia('(prefers-color-scheme: light)').matches)) document.documentElement.dataset.theme = 'light'; } catch {}</script>
 <style>
-  :root { color-scheme:dark; --bg:#212225; --panel:#292a2d; --line:#3a3b40; --text:#ececee; --muted:#a6a8ae; }
+  :root { color-scheme:dark; --bg:#262624; --line:rgba(222,220,209,.15); --text:#faf9f5; --muted:#b9b6ab; }
+  :root[data-theme="light"] { color-scheme:light; --bg:#faf9f5; --line:rgba(31,30,29,.15); --text:#141413; --muted:#5e5d58; }
   * { box-sizing:border-box; }
   body { margin:0; min-height:100dvh; display:grid; place-items:center; padding:24px; background:var(--bg); color:var(--text); font:16px/1.55 "Segoe UI Variable Text","Segoe UI",-apple-system,BlinkMacSystemFont,Inter,Roboto,sans-serif; }
   main { width:min(460px,100%); }
-  img { width:64px; height:64px; border-radius:16px; display:block; margin-bottom:22px; }
+  img { width:64px; height:64px; border-radius:14px; display:block; margin-bottom:22px; }
   h1 { margin:0 0 6px; font-size:26px; font-weight:600; line-height:1.25; text-wrap:balance; }
   p { margin:0; color:var(--muted); }
-  .bar { height:8px; margin:26px 0 10px; border-radius:99px; background:#36373b; overflow:hidden; }
+  .bar { height:8px; margin:26px 0 10px; border-radius:99px; background:var(--line); overflow:hidden; }
   .bar i { display:block; height:100%; width:0; border-radius:inherit; background:var(--text); transition:width .5s ease; }
   .row { display:flex; justify-content:space-between; gap:12px; font-size:14px; color:var(--muted); font-variant-numeric:tabular-nums; }
   .actions { display:flex; flex-wrap:wrap; gap:10px; margin-top:26px; }
   a.btn { min-height:44px; display:inline-flex; align-items:center; padding:0 18px; border-radius:12px; text-decoration:none; font-weight:500; color:var(--text); border:1px solid var(--line); }
-  a.main { background:var(--text); color:#18191b; border-color:transparent; }
-  a.btn:focus-visible { outline:2px solid #8ab8ff; outline-offset:2px; }
+  a.main { background:var(--text); color:var(--bg); border-color:transparent; }
+  a.btn:focus-visible { outline:2px solid #d97757; outline-offset:2px; }
   .note { margin-top:22px; padding-top:18px; border-top:1px solid var(--line); font-size:14px; }
   [hidden] { display:none !important; }
   @media (prefers-reduced-motion:reduce) { .bar i { transition:none; } }
@@ -27,7 +29,7 @@
 </head>
 <body>
 <main>
-  <img src="/static/icon-192.png" alt="">
+  <img src="/static/icon-192.png?v=4140" alt="">
   <h1 id="title" aria-live="polite">Finder den nyeste udgave</h1>
   <p id="text">Et øjeblik.</p>
   <div id="progress" hidden>

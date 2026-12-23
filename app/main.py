@@ -45,6 +45,7 @@ from app.chat_manager import (
     stop_runs,
     delete_chat_project,
     export_chat_markdown,
+    follow_run,
     get_active_run,
     get_model_catalog,
     get_upload_path,
@@ -58,7 +59,7 @@ from app.chat_manager import (
     update_chat_settings,
     upsert_chat_project,
 )
-from app import app_projects, claude_live, downloads, handover, machines_api, media, ollama_manager, tailscale_manager, vms
+from app import app_projects, claude_live, downloads, gallery, handover, machines_api, media, ollama_manager, push, search, tailscale_manager, vms, waiting
 from app.companion_manager import (
     capture_companion_screenshot,
     handle_companion_message,
@@ -161,11 +162,12 @@ async def start_background(first: bool = True) -> None:
     start_history_sync_loop()
     tailscale_manager.start()
     claude_live.start()
+    waiting.start()
     app.state.trim_logs_task = asyncio.create_task(_trim_logs_loop())
     await machines_api.startup(first)
     # Pre-warm tunge caches i baggrundstråd så første sidevisning er lynhurtig (<20ms)
     warm = [asyncio.create_task(asyncio.to_thread(get_model_catalog, False)), asyncio.create_task(get_usage_overview(force_refresh=False)),
-            asyncio.create_task(asyncio.to_thread(prewarm_whisper_model))]
+            asyncio.create_task(asyncio.to_thread(prewarm_whisper_model)), asyncio.create_task(asyncio.to_thread(search.refresh))]
     try:
         await agents
     except Exception as exc:
@@ -233,7 +235,7 @@ async def static_bundle_css():
 @app.get("/static/bundle.js")
 async def static_bundle_js():
     parts = []
-    for name in ("app.js", "chat.js", "usage.js", "history.js", "v3.js", "v31.js", "v4.js", "machines.js", "tailscale.js", "ollama.js", "media.js"):
+    for name in ("app.js", "story.js", "chat.js", "usage.js", "history.js", "v3.js", "v31.js", "v4.js", "machines.js", "tailscale.js", "ollama.js", "media.js"):
         f = STATIC_DIR / name
         if f.is_file():
             parts.append(f"\n;/* === {name} === */\n" + f.read_text(encoding="utf-8"))
@@ -446,6 +448,8 @@ def auth_me(request: Request):
 
 app.include_router(tailscale_manager.router)
 app.include_router(ollama_manager.router)
+app.include_router(push.router)
+app.include_router(search.router)
 
 
 @app.post("/api/auth/login")
@@ -712,8 +716,41 @@ async def api_chats_create(body: CreateChatBody, _user: str = Depends(get_curren
     return {"chat": chat}
 
 
+@app.get("/api/chats/{chat_id}/stream")
+async def api_chats_stream(chat_id: str, _user: str = Depends(get_current_user)):
+    return StreamingResponse(follow_run(chat_id), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@app.post("/api/chats/{chat_id}/queue")
+async def api_chats_queue_add(chat_id: str, body: ChatMessageBody, first: bool = False, _user: str = Depends(get_current_user)):
+    if not body.prompt.strip():
+        raise HTTPException(status_code=400, detail="Besked må ikke være tom")
+    try:
+        line = await asyncio.to_thread(waiting.add, chat_id, body.model_dump(), first)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    if line is None:
+        raise HTTPException(status_code=404, detail="Chat findes ikke")
+    return {"queue": line}
+
+
+@app.delete("/api/chats/{chat_id}/queue/{message_id}")
+async def api_chats_queue_remove(chat_id: str, message_id: str, _user: str = Depends(get_current_user)):
+    item = await asyncio.to_thread(waiting.take, chat_id, message_id)
+    if not item:
+        raise HTTPException(status_code=409, detail="Beskeden er allerede sendt")
+    return {"item": item}
+
+
+@app.post("/api/chats/{chat_id}/queue/{message_id}/now")
+async def api_chats_queue_now(chat_id: str, message_id: str, _user: str = Depends(get_current_user)):
+    if not await waiting.send_now(chat_id, message_id):
+        raise HTTPException(status_code=409, detail="Beskeden er allerede sendt")
+    return {"ok": True}
+
+
 @app.get("/api/chats/{chat_id}")
-async def api_chats_get(chat_id: str, _user: str = Depends(get_current_user)):
+async def api_chats_get(chat_id: str, have: str = "", _user: str = Depends(get_current_user)):
     try:
         chat = await asyncio.to_thread(load_chat, chat_id)
     except ValueError as exc:
@@ -722,6 +759,17 @@ async def api_chats_get(chat_id: str, _user: str = Depends(get_current_user)):
         raise HTTPException(status_code=404, detail="Chat findes ikke")
     chat = await asyncio.to_thread(sync_chat_from_disk, chat)
     active = get_active_run(chat_id)
+    there = None if active else waiting.busy_in_app(chat, await asyncio.to_thread(claude_live.working_elsewhere))
+    if there:
+        # Claude-appen eller en terminal er i gang med samtalen. Trinene kommer med fra samtalens fil.
+        msgs = chat.get("messages") or []
+        asked = next((m for m in reversed(msgs) if m.get("role") == "user"), {})
+        open_step = next((s for s in reversed(msgs[-1].get("work") or [] if msgs else []) if not s.get("done")), None)
+        active = {
+            "provider": chat.get("provider", ""), "model": chat.get("model", ""), "mode": chat.get("mode", "auto"), "external": True,
+            "started_at": asked.get("created_at") or time.time(), "status": open_step["label"] if open_step else "Tænker...",
+            "thinking": "", "phases": [], "tasks": [], "parts": [], "partial_text": "",
+        }
     if not active and chat.get("source_path"):
         try:
             sp = Path(chat["source_path"])
@@ -735,6 +783,8 @@ async def api_chats_get(chat_id: str, _user: str = Depends(get_current_user)):
                         "mode": chat.get("mode", "auto"),
                         "started_at": sp.stat().st_mtime,
                         "status": "Arbejder på svar...",
+                        "external": True,
+                        "parts": [],
                         "thinking": "",
                         "phases": [{
                             "key": "analyze",
@@ -748,7 +798,14 @@ async def api_chats_get(chat_id: str, _user: str = Depends(get_current_user)):
                     }
         except OSError:
             pass
-    return {"chat": chat, "active_run": active}
+    msgs = chat.get("messages") or []
+    last = msgs[-1] if msgs else {}
+    sig = "-".join(str(x) for x in (
+        chat.get("updated_at"), len(msgs), last.get("id"), len(str(last.get("content") or "")), len(last.get("work") or []),
+        sum(1 for w in last.get("work") or [] if w.get("done")), "/".join(q["id"] + str(bool(q.get("error"))) for q in chat.get("queue") or []), chat.get("title"),
+    ))
+    # Har siden allerede samtalen, sendes den ikke igen. Der spørges hvert halvandet sekund.
+    return {"chat": None if have and have == sig else chat, "sig": sig, "active_run": active}
 
 
 @app.patch("/api/chats/{chat_id}")
@@ -1228,6 +1285,7 @@ async def api_companion_open(cid: str, body: CompanionOpenBody, _user: str = Dep
 
 app.include_router(machines_api.router)
 app.include_router(media.router)
+app.include_router(gallery.router)
 
 
 # --- WebSocket PTY Terminal ---

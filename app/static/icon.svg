@@ -1,12 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <defs>
-    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#3b82f6"/>
-      <stop offset="100%" stop-color="#10b981"/>
-    </linearGradient>
-  </defs>
-  <rect width="128" height="128" rx="28" fill="#0b0f17"/>
-  <rect x="10" y="10" width="108" height="108" rx="22" fill="none" stroke="url(#g)" stroke-width="5"/>
-  <text x="64" y="74" text-anchor="middle" font-family="system-ui,sans-serif" font-weight="800" font-size="42" fill="#e6edf7">AI</text>
-  <circle cx="96" cy="34" r="8" fill="#10b981"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><defs><linearGradient id="g" x2="0" y2="1"><stop stop-color="#262624"/><stop offset="1" stop-color="#1f1e1d"/></linearGradient></defs><rect width="512" height="512" rx="115" fill="url(#g)"/><g transform="translate(256 256) scale(1) translate(-256 -256)"><path d="M292.3 268.7L143.8 148.5A38 38 0 0 1 197.5 94.8L317.7 243.3A18 18 0 0 1 292.3 268.7ZM305.0 274.0L135.0 294.0A38 38 0 0 1 135.0 218.0L305.0 238.0A18 18 0 0 1 305.0 274.0ZM317.7 268.7L197.5 417.2A38 38 0 0 1 143.8 363.5L292.3 243.3A18 18 0 0 1 317.7 268.7ZM308 374H388A27 27 0 0 1 388 428H308A27 27 0 0 1 308 374Z" fill="#d97757"/></g></svg>

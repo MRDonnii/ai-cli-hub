@@ -95,6 +95,26 @@ def open_elsewhere(config: Path, sid: str) -> dict[str, Any] | None:
     return None
 
 
+def working_elsewhere() -> dict[str, dict[str, Any]]:
+    """Samtaler, som en Claude uden for hubben (appen eller en terminal) er i gang med lige nu. Nøglen er samtalens id hos Claude."""
+    found: dict[str, dict[str, Any]] = {}
+    own = {live.proc.pid for live in _live.values() if live.proc}
+    for config in (Path.home() / ".claude", Path.home() / ".claude-secondary"):
+        for f in (config / "sessions").glob("*.json"):
+            try:
+                d = json.loads(f.read_text(encoding="utf-8"))
+                pid = int(d.get("pid") or f.stem)
+            except (OSError, ValueError, TypeError, AttributeError):
+                continue
+            ticks = _start_ticks(pid)
+            if d.get("status") == "busy" and pid not in own and ticks and str(d.get("procStart") or ticks) == ticks:
+                found[str(d.get("sessionId"))] = d
+    for live in _live.values():  # skrevet i appen til en Claude, hubben selv holder åben
+        if live.sid and live.current and live.current not in live.mine:
+            found[live.sid] = {"status": "busy"}
+    return found
+
+
 # --- Én Claude, der kører ---
 
 class _Lines:
@@ -338,6 +358,7 @@ async def _fetch(live: _Live) -> None:
 
 def fetch_new(chat_id: str, path: Path | None, offset: int) -> int:
     from app.chat_manager import CHAT_LOCK, load_chat, save_changes
+    from app.flow import fold
     from app.history_manager import _parse_messages, _read_from
 
     if not path or not offset or _size(path) <= offset:
@@ -348,7 +369,7 @@ def fetch_new(chat_id: str, path: Path | None, offset: int) -> int:
             return 0
         lines, _end = _read_from(path, offset)
         account = (chat.get("app") or {}).get("account") or ACCOUNTS[0]
-        fresh = _merge(_parse_messages(account, lines, {"updated_at": int(time.time())}))
+        fresh = _merge(fold(_parse_messages(account, lines, {"updated_at": int(time.time())})))
         if fresh:
             save_changes(chat_id, {"messages": [*chat["messages"], *fresh], "updated_at": int(time.time()), "app_offset": _size(path)})
         return len(fresh)
@@ -359,10 +380,17 @@ def _merge(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for m in messages:
         if out and m["role"] == "assistant" == out[-1]["role"]:
-            out[-1] = {**m, "id": out[-1]["id"], "content": out[-1]["content"] + "\n\n" + m["content"]}
+            out[-1] = {**m, "id": out[-1]["id"], "content": "\n\n".join(t for t in (out[-1]["content"], m["content"]) if t), "parts": [*out[-1]["parts"], *_parts(m)]}
         else:
-            out.append(m)
+            out.append({**m, "parts": _parts(m)} if m["role"] == "assistant" else m)
+    for m in out:
+        m.pop("work", None)
     return out
+
+
+def _parts(m: dict[str, Any]) -> list[dict[str, Any]]:
+    text = [{"t": "text", "text": m["content"]}] if m["content"] else []
+    return text + ([{"t": "work", "steps": m["work"]}] if m.get("work") else [])
 
 
 # --- Det, resten af hubben bruger ---

@@ -1,10 +1,7 @@
 /* Ny opbygning (html.shell). Klassisk udseende påvirkes ikke. */
-.shell { --bg:#212225; --bg-2:#18191b; --panel:#292a2d; --panel-2:#333438; --border:#3a3b40; --text:#ececee; --muted:#a6a8ae; --primary:#ececee; --primary-h:#fff; --focus:#8ab8ff; --radius:12px; color-scheme:dark; }
 .shell body { font-family: "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, Inter, Roboto, sans-serif; }
 .shell body, .shell .app-shell { background:var(--bg); }
-.shell ::placeholder { color:#9698a0; opacity:1; }
 .shell .btn, .shell button, .shell select, .shell input, .shell textarea { font-family: inherit; }
-.shell .btn-primary { color:#18191b; }
 .shell .hidden { display:none !important; }
 .shell :focus-visible { outline:2px solid var(--focus); outline-offset:1px; }
 .shell textarea:focus-visible { outline:none; }
@@ -12,24 +9,24 @@
 /* Fælles byggesten */
 .sh-ic { display:inline-flex; flex:none; }
 .sh-icon { width:34px; height:34px; flex:none; display:inline-flex; align-items:center; justify-content:center; background:transparent; border:0; border-radius:8px; color:var(--muted); cursor:pointer; padding:0; -webkit-app-region:no-drag; }
-.sh-icon:hover, .sh-icon[aria-expanded="true"] { background:rgba(255,255,255,.07); color:var(--text); }
+.sh-icon:hover, .sh-icon[aria-expanded="true"] { background:var(--active); color:var(--text); }
 .shell .sh-row, .shell .sh-main-nav .nav-item, .shell .sh-menu .nav-item { width:100%; min-height:34px; display:flex; align-items:center; gap:10px; padding:0 10px; border:0; border-radius:8px; background:transparent; color:var(--text); font-size:14px; font-weight:400; text-align:left; cursor:pointer; }
-.shell .sh-row:hover, .shell .nav-item:hover { background:rgba(255,255,255,.06); }
-.shell .sh-main-nav .nav-item.active, .shell .sh-menu .nav-item.active { background:rgba(255,255,255,.09); color:var(--text); }
+.shell .sh-row:hover, .shell .nav-item:hover { background:var(--active); }
+.shell .sh-main-nav .nav-item.active, .shell .sh-menu .nav-item.active { background:var(--active); color:var(--text); }
 .sh-row .sh-ic, .shell .nav-item .sh-ic { color:var(--muted); }
 .sh-pop { position:relative; display:inline-flex; }
-.sh-menu { position:absolute; z-index:60; min-width:236px; padding:6px; background:var(--panel); border:1px solid var(--border); border-radius:12px; box-shadow:0 12px 32px rgba(0,0,0,.4); }
+.sh-menu { position:absolute; z-index:60; min-width:236px; padding:6px; background:var(--panel); border:1px solid var(--border); border-radius:12px; box-shadow:0 12px 32px var(--shadow-c); }
 .sh-menu hr { border:0; border-top:1px solid var(--border); margin:6px 4px; }
 
 /* Sidebjælke */
-.shell .sidebar { width:288px; flex-basis:288px; padding:10px 10px 8px; gap:8px; background:var(--bg-2); border-right:1px solid #2a2b2e; }
+.shell .sidebar { width:288px; flex-basis:288px; padding:10px 10px 8px; gap:8px; background:var(--bg-2); border-right:1px solid var(--border); }
 .shell .sidebar.collapsed { width:0; flex-basis:0; padding-left:0; padding-right:0; border-right-color:transparent; visibility:hidden; }
 .shell .sidebar-top { padding:0 0 0 8px; gap:2px; }
 .sh-brand { flex:1; font-weight:600; font-size:15px; }
 .shell .nav { gap:0; overflow:hidden; min-height:0; }
-.sh-tabs { flex:none; display:grid; grid-template-columns:repeat(3,1fr); gap:2px; padding:3px; margin-bottom:10px; background:rgba(255,255,255,.05); border-radius:10px; }
+.sh-tabs { flex:none; display:grid; grid-template-columns:repeat(3,1fr); gap:2px; padding:3px; margin-bottom:10px; background:var(--hover); border-radius:10px; }
 .shell .sh-tabs .nav-item { justify-content:center; min-height:30px; padding:0; border-radius:8px; font-size:13px; font-weight:500; color:var(--muted); }
-.shell .sh-tabs .nav-item.active { background:#36373b; color:var(--text); }
+.shell .sh-tabs .nav-item.active { background:var(--panel-2); color:var(--text); }
 .sh-main-nav { flex:none; display:flex; flex-direction:column; gap:1px; }
 .sh-list-head { flex:none; display:flex; align-items:center; padding:14px 0 2px 10px; font-size:12.5px; color:var(--muted); }
 .sh-list-head > span:first-child { flex:1; }
@@ -38,38 +35,38 @@
 .sh-text-btn:hover { color:var(--text); }
 .shell .chat-prov-pills { flex:none; flex-wrap:wrap; gap:4px; padding:4px 4px 8px; }
 .shell .prov-pill { flex:0 0 auto; min-height:28px; padding:0 10px; border-color:transparent; background:transparent; font-size:12.5px; font-weight:500; color:var(--muted); }
-.shell .prov-pill:hover { background:rgba(255,255,255,.07); color:var(--text); }
-.shell .prov-pill.active { background:#36373b; color:var(--text); }
+.shell .prov-pill:hover { background:var(--active); color:var(--text); }
+.shell .prov-pill.active { background:var(--panel-2); color:var(--text); }
 
-.shell .chat-thread-list { padding:0 0 12px; gap:2px; scrollbar-width:thin; scrollbar-color:#3a3b40 transparent; }
+.shell .chat-thread-list { padding:0 0 12px; gap:2px; scrollbar-width:thin; scrollbar-color:var(--border) transparent; }
 .shell .proj-group { border:0; padding:0; margin:0 0 6px; background:none; }
 .shell .proj-group-head { min-height:32px; padding:0 4px 0 10px; border-radius:8px; gap:10px; font-size:13.5px; font-weight:600; color:var(--text); background:transparent; }
-.shell .proj-group-head:hover { background:rgba(255,255,255,.05); }
+.shell .proj-group-head:hover { background:var(--hover); }
 .shell .proj-drag-grip, .shell .proj-arrow, .shell .proj-icon { display:none; }
 .shell .proj-group-head::before { content:""; width:10px; height:10px; flex:none; border-radius:3px; background:var(--proj-color); }
 .shell .proj-group.collapsed .proj-group-head::before { background:transparent; box-shadow:inset 0 0 0 2px var(--proj-color); }
 .shell .proj-group-count { margin-left:auto; background:none; padding:0; font-size:12px; font-weight:400; color:var(--muted); }
 .shell .proj-group-add { width:26px; height:26px; border:0; background:transparent; color:var(--muted); border-radius:6px; }
-.shell .proj-group-add:hover { background:rgba(255,255,255,.09); color:var(--text); }
+.shell .proj-group-add:hover { background:var(--active); color:var(--text); }
 .shell .proj-group-items { padding:0; margin:0; border:0; gap:1px; }
-.shell .chat-thread-item { min-height:32px; padding:0 4px 0 30px; border:0; border-radius:8px; gap:6px; color:#d3d4d8; }
+.shell .chat-thread-item { min-height:32px; padding:0 4px 0 30px; border:0; border-radius:8px; gap:6px; color:var(--text); }
 .shell .chat-thread-item > div:first-child { display:flex; align-items:center; gap:8px; }
 .shell .chat-thread-title { flex:1; min-width:0; max-width:none; font-size:13.5px; font-weight:400; }
 .shell .chat-thread-title > span:first-child { display:none; }
 .shell .chat-thread-meta { margin:0; font-size:0; flex:none; }
-.shell .chat-thread-meta .thread-prov-tag { font-size:11.5px; font-weight:400; border:0 !important; background:none; padding:0; color:#94969d; }
+.shell .chat-thread-meta .thread-prov-tag { font-size:11.5px; font-weight:400; border:0 !important; background:none; padding:0; color:var(--muted); }
 .shell .chat-thread-meta strong { font-size:11.5px; margin-left:6px; font-weight:500; }
 .shell .chat-thread-del { opacity:0; width:0; padding:0; overflow:hidden; }
 .shell .chat-thread-item:hover .chat-thread-del, .shell .chat-thread-del:focus-visible { opacity:1; width:24px; }
 .shell .proj-more-btn { width:auto; margin-left:22px; padding:5px 8px; border:0; background:none; color:var(--muted); font-size:12.5px; font-weight:400; text-align:left; }
 .shell .proj-more-btn:hover { color:var(--text); background:none; }
 
-.shell .sidebar-footer { position:relative; padding-top:8px; border-top:1px solid #2a2b2e; display:block; }
+.shell .sidebar-footer { position:relative; padding-top:8px; border-top:1px solid var(--border); display:block; }
 .sh-account { width:100%; min-height:42px; display:flex; align-items:center; gap:10px; padding:0 8px; background:transparent; border:0; border-radius:8px; color:var(--text); font-size:14px; cursor:pointer; }
-.sh-account:hover, .sh-account[aria-expanded="true"] { background:rgba(255,255,255,.06); }
+.sh-account:hover, .sh-account[aria-expanded="true"] { background:var(--active); }
 .sh-account #current-user { flex:1; text-align:left; }
 .sh-account .sh-ic { color:var(--muted); }
-.sh-avatar { width:28px; height:28px; border-radius:50%; display:grid; place-items:center; background:#404147; font-size:13px; font-weight:600; }
+.sh-avatar { width:28px; height:28px; border-radius:50%; display:grid; place-items:center; background:var(--panel-2); font-size:13px; font-weight:600; }
 .sidebar-footer .sh-menu { left:0; right:0; bottom:calc(100% + 4px); }
 
 /* Andre sider */
@@ -79,7 +76,7 @@
 .shell .main:has(#view-chat.active) .topbar { display:none; }
 .shell .view:not(.view-chat):not(#view-terminal) { width:100%; max-width:1120px; margin:0 auto; }
 .shell .panel { background:var(--panel); border-color:var(--border); box-shadow:none; }
-.shell .card { background:rgba(255,255,255,.03); border-color:var(--border); }
+.shell .card { background:var(--hover); border-color:var(--border); }
 .sh-open-side { display:none; }
 .shell .sidebar.collapsed + .main .sh-open-side { display:inline-flex; }
 
@@ -93,17 +90,10 @@
 .sh-title span::before { content:""; width:9px; height:9px; border-radius:3px; background:var(--proj-color); }
 .chat-controls .sh-menu { right:0; top:calc(100% + 4px); }
 .shell .chat-messages { padding:16px 24px 28px; gap:22px; }
-.shell .msg-row, .shell .composer-shell { max-width:760px; }
-.shell .msg-bubble { font-size:15px; line-height:1.65; }
-.shell .msg-row.user .msg-bubble { background:#303135; border:0; border-radius:16px; padding:11px 16px; }
-.shell .msg-row.assistant .msg-bubble { padding:0; color:var(--text); }
-.shell .msg-row.assistant .msg-head { font-size:12.5px; color:var(--muted); }
-.shell .msg-head .badge-muted { border:0 !important; background:none; padding:0; font-size:12.5px; font-weight:400; color:var(--muted); }
-.shell .msg-row.same .msg-head { display:none; }
-.shell .msg-row.same { margin-top:-8px; }
+.shell .composer-shell { max-width:760px; }
 .shell .chat-composer-wrap { padding:0 24px 14px; background:var(--bg); }
-.shell .composer-shell { background:var(--panel); border:1px solid #434449; border-radius:18px; padding:12px 12px 8px; box-shadow:0 4px 18px rgba(0,0,0,.18); }
-.shell .composer-shell:focus-within { border-color:#66686f; }
+.shell .composer-shell { background:var(--panel); border:1px solid var(--border); border-radius:18px; padding:12px 12px 8px; box-shadow:0 4px 18px var(--shadow-c); }
+.shell .composer-shell:focus-within { border-color:var(--border-2); }
 .shell .chat-textarea { padding:4px 6px 8px; font-size:15px; min-height:32px; field-sizing:content; }
 .shell .chat-skill-bar { margin:0; }
 .shell .chat-skill-bar > .muted, .shell .skill-chip:not(.active) { display:none; }
@@ -118,9 +108,9 @@
 /* Valgene bag knappen med modellens navn, når der ikke er plads til dem på linjen */
 .sh-chip-wrap { display:none; min-width:0; }
 .sh-narrow .sh-tools > .sh-chip-wrap { display:inline-flex; flex:0 1 auto; }
-.sh-chip { min-width:0; max-width:100%; height:34px; padding:0 12px; display:inline-flex; align-items:center; border:0; border-radius:9px; background:rgba(255,255,255,.07); color:var(--text); font-size:13px; cursor:pointer; }
+.sh-chip { min-width:0; max-width:100%; height:34px; padding:0 12px; display:inline-flex; align-items:center; border:0; border-radius:9px; background:var(--active); color:var(--text); font-size:13px; cursor:pointer; }
 .sh-chip span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.sh-chip:hover, .sh-chip[aria-expanded="true"] { background:rgba(255,255,255,.13); }
+.sh-chip:hover, .sh-chip[aria-expanded="true"] { background:color-mix(in srgb, var(--text) 13%, transparent); }
 .sh-choices { width:330px; padding:10px; }
 /* Måles ud fra hele skrivefeltet, så det også passer ved siden af en åben skuffe */
 @media (min-width:821px) {
@@ -133,14 +123,14 @@
 .sh-choices .surface-switch button { flex:1; }
 .sh-choice { display:flex; align-items:center; gap:10px; min-height:40px; padding:0 6px; }
 .sh-choice > span { flex:0 0 92px; font-size:13px; color:var(--muted); }
-.sh-choice .sh-select { flex:1; min-width:0; max-width:none; height:36px; background:rgba(255,255,255,.05); color:var(--text); field-sizing:fixed; }
+.sh-choice .sh-select { flex:1; min-width:0; max-width:none; height:36px; background:var(--hover); color:var(--text); field-sizing:fixed; }
 .chat-surface .sh-choice-mode, .chat-surface .sh-choice-cwd { display:none; }
 .sh-choices-done { display:none; }
 .sh-narrow .sh-place { display:none; }
 .sh-down { display:none; }
 .sh-tools .sh-menu { left:0; bottom:calc(100% + 8px); }
 .sh-select { appearance:none; -webkit-appearance:none; height:32px; max-width:170px; padding:0 9px; border:0; border-radius:8px; background:transparent; color:var(--muted); font-size:13px; text-overflow:ellipsis; cursor:pointer; field-sizing:content; }
-.sh-select:hover { background:rgba(255,255,255,.07); color:var(--text); }
+.sh-select:hover { background:var(--active); color:var(--text); }
 .sh-select option, .sh-select optgroup { background:var(--panel); color:var(--text); }
 .sh-model { color:var(--text); }
 .shell .composer-send { width:34px; height:34px; min-width:34px; padding:0; border-radius:10px; margin-left:4px; }
@@ -158,23 +148,11 @@
 .shell .chat-empty > :not(h2) { display:none; }
 .shell .chat-empty h2 { font-size:30px; font-weight:500; color:var(--text); }
 .shell .chat-main:has(.chat-empty) .sh-starters { display:flex; flex-wrap:wrap; justify-content:center; gap:8px; max-width:760px; margin:18px auto 9vh; }
-.sh-starters button { min-height:36px; padding:0 14px; border:1px solid var(--border); border-radius:10px; background:transparent; color:#d3d4d8; font-size:13.5px; cursor:pointer; }
-.sh-starters button:hover { background:rgba(255,255,255,.06); color:var(--text); }
-.shell .md-body h1, .shell .md-body h2, .shell .md-body h3, .shell .md-body h4 { margin:20px 0 8px; line-height:1.35; color:var(--text); }
-.shell .md-body h1 { font-size:20px; } .shell .md-body h2 { font-size:17.5px; } .shell .md-body h3, .shell .md-body h4 { font-size:15.5px; }
-.shell .md-body > :first-child { margin-top:0; }
-.shell .md-body p { margin:0 0 12px; }
-.shell .md-body ul, .shell .md-body ol { margin:4px 0 14px; padding-left:24px; }
-.shell .md-body li { margin-bottom:5px; }
-.shell .md-body li > ul { margin:4px 0; }
-.shell .md-body a { color:#9cc4ff; text-decoration:underline; text-underline-offset:3px; }
-.shell .md-body code { font-size:.9em; background:rgba(255,255,255,.08); padding:2px 5px; border-radius:5px; }
-.shell .md-body pre code { background:none; padding:0; }
-.shell .md-body blockquote { margin:0 0 14px; padding:10px 14px; border-radius:10px; background:rgba(255,255,255,.04); color:#cfd0d4; }
-.shell .md-body hr { border:0; border-top:1px solid var(--border); margin:18px 0; }
+.sh-starters button { min-height:36px; padding:0 14px; border:1px solid var(--border); border-radius:10px; background:transparent; color:var(--text); font-size:13.5px; cursor:pointer; }
+.sh-starters button:hover { background:var(--active); color:var(--text); }
 .shell .git-drawer-head .btn-row { flex-wrap:nowrap; }
-.shell .drawer-tab.active { background:#36373b; border-color:transparent; color:var(--text); }
-.shell .git-drawer { background:var(--bg-2); border-left:1px solid #2a2b2e; }
+.shell .drawer-tab.active { background:var(--panel-2); border-color:transparent; color:var(--text); }
+.shell .git-drawer { background:var(--bg-2); border-left:1px solid var(--border); }
 
 @media (max-width:820px) {
   .shell .sidebar, .shell .sidebar.collapsed { width:min(320px,86vw); padding:max(10px,env(safe-area-inset-top)) 10px max(8px,calc(env(safe-area-inset-bottom) - var(--short, 0px))); visibility:visible; }
@@ -203,14 +181,11 @@
   .shell .chat-composer-wrap:not(.sh-open) .sh-tools > :is(.sh-chip-wrap, .sh-space) { display:none; }
   .shell .chat-composer-wrap:not(.sh-open) .sh-tools .sh-icon { justify-self:center; }
   /* Valgene som et ark nederst på skærmen */
-  .sh-tools .sh-choices { position:fixed; inset:auto 8px max(8px,calc(env(safe-area-inset-bottom) - var(--short, 0px))); width:auto; max-height:80dvh; overflow:auto; z-index:80; padding:14px; border-radius:18px; box-shadow:0 0 0 100vmax rgba(0,0,0,.5); }
+  .sh-tools .sh-choices { position:fixed; inset:auto 8px max(8px,calc(env(safe-area-inset-bottom) - var(--short, 0px))); width:auto; max-height:80dvh; overflow:auto; z-index:80; padding:14px; border-radius:18px; box-shadow:0 0 0 100vmax var(--shadow-c); }
   .sh-choice { min-height:52px; }
   .sh-choice > span { font-size:15px; }
   .sh-choice .sh-select { height:44px; font-size:16px; }
   .shell .sh-choices-done { display:flex; justify-content:center; width:100%; min-height:46px; margin-top:10px; font-size:16px; }
-  .shell .sh-away .sh-down { display:inline-flex; position:absolute; z-index:16; right:14px; bottom:calc(var(--composer-h, 70px) + 10px); width:46px; height:46px; border-radius:50%; background:var(--panel-2); color:var(--text); box-shadow:0 4px 16px rgba(0,0,0,.45); }
-  /* En prik på pilen, mens der stadig svares */
-  .sh-away:has(#chat-stop-btn:not(.hidden)) .sh-down::after { content:""; position:absolute; top:2px; right:2px; width:10px; height:10px; border-radius:50%; background:#7ab8ff; }
   .shell .chat-empty h2 { font-size:25px; }
   .shell .topbar { padding:env(safe-area-inset-top) 8px 0; height:calc(52px + env(safe-area-inset-top)); }
   .shell .chat-textarea, .shell .input { font-size:16px; }
@@ -232,27 +207,12 @@
 .shell .app-shell:not(:has(#view-chat.active)) .chat-thread-item.active { background:transparent; }
 .shell .ctx-menu { background:var(--panel); border-color:var(--border); }
 .shell .ctx-item > span:first-child:not(:last-child) { display:none; }
-.shell .ctx-item:hover { background:rgba(255,255,255,.08); }
+.shell .ctx-item:hover { background:var(--active); }
 .shell .ctx-label { text-transform:none; letter-spacing:0; font-size:12px; font-weight:400; color:var(--muted); }
 .shell .git-diff-pre:empty { display:none; }
-.shell .live-activity-card { background:transparent; border:0; padding:0; }
-.shell .live-act-head { color:var(--text); font-weight:500; font-size:13.5px; }
-.shell .live-task-list, .shell .ag-phase-list { border-left-color:#3a3b40; }
-.shell .live-task-item, .shell .live-task-item.active, .shell .ag-phase, .shell .ag-phase.active { background:transparent; border-color:transparent; color:var(--muted); font-weight:400; }
-.shell .live-task-item.active, .shell .ag-phase.active > summary { color:var(--text); font-weight:500; }
-.shell .wf-icon { display:none; }
-.shell .wf-wait { width:8px; height:8px; flex:none; border-radius:50%; background:#d6d7db; font-size:0; animation:sh-wait 1.4s ease-in-out infinite; }
-@keyframes sh-wait { 50% { opacity:.3; } }
-@media (prefers-reduced-motion:reduce) { .shell .wf-wait { animation:none; } }
-.shell .term-stage { background:#17181a; }
+.shell .term-stage { background:var(--term-bg); }
 .shell .term-keys { background:var(--bg); }
-.shell .term-tab.active { background:#36373b; border-color:transparent; }
+.shell .term-tab.active { background:var(--panel-2); border-color:transparent; }
 .shell .sub-card { background:var(--panel); box-shadow:none; }
 .sh-place > svg { flex:none; }
 .sh-place .sh-select { min-width:0; }
-.shell .md-body > :last-child { margin-bottom:0; }
-.shell .ag-wf-done { background:transparent; border:0; padding:0; margin-bottom:12px; }
-.shell .ag-wf-done > summary { color:var(--muted); font-weight:400; font-size:13px; }
-.shell .ag-wf-done[open] > summary { color:var(--text); }
-.shell .live-act-head .pulse-dot { background:#d6d7db; animation:sh-wait 1.4s ease-in-out infinite; }
-.shell .live-activity-card.stopped .pulse-dot { background:var(--muted); animation:none; }

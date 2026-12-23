@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
-from app import handover, plain_text, sources
+from app import flow, handover, media, plain_text, sources
 from app.chat_manager import CHATS_DIR, _save_chat, load_chat
 
 HOME = Path(os.environ.get("HOME", "/home/aihub"))
@@ -368,13 +368,13 @@ def _load_messages_from_source(item: dict[str, Any], max_messages: int = 30) -> 
             if hit and hit["inode"] == st.st_ino and st.st_size >= hit["offset"]:
                 if st.st_size > hit["offset"]:
                     lines, hit["offset"] = _read_from(src, hit["offset"])
-                    hit["msgs"] = (hit["msgs"] + _parse_messages(provider, lines, item))[-_MSG_KEEP:]
+                    hit["msgs"] = flow.fold([*hit["msgs"], *_parse_messages(provider, lines, item)])[-_MSG_KEEP:]
             else:
                 # Store værktøjssvar kan fylde det meste af filen, så gå længere tilbage, til der er beskeder nok.
                 span = 1_000_000
                 while True:
                     lines, offset = _read_from(src, max(0, st.st_size - span))
-                    msgs = _parse_messages(provider, lines, item)
+                    msgs = flow.fold(_parse_messages(provider, lines, item))
                     if len(msgs) >= _MSG_KEEP or span >= min(st.st_size, _MSG_MAX_BYTES):
                         break
                     span *= 6
@@ -417,9 +417,13 @@ def _parse_messages(provider: str, lines: list[str], item: dict[str, Any]) -> li
                 continue
             if etype in ("user", "assistant"):
                 m = ev.get("message") or {}
+                blocks = [b for b in m.get("content") or () if isinstance(b, dict)] if isinstance(m.get("content"), list) else []
+                results = {str(b.get("tool_use_id")): bool(b.get("is_error")) for b in blocks if b.get("type") == "tool_result"}
+                if results:
+                    msgs.append({"role": "result", "ids": results})
                 raw = _raw_claude_text(m.get("content"))
                 txt = plain_text.clean(raw)
-                atts = plain_text.files(raw) if etype == "user" else []
+                atts = [*plain_text.files(raw), *media.pictures(blocks)] if etype == "user" else []
                 if (txt or atts) and not plain_text.from_machine(m.get("model") or "", txt):
                     msgs.append({
                         **({"attachments": atts} if atts else {}),
@@ -428,6 +432,12 @@ def _parse_messages(provider: str, lines: list[str], item: dict[str, Any]) -> li
                         "content": _cap(txt),
                         "provider": provider,
                         "model": m.get("model") or "",
+                        "created_at": _event_time(ev, item["updated_at"]),
+                    })
+                steps = [{"id": str(b.get("id")), **flow.step(str(b.get("name")), b.get("input"))} for b in blocks if b.get("type") == "tool_use"]
+                if steps and etype == "assistant":
+                    msgs.append({
+                        "id": secrets.token_hex(4), "role": "work", "work": steps, "provider": provider, "model": m.get("model") or "",
                         "created_at": _event_time(ev, item["updated_at"]),
                     })
 
@@ -442,6 +452,14 @@ def _parse_messages(provider: str, lines: list[str], item: dict[str, Any]) -> li
             if ev.get("type") == "response_item":
                 p = ev.get("payload") or {}
                 role = p.get("role")
+                call = flow.codex_call(p)
+                if call:
+                    msgs.append({
+                        "id": secrets.token_hex(4), "role": "work", "work": [call], "provider": provider, "model": "",
+                        "created_at": _event_time(ev, item["updated_at"]),
+                    })
+                elif str(p.get("type") or "").endswith("_call_output"):
+                    msgs.append({"role": "result", "ids": {str(p.get("call_id")): False}})
                 if role in ("user", "assistant"):
                     parts = [str(c.get("text") or "").strip() for c in (p.get("content") or []) if isinstance(c, dict) and c.get("text")]
                     raw = "\n".join(parts)
