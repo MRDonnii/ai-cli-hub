@@ -98,12 +98,17 @@ fn show(app: &AppHandle, link: Url) -> tauri::Result<()> {
         })
         .on_page_load(|win, load| {
             // Comes only when there is something to show. A download never gets this far.
-            if load.event() == PageLoadEvent::Started && stop_waiting(win.app_handle(), win.label()) {
-                thread::spawn(move || {
-                    let _ = win.show();
-                    let _ = win.set_focus();
-                });
+            if load.event() != PageLoadEvent::Started {
+                return;
             }
+            // Windows draws a page of its own when the hub cannot be reached.
+            #[cfg(windows)]
+            {
+                let asked = win.clone();
+                let _ = win.eval_with_callback("location.protocol", move |from| arrived(&asked, !from.contains("chrome-error")));
+            }
+            #[cfg(not(windows))]
+            arrived(&win, true);
         });
     if let Err(e) = attach(window, app, &label).build() {
         stop_waiting(app, &label);
@@ -132,6 +137,28 @@ fn show(app: &AppHandle, link: Url) -> tauri::Result<()> {
     Ok(())
 }
 
+/// The window has got a page. It is only shown if the page came from the hub.
+fn arrived(win: &WebviewWindow, from_hub: bool) {
+    let win = win.clone();
+    thread::spawn(move || {
+        let (app, label) = (win.app_handle(), win.label());
+        if !stop_waiting(app, label) {
+            return;
+        }
+        if from_hub {
+            let _ = win.show();
+            let _ = win.set_focus();
+        } else {
+            close(app, label);
+            no_answer(app);
+        }
+    });
+}
+
+fn no_answer(app: &AppHandle) {
+    note(app, update::message("Filen kunne ikke hentes", "Der kom ikke noget svar. Prøv igen om lidt.", &[("file-ok", "OK")]));
+}
+
 /// Until there is a page to show or a download has begun. Tells the user when neither comes.
 fn wait(app: &AppHandle, win: &WebviewWindow) {
     let label = win.label();
@@ -158,7 +185,7 @@ fn wait(app: &AppHandle, win: &WebviewWindow) {
     }
     if undecided() && stop_waiting(app, label) {
         close(app, label);
-        note(app, update::message("Filen kunne ikke hentes", "Der kom ikke noget svar. Prøv igen om lidt.", &[("file-ok", "OK")]));
+        no_answer(app);
     } else if told.is_some_and(|number| state(app).notes == number) {
         draw(app, None);
     }
@@ -229,6 +256,10 @@ fn download(view: Webview, event: DownloadEvent<'_>) -> bool {
                     state(&app).last = path;
                     update::message(&format!("Hentet: {name}"), "Ligger i Overførsler.", &[("file-show", "Vis i mappen"), ("file-ok", "OK")])
                 } else {
+                    // macOS leaves the part that came, and it looks like the whole file.
+                    if let Some(part) = &path {
+                        let _ = std::fs::remove_file(part);
+                    }
                     update::message("Filen kunne ikke hentes", &format!("{name} blev ikke hentet. Prøv igen om lidt."), &[("file-ok", "OK")])
                 };
                 note(&app, text);
