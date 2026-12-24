@@ -126,10 +126,9 @@ fn open(url: &str, cookie: &str) -> Result<Socket, Refused> {
     let _ = stream.set_nodelay(true);
     let _ = stream.set_read_timeout(Some(SLOW));
     let _ = stream.set_write_timeout(Some(SLOW));
-    let same = stream.try_clone().map_err(|_| lost())?;
     match shake(request, stream) {
         Ok((socket, _)) => {
-            let _ = same.set_read_timeout(Some(BEAT));
+            beat(socket.get_ref()).map_err(|_| lost())?;
             Ok(socket)
         }
         Err(HandshakeError::Failure(tungstenite::Error::Http(answer))) => Err(match answer.status().as_u16() {
@@ -156,6 +155,17 @@ fn shake(request: Request, stream: TcpStream) -> Shaken {
 #[cfg(not(any(windows, target_os = "macos")))]
 fn shake(request: Request, stream: TcpStream) -> Shaken {
     tungstenite::client(request, MaybeTlsStream::Plain(stream))
+}
+
+/// From here on a read only waits a moment, so that answers and the state get away at once. It has to be set on the
+/// connection itself: Windows keeps the time per handle, and a copy of it would leave the long wait in place.
+fn beat(stream: &MaybeTlsStream<TcpStream>) -> std::io::Result<()> {
+    match stream {
+        MaybeTlsStream::Plain(s) => s.set_read_timeout(Some(BEAT)),
+        #[cfg(any(windows, target_os = "macos"))]
+        MaybeTlsStream::NativeTls(s) => s.get_ref().set_read_timeout(Some(BEAT)),
+        _ => Err(ErrorKind::Unsupported.into()),
+    }
 }
 
 /// Until the connection is lost or `wanted` says no.
