@@ -401,11 +401,12 @@ window.__ui = (() => {
     const avail = Math.max(0, Number(r?.available) || 0);
     if (!r || (!r.supported && avail === 0)) return null;
     const app = Math.max(0, Number(r.applicable) || 0);
-    const canUse = avail > 0 && app > 0 && (r.can_trigger || Boolean(r.manage_url));
+    const webOnly = Boolean(r.web_only && avail === 0 && r.manage_url);
+    const canUse = webOnly || (avail > 0 && app > 0 && (r.can_trigger || Boolean(r.manage_url)));
     const expiry = avail > 0 ? resetExpiry(r.expires_at) : '';
-    const countText = avail > 0 && app === 0 ? `${avail} gemt` : `${avail} klar til brug`;
-    const hint = avail === 0 ? 'Du har ingen gemte nulstillinger lige nu.' : app === 0 ? 'Ingen kan bruges endnu — kræver at en grænse har under 80 % tilbage.' : '';
-    const btn = button('Brug nulstilling', () => { onBeforeAsk?.(); confirmReset(s); }, { name: shortAgent(s.name) });
+    const countText = webOnly ? 'Tjek på udbyderens side' : avail > 0 && app === 0 ? `${avail} gemt` : `${avail} klar til brug`;
+    const hint = webOnly ? 'Antallet vises kun på udbyderens egen side lige nu.' : avail === 0 ? 'Du har ingen gemte nulstillinger lige nu.' : app === 0 ? 'Ingen kan bruges endnu — kræver at en grænse har under 80 % tilbage.' : '';
+    const btn = button(webOnly ? 'Åbn nulstillinger' : 'Brug nulstilling', () => { onBeforeAsk?.(); confirmReset(s); }, { name: shortAgent(s.name) });
     btn.disabled = !canUse;
     return el('div', 'u-reset',
       el('div', 'u-reset-top', el('span', '', 'Gemte nulstillinger'), el('b', '', countText)),

@@ -113,6 +113,77 @@ def _parse_reset_credits(raw: Any, *, manage_url: str | None) -> dict[str, Any]:
     }
 
 
+def _parse_claude_resets(u: dict[str, Any]) -> dict[str, Any]:
+    for key in ("limit_resets", "rate_limit_reset_credits", "reset_credits"):
+        if isinstance(u.get(key), dict):
+            return _parse_reset_credits(u[key], manage_url=_CLAUDE_USAGE_URL)
+
+    ce = u.get("cedar_ember") if isinstance(u.get("cedar_ember"), dict) else None
+    jt = u.get("juniper_tide") if isinstance(u.get("juniper_tide"), dict) else None
+
+    if ce:
+        grants = ce.get("grants") if isinstance(ce.get("grants"), list) else []
+        available = 0
+        applicable = 0
+        for g in grants:
+            if not isinstance(g, dict):
+                continue
+            left = _safe_count(
+                g.get("resets_left_total", g.get("resets_left", g.get("remaining", g.get("available_count"))))
+            )
+            if left == 0 and g.get("usable_now"):
+                left = 1
+            available += left
+            if g.get("usable_now") or (ce.get("at_limit") and not g.get("cooldown_until")):
+                applicable += left
+        if available > 0 or ce.get("eligible"):
+            expiry = _extract_resets_expiry(ce)
+            if not expiry:
+                for k in ("weekly_resets_at", "cooldown_until"):
+                    parsed = _parse_expiry_value(ce.get(k))
+                    if parsed:
+                        expiry = parsed[1]
+                        break
+            return {
+                "available": available,
+                "applicable": applicable if available > 0 else 0,
+                "expires_at": expiry,
+                "supported": True,
+                "can_trigger": False,
+                "manage_url": _CLAUDE_USAGE_URL,
+            }
+
+    if jt and jt.get("eligible") and jt.get("available"):
+        cnt = max(1, _safe_count(jt.get("resets_per_week") or 1))
+        expiry = None
+        for k in ("expires_at", "weekly_resets_at", "next_available_at"):
+            parsed = _parse_expiry_value(jt.get(k))
+            if parsed:
+                expiry = parsed[1]
+                break
+        return {
+            "available": cnt,
+            "applicable": cnt,
+            "expires_at": expiry,
+            "supported": True,
+            "can_trigger": False,
+            "manage_url": _CLAUDE_USAGE_URL,
+        }
+
+    if (ce and ce.get("ineligible_reason") == "surface") or (jt and jt.get("ineligible_reason") == "surface"):
+        return {
+            "available": 0,
+            "applicable": 0,
+            "expires_at": None,
+            "supported": True,
+            "can_trigger": False,
+            "manage_url": _CLAUDE_USAGE_URL,
+            "web_only": True,
+        }
+
+    return _default_resets(supported=False, manage_url=_CLAUDE_USAGE_URL)
+
+
 def _find_bin(name: str) -> str:
     cand = LOCAL_BIN / name
     if cand.is_file() and os.access(cand, os.X_OK):
@@ -224,11 +295,12 @@ async def _fetch_claude_account(
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.get(
-                "https://api.anthropic.com/api/oauth/usage",
+                "https://api.anthropic.com/api/oauth/usage?cedar_ember=1&at_wall=1",
                 headers={
                     "Authorization": f"Bearer {tok}",
                     "anthropic-beta": "oauth-2025-04-20",
-                    "User-Agent": "claude-code/2.1.354",
+                    "User-Agent": "claude-code/2.1.358",
+                    "x-app": "cli",
                 },
             )
         if resp.status_code in (401, 403):
@@ -261,10 +333,7 @@ async def _fetch_claude_account(
                     **({"model": label.split()[-1]} if key in ("seven_day_sonnet", "seven_day_opus") else {}),
                 })
         base["windows"] = windows + _claude_model_limits(u.get("limits"), windows)
-        for key in ("limit_resets", "rate_limit_reset_credits", "reset_credits"):
-            if isinstance(u.get(key), dict):
-                base["resets"] = _parse_reset_credits(u[key], manage_url=_CLAUDE_USAGE_URL)
-                break
+        base["resets"] = _parse_claude_resets(u)
         base["status"] = "ok"
         return base
     except Exception:
