@@ -32,8 +32,11 @@ pub fn replace_inside(archive: &[u8]) -> Result<()> {
     let disk = app.metadata()?.dev();
     let near = [Some(std::env::temp_dir()), app.parent().map(Path::to_path_buf)];
     let near = near.into_iter().flatten().find(|d| d.metadata().is_ok_and(|m| m.dev() == disk)).ok_or(ErrorKind::CrossesDevices)?;
+    // One may be left behind if the Mac was turned off in the middle.
+    for old in std::fs::read_dir(&near)?.flatten().filter(|d| d.file_name().to_string_lossy().starts_with(".aihub-update-")) {
+        let _ = std::fs::remove_dir_all(old.path());
+    }
     let work = near.join(format!(".aihub-update-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir(&work)?;
     let done = unpack(archive, &work).and_then(|new| swap(&new, &app.join("Contents")));
     // Holds the old version now, or the new one if it could not be put on.
@@ -46,17 +49,23 @@ pub fn replace_inside(archive: &[u8]) -> Result<()> {
 
 /// Returns the new "Contents".
 fn unpack(archive: &[u8], work: &Path) -> Result<PathBuf> {
-    let mut tar = Command::new("/usr/bin/tar").args(["-xzf", "-", "--strip-components", "1", "-C"]).arg(work)
+    let app = work.join("new.app");
+    std::fs::create_dir(&app)?;
+    let mut tar = Command::new("/usr/bin/tar").args(["-xzf", "-", "--strip-components", "1", "-C"]).arg(&app)
         .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
     let written = tar.stdin.take().ok_or(ErrorKind::BrokenPipe)?.write_all(archive);
     if !tar.wait()?.success() {
         return Err(Error::other("tar"));
     }
     written?;
-    let new = work.join("Contents");
+    let new = app.join("Contents");
     let program = std::env::current_exe()?.file_name().map(|name| new.join("MacOS").join(name)).ok_or(ErrorKind::NotFound)?;
     if !program.is_file() || !new.join("Info.plist").is_file() {
         return Err(ErrorKind::NotFound.into());
+    }
+    // macOS would refuse to open a damaged one, and by then the old one is gone.
+    if !Command::new("/usr/bin/codesign").arg("--verify").arg(&app).stderr(Stdio::null()).status()?.success() {
+        return Err(Error::other("codesign"));
     }
     Ok(new)
 }
@@ -73,9 +82,9 @@ pub fn open_after_exit() -> bool {
     let Some(app) = root() else {
         return false;
     };
-    // After 20 seconds it is opened anyway.
-    let wait = "n=0; while kill -0 \"$1\" 2>/dev/null && [ $n -lt 200 ]; do sleep 0.1; n=$((n+1)); done; \
-                if kill -0 \"$1\" 2>/dev/null; then exec /usr/bin/open -n \"$2\"; else exec /usr/bin/open \"$2\"; fi";
+    // Never two at the same time: if the old one is still there after a minute, this only brings it forward.
+    let wait = "n=0; while kill -0 \"$1\" 2>/dev/null && [ $n -lt 600 ]; do sleep 0.1; n=$((n+1)); done; \
+                for i in 1 2 3 4 5; do /usr/bin/open \"$2\" && exit; sleep 1; done";
     Command::new("/bin/sh").args(["-c", wait, "sh"]).arg(std::process::id().to_string()).arg(app)
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
         // Its own group, so it is not closed together with the app.
