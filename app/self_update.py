@@ -306,7 +306,7 @@ def _apply_release_to_src(rel_root: Path, log_lines: list[str]) -> None:
         updated_count += 1
     log_lines.append(f"✓ Opdaterede {updated_count} kildefiler fra GitHub-release")
     # Dockerfile og hjælpeprogrammer hører til udgivelsen. docker-compose.yml og .env er dine egne og røres ikke.
-    for name in ("Dockerfile", "supervisor.py", "BASE", *(f"bin/{p.name}" for p in (rel_root / "bin").glob("*"))):
+    for name in ("Dockerfile", "vmnet.c", "supervisor.py", "BASE", *(f"bin/{p.name}" for p in (rel_root / "bin").glob("*"))):
         if (rel_root / name).is_file():
             (CONTAINER_SRC_DIR / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(rel_root / name, CONTAINER_SRC_DIR / name)

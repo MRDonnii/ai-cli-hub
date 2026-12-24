@@ -44,20 +44,20 @@ Then open **Accounts & Login** to sign in to the CLIs you use. If a CLI is missi
 
 A few releases also change the container itself. The hub tells you when that is the case, and you then run `git pull && docker compose up -d --build` on the server. The same command is needed once when you come from a version before 4.11.
 
-If you run a version before 4.11 without Compose, or have your own changes in the image, `bash install/opgrader.sh [container]` on the server moves it to the new container. It keeps your folders, ports, settings and own tools, takes a backup and goes back by itself if the new version does not answer.
+If you run a version before 4.29 without Compose, or have your own changes in the image, `bash install/opgrader.sh [container]` on the server moves it to the new container. It keeps your folders, ports, settings and own tools, takes a backup and goes back by itself if the new version does not answer. If the server has `/dev/kvm`, it also turns on test machines inside the hub.
 
 ### Without Compose (e.g. Unraid)
 
 ```bash
 docker build -t ai-cli-hub .
 docker run -d --name ai-cli-hub --hostname ai-cli-hub \
-  --restart unless-stopped --stop-timeout 25 \
+  --restart unless-stopped --stop-timeout 100 \
   --env-file .env -p 8560:8560 -p 4400:4400 \
   -v "$PWD/data:/data" -v "$PWD/home:/home/aihub" -v "$PWD/workspace:/mnt/ai-workspace" \
   ai-cli-hub
 ```
 
-Keep `--stop-timeout 25` (Unraid: put it in **Extra Parameters**). Docker otherwise kills the container after 10 seconds, before the agents have signed off, and Claude may then refuse to start them again for a while. `--init` is not needed: the image has its own `tini`.
+Keep `--stop-timeout 100` (Unraid: put it in **Extra Parameters**). Docker otherwise kills the container after 10 seconds, before the agents have signed off, and Claude may then refuse to start them again for a while. Test machines inside the hub also need the time to turn off. Without them the hub still stops in seconds. `--init` is not needed: the image has its own `tini`.
 
 ## Images and diagrams
 
@@ -69,7 +69,7 @@ Open **Machines** (*Maskiner*) and add a computer with its address, user and pas
 
 **Unraid with an API key.** Choose *Unraid: adresse og nøgle* to connect an Unraid server without SSH. Create the key in Unraid under **Settings → Management Access → API Keys**. You see status, containers and logs and can start, stop and restart containers, and your agents can use it through the `maskine` command. A key with read-only rights is enough if nothing should be changed. The key is stored only in the hub's data folder and is never shown again. Plain `http` is accepted only on a private network.
 
-**This server and test machines.** From the same page you can create Windows and Linux test machines and see their screen. They need a Linux server with Docker and hardware virtualization (`/dev/kvm`). Press **Installer** next to Windows 11 or Ubuntu and the hub picks the server, disk and size. An agent that needs one asks you first and then installs it itself. The machine runs in its own container next to the hub, so it survives hub updates. It starts when it is used and turns itself off again: after 30 minutes without use, or 10 minutes when only agents used it.
+**This server and test machines.** From the same page you can create Windows and Linux test machines and see their screen. They need a Linux server with Docker and hardware virtualization (`/dev/kvm`). Press **Installer** next to Windows 11 or Ubuntu and the hub picks the server, disk and size. An agent that needs one asks you first and then installs it itself. It runs either inside the hub (next section) or in its own container next to it. It starts when it is used and turns itself off again: after 30 minutes without use, or 10 minutes when only agents used it.
 
 Either add the server over SSH as above, or give the hub access to its own server:
 
@@ -78,6 +78,35 @@ echo 'AI_HUB_DOCKER_SOCK=/var/run/docker.sock' >> .env && docker compose up -d
 ```
 
 With `docker run`, add `-v /var/run/docker.sock:/var/run/docker.sock`. This gives the hub, and the agents in it, full control of that server.
+
+### Test machines inside the hub
+
+On an x86 server with `/dev/kvm` the test machines can run inside the hub's own container, so nothing extra shows up in the server's list of containers. This is optional: without the device the hub works as before. An arm64 image does not include it.
+
+With Compose, put the folder for their disks in `.env` (full path, plenty of space, preferably an SSD), and create `docker-compose.override.yml` next to `docker-compose.yml`, so `git pull` never touches it:
+
+```bash
+echo 'AI_HUB_VMS_HOST=/srv/ai-cli-hub/testmachines' >> .env
+cat > docker-compose.override.yml <<'YML'
+services:
+  ai-cli-hub:
+    devices:
+      - /dev/kvm:/dev/kvm
+    volumes:
+      - ${AI_HUB_VMS_HOST:?Set AI_HUB_VMS_HOST in .env}:/vms
+YML
+docker compose up -d --build
+```
+
+The same lines are in `docker-compose.yml` with a `#` in front. With `docker run`, or in **Extra Parameters** on Unraid, add:
+
+```bash
+--device /dev/kvm -v /srv/ai-cli-hub/testmachines:/vms -e AI_HUB_VMS_HOST=/srv/ai-cli-hub/testmachines --stop-timeout 100
+```
+
+- Use the same folder on both sides. If you already have test machines in their own containers, choose the folder that holds theirs, and they can be moved in from the page.
+- The hub turns the machines off properly when its container stops or is replaced. An ordinary update with **Opdater** leaves them running.
+- USB devices cannot be connected to a machine inside the hub.
 
 ## Tailscale
 

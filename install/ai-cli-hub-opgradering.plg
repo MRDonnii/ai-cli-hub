@@ -1,13 +1,13 @@
 <?xml version='1.0' standalone='yes'?>
-<PLUGIN name="ai-cli-hub-opgradering" author="MRDonnii" version="2026.12.23" pluginURL="https://raw.githubusercontent.com/MRDonnii/ai-cli-hub/main/install/ai-cli-hub-opgradering.plg" support="https://github.com/MRDonnii/ai-cli-hub">
+<PLUGIN name="ai-cli-hub-opgradering" author="MRDonnii" version="2026.12.24" pluginURL="https://raw.githubusercontent.com/MRDonnii/ai-cli-hub/main/install/ai-cli-hub-opgradering.plg" support="https://github.com/MRDonnii/ai-cli-hub">
 <CHANGES>
-Engangsopgradering af AI CLI Hub fra en version før 4.11. Udvidelsen fjerner sig selv igen.
+Engangsopgradering af AI CLI Hub fra en version før 4.29. Har serveren /dev/kvm, kan testmaskiner bagefter køre inde i hubben. Udvidelsen fjerner sig selv igen.
 Log: /var/log/ai-cli-hub-opgradering.log
 </CHANGES>
 <FILE Name="/tmp/ai-cli-hub-opgradering.sh" Mode="0700">
 <INLINE><![CDATA[
 #!/bin/bash
-# Løfter en ældre AI CLI Hub (før 4.11) til den nye udgave, som kan opdatere sig selv.
+# Løfter en ældre AI CLI Hub (før 4.29) til den nye udgave, når det ikke kan gøres med knappen i hubben.
 # Den gamle containers mapper, porte, indstillinger og egne værktøjer beholdes. Går noget galt, startes den gamle igen.
 #   bash opgrader.sh [containernavn]
 # VENT=1: spørger ikke, men venter, til ingen agenter har arbejdet i ROLIG_MIN minutter (højst VENT_TIMER timer).
@@ -15,10 +15,11 @@ set -euo pipefail
 umask 077
 
 NAVN=${1:-ai-cli-hub}
-VERSION=${AI_HUB_VERSION:-v4.18.9-beta.1}
+VERSION=${AI_HUB_VERSION:-v4.29.0-beta.1}
 KILDE=ghcr.io/mrdonnii/ai-cli-hub:$VERSION
 NYT=ai-cli-hub:opgraderet-${VERSION#v}
 GAMMEL=$NAVN-gammel
+GRUND=2  # tallet i filen BASE. Har hubben det allerede, klarer knappen resten
 STEMPEL=$(date +%Y%m%d-%H%M%S)
 
 sig() { printf '\n\033[1m%s\033[0m\n' "$*"; }
@@ -35,7 +36,8 @@ IMAGE=$(felt '{{.Image}}' "$NAVN")
 BRUGER=$(felt '{{.Config.User}}' "$NAVN")
 [ -n "$BRUGER" ] || BRUGER=root
 FOER=$(docker exec "$NAVN" curl -fsS http://127.0.0.1:8560/api/health | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')
-if docker exec "$NAVN" test -e /opt/ai-cli-hub/supervisor.py; then
+HAR=$(docker exec "$NAVN" cat /opt/ai-cli-hub/BASE 2>/dev/null | tr -dc 0-9 || true)
+if [ "${HAR:-0}" -ge "$GRUND" ]; then
   stop "Hubben ($FOER) kan allerede opdatere sig selv. Brug knappen Opdatér i hubben."
 fi
 
@@ -49,6 +51,18 @@ i_gang() {
     b=$(find "$HOME"/.claude*/projects "$HOME"/.codex*/sessions -name "*.json*" -mmin -'"${ROLIG_MIN:-5}"' 2>/dev/null | wc -l)
     echo $((a + b))' 2>/dev/null || echo 1
 }
+
+# Testmaskiner kan køre inde i hubben, når serveren har /dev/kvm. Ellers ændres der ikke noget.
+VMS=
+if [ -c /dev/kvm ] && [ "$(uname -m)" = x86_64 ]; then
+  # Har hubben allerede testmaskiner på serveren, bruges deres mappe, så de kan flytte ind.
+  for M in $(docker ps -aq --filter name=^/aihub-vm-); do
+    [ -n "$VMS" ] || VMS=$(dirname "$(felt '{{range .Mounts}}{{if eq .Destination "/storage"}}{{.Source}}{{end}}{{end}}' "$M")")
+    # Mappen skifter ejer til hubben, så roden af et drev dur ikke.
+    case "$VMS" in /?*) ! mountpoint -q "$VMS" || VMS= ;; *) VMS= ;; esac
+  done
+  [ -n "$VMS" ] || VMS=$DATA/testmaskiner
+fi
 
 sig "1/5  Henter og bygger $VERSION oven på din nuværende udgave ($FOER). Hubben kører imens."
 ARB=$(mktemp -d); trap 'rm -rf "$ARB"' EXIT
@@ -65,22 +79,25 @@ RUN mkdir -p /etc/apt/keyrings \\
  && echo "deb [arch=\$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable" > /etc/apt/sources.list.d/docker.list \\
  && apt-get update && apt-get install -y --no-install-recommends tailscale docker-ce-cli sshpass tini \\
  && rm -rf /var/lib/apt/lists/* /opt/ai-cli-hub
+COPY --from=ny /usr/local/lib/aihub-vmnet.s[o] /usr/local/lib/
+RUN set -e; if [ -e /usr/local/lib/aihub-vmnet.so ]; then apt-get update; \\
+ apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils ovmf genisoimage wimtools cabextract; rm -rf /var/lib/apt/lists/*; fi
 COPY --from=ny --chown=$BRUGER /opt/ai-cli-hub /opt/ai-cli-hub
-COPY --from=ny /usr/local/bin/maskine /usr/local/bin/testmaskine /usr/local/bin/
+COPY --from=ny /usr/local/bin/maskine /usr/local/bin/testmaskine /usr/local/bin/proeveru[m] /usr/local/bin/
 RUN install -d -m 700 -o $BRUGER /run/ai-hub && install -d -o $BRUGER /var/run/tailscale \\
  && /opt/ai-cli-hub/venv/bin/python -c "import fastapi, uvicorn, httpx"
 LABEL dk.aihub.tailscale=builtin
 USER $BRUGER
 WORKDIR /opt/ai-cli-hub
 CMD []
-ENTRYPOINT ["/usr/bin/tini", "-s", "--", "/opt/ai-cli-hub/venv/bin/python", "-P", "/opt/ai-cli-hub/supervisor.py"]
+ENTRYPOINT ["/usr/bin/tini", "-s", "--", "/bin/sh", "-c", "[ ! -d /vms ] || [ -w /vms ] || sudo -n chown \$(id -u):\$(id -g) /vms; exec /opt/ai-cli-hub/venv/bin/python -P /opt/ai-cli-hub/supervisor.py"]
 DOCKER
 docker build -t "$NYT" "$ARB" || stop "Den nye udgave kunne ikke bygges. Der er ikke ændret noget, og hubben kører videre."
 
 # Opretter den nye container med præcis de samme indstillinger som den gamle.
 cat > "$ARB/opret.py" <<'PY'
 import http.client, json, socket, sys
-old_name, name, image = sys.argv[1:]
+old_name, name, image, vms = sys.argv[1:]
 def api(method, path, body=None):
     c = http.client.HTTPConnection("localhost"); c.sock = socket.socket(socket.AF_UNIX); c.sock.connect("/var/run/docker.sock")
     c.request(method, path, json.dumps(body) if body is not None else None, {"Content-Type": "application/json"})
@@ -94,8 +111,16 @@ cfg, host = old["Config"], old["HostConfig"]
 keep = {k: cfg.get(k) for k in ("Hostname", "Domainname", "Tty", "OpenStdin", "ExposedPorts") if cfg.get(k)}
 if keep.get("Hostname") == old["Id"][:12]: keep.pop("Hostname")
 own = [e for e in cfg.get("Env") or [] if e not in (was.get("Env") or [])]
+if vms:  # testmaskiner inde i hubben: adgang til /dev/kvm og en mappe til deres diske. Er de der allerede, røres de ikke
+    if not any(d.get("PathInContainer") == "/dev/kvm" for d in host.get("Devices") or []):
+        host["Devices"] = [*(host.get("Devices") or []), {"PathOnHost": "/dev/kvm", "PathInContainer": "/dev/kvm", "CgroupPermissions": "rwm"}]
+    there = next((m.get("Source") for m in old.get("Mounts") or [] if m.get("Destination") == "/vms"), None)
+    if there is None:
+        host["Binds"] = [*(host.get("Binds") or []), f"{vms}:/vms"]
+    if there is None or not any(e.startswith("AI_HUB_VMS_HOST=") for e in own):
+        own = [e for e in own if not e.startswith("AI_HUB_VMS_HOST=")] + [f"AI_HUB_VMS_HOST={there or vms}"]
 labels = {k: v for k, v in (cfg.get("Labels") or {}).items() if (was.get("Labels") or {}).get(k) != v}
-body = {**keep, "Image": image, "Env": own, "Labels": labels, "StopTimeout": 25, "HostConfig": host}
+body = {**keep, "Image": image, "Env": own, "Labels": labels, "StopTimeout": max(100, cfg.get("StopTimeout") or 0), "HostConfig": host}
 if cfg.get("User") and cfg["User"] != was.get("User"): body["User"] = cfg["User"]
 mode = host.get("NetworkMode", "default")
 nets = (old.get("NetworkSettings") or {}).get("Networks") or {}
@@ -131,7 +156,7 @@ tilbage() {
   sig "Noget gik galt. Går tilbage til $FOER."
   if [ "$SKIFTET" = 1 ]; then
     docker logs --tail 40 "$NAVN" 2>&1 | sed 's/^/   | /'
-    docker stop -t 25 "$NAVN" >/dev/null 2>&1; docker rm "$NAVN" >/dev/null 2>&1
+    docker stop -t 100 "$NAVN" >/dev/null 2>&1; docker rm "$NAVN" >/dev/null 2>&1
     [ -s "$BACKUP" ] && tar xzf "$BACKUP" -C "$DATA"
   fi
   docker inspect "$GAMMEL" >/dev/null 2>&1 && docker rename "$GAMMEL" "$NAVN"
@@ -144,14 +169,14 @@ sig "3/5  Lukker agenterne pænt og tager en sikkerhedskopi af hubbens data."
 docker stop -t 30 "$NAVN" >/dev/null
 docker cp "$NAVN:/opt/ai-cli-hub/app" - 2>/dev/null | gzip > "$(dirname "$DATA")/gammel-hub-kode-$STEMPEL.tgz" || true
 # --ignore-failed-read: låse og sokler uden indhold må ikke stoppe kopien.
-tar czf "$BACKUP" --ignore-failed-read --exclude=./releases --exclude=./downloads --exclude=./whisper-models -C "$DATA" .
+tar czf "$BACKUP" --ignore-failed-read --exclude=./releases --exclude=./downloads --exclude=./whisper-models --exclude=./testmaskiner -C "$DATA" .
 echo "Sikkerhedskopi: $BACKUP"
 
 sig "4/5  Starter den nye udgave."
 docker update --restart=no "$NAVN" >/dev/null
 docker rename "$NAVN" "$GAMMEL"
 SKIFTET=1
-docker run --rm -i --user root --entrypoint /opt/ai-cli-hub/venv/bin/python -v /var/run/docker.sock:/var/run/docker.sock "$NYT" - "$GAMMEL" "$NAVN" "$NYT" < "$ARB/opret.py"
+docker run --rm -i --user root --entrypoint /opt/ai-cli-hub/venv/bin/python -v /var/run/docker.sock:/var/run/docker.sock "$NYT" - "$GAMMEL" "$NAVN" "$NYT" "$VMS" < "$ARB/opret.py"
 # Den gamle politik blev sat til "no" lige før, så den rigtige sættes her.
 docker update --restart="$GENSTART" "$NAVN" >/dev/null
 docker start "$NAVN" >/dev/null

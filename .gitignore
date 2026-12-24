@@ -1,5 +1,7 @@
 .env
 data/
+vms/
+docker-compose.override.yml
 home/
 workspace/
 __pycache__/

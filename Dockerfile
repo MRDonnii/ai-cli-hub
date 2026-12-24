@@ -71,6 +71,19 @@ RUN python3 -m venv /opt/ai-cli-hub/venv \
     && /opt/ai-cli-hub/venv/bin/pip install --no-cache-dir --upgrade pip \
     && /opt/ai-cli-hub/venv/bin/pip install --no-cache-dir -r /opt/ai-cli-hub/requirements.txt
 
+# Test machines that run inside the hub: QEMU, and what it takes to make a Windows that installs itself.
+# They need /dev/kvm on an x86 server, so an arm64 image leaves them out. Without the device nothing here is used.
+# vmnet.c keeps the machines away from what only listens inside the hub, and the build stops if that does not work.
+# The star: some hubs copy a release into their own source folder without vmnet.c. They still build, just without test machines inside.
+COPY BASE vmnet.c* /tmp/vmnet/
+RUN set -e; if [ "$(dpkg --print-architecture)" = amd64 ] && [ -f /tmp/vmnet/vmnet.c ]; then \
+      apt-get update; \
+      apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils ovmf genisoimage wimtools cabextract; \
+      rm -rf /var/lib/apt/lists/*; \
+      gcc -O2 -Wall -shared -fPIC -o /usr/local/lib/aihub-vmnet.so /tmp/vmnet/vmnet.c; \
+      LD_PRELOAD=/usr/local/lib/aihub-vmnet.so python3 -c "import socket; s = socket.socket(); l = socket.socket(); l.bind(('127.0.0.1', 0)); l.listen(); assert s.connect_ex(l.getsockname()) == 111"; \
+    fi; rm -rf /tmp/vmnet
+
 COPY app /opt/ai-cli-hub/app
 COPY --chmod=0755 bin/ /usr/local/bin/
 COPY supervisor.py BASE /opt/ai-cli-hub/
@@ -102,7 +115,8 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD curl -fsS http://127.0.0.1:8560/api/health || exit 1
 
 # The supervisor keeps the port open and runs the hub from a slot, so a new version can take over without downtime.
-ENTRYPOINT ["/usr/bin/tini", "-s", "--", "/opt/ai-cli-hub/venv/bin/python", "-P", "/opt/ai-cli-hub/supervisor.py"]
+# Docker creates the folder for test machines as root, so it is handed to the hub first. Without /vms nothing happens.
+ENTRYPOINT ["/usr/bin/tini", "-s", "--", "/bin/sh", "-c", "[ ! -d /vms ] || [ -w /vms ] || sudo -n chown $(id -u):$(id -g) /vms; exec /opt/ai-cli-hub/venv/bin/python -P /opt/ai-cli-hub/supervisor.py"]
 
 # Ikonet på Unraids Docker-side
 LABEL net.unraid.docker.icon="https://raw.githubusercontent.com/MRDonnii/ai-cli-hub/main/app/static/icon-512.png"

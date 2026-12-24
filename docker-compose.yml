@@ -4,15 +4,22 @@ services:
     container_name: ai-cli-hub
     hostname: ai-cli-hub
     restart: unless-stopped
-    stop_grace_period: 25s
+    # Agents and test machines get time to close properly. A hub without test machines stops in a few seconds.
+    stop_grace_period: 100s
     env_file:
       - .env
     ports:
       - "8560:8560"
       - "4400:4400"
+    # Optional: test machines that run inside the hub. Only for an x86 server that has /dev/kvm; elsewhere the hub will not start with it.
+    # Set AI_HUB_VMS_HOST in .env and remove the # in front of these two lines and the /vms line below (see README).
+    # devices:
+    #   - /dev/kvm:/dev/kvm
     volumes:
       - ./data:/data
       - ./home:/home/aihub
       - ./workspace:/mnt/ai-workspace
       # Optional: lets the Machines page manage this server and create test machines (see README).
       - ${AI_HUB_DOCKER_SOCK:-/dev/null}:/var/run/docker.sock
+      # Optional: the disks of the test machines.
+      # - ${AI_HUB_VMS_HOST:?Set AI_HUB_VMS_HOST in .env}:/vms
