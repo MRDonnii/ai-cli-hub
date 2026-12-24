@@ -268,7 +268,7 @@
       submit: async () => { await api(`/api/auth/devices${d ? `/${d.id}` : ''}`, null, 'DELETE'); await loadDevices(); } });
     const others = devices.filter((d) => !d.here);
     ui.draw(deviceBox, devices, () => [group('Enheder, der er logget ind', [
-      ...devices.map((d) => el('div', 'u-pair', row({ icon: /iPhone|iPad|Android/.test(d.name) ? 'phone' : 'screen', title: d.name, sub: d.here ? 'Den her' : `Sidst set ${ui.when(new Date(d.seen * 1000))}` }),
+      ...devices.map((d) => el('div', 'u-pair', row({ icon: /iPhone|iPad|Android/.test(d.name) ? 'phone' : 'screen', title: window.__raa(d.name), sub: d.here ? 'Den her' : `Sidst set ${ui.when(new Date(d.seen * 1000))}` }),
         ui.button('Log ud', () => (d.here ? $('logout-btn').click() : out(d)), { cls: 'quiet', name: d.name }))),
       others.length > 1 && row({ icon: 'exit', title: 'Log alle andre ud', danger: true, run: () => out() }),
     ].filter(Boolean), 'Kender du ikke en enhed, så log den ud, og skift din adgangskode. Den, der kommer ind gennem Tailscale, står ikke her.')]);
@@ -291,6 +291,7 @@
       await api('/api/auth/password', { current_password: now.value, new_password: fresh.value || null, new_username: name !== ownName ? name : null });
       ownName = name;
       try { localStorage.setItem('aihub_user', name); } catch {}
+      window.dispatchEvent(new CustomEvent('aihub-renamed', { detail: name }));
       $('login-user').value = name;
       now.value = fresh.value = '';
       const inside = (await api('/api/auth/me').catch(() => ({}))).authenticated;
@@ -320,7 +321,7 @@
     ui.draw(rcBox, services, () => (services.length ? [
       group('', services.map((r) => {
         const [dot, text] = rcState(r);
-        return row({ dot, title: r.name, sub: ui.place(r.cwd), value: text, run: () => openRemote(r.id) });
+        return row({ dot, title: window.__raa(r.name), sub: ui.place(r.cwd), value: text, run: () => openRemote(r.id) });
       }), 'Hver række er en agent, du kan skrive til fra Claude-appen, uanset hvor du er.'),
       group('', [row({ icon: 'refresh', title: 'Genstart alle, der kører', run: restartAll, arrow: false })]),
     ] : ui.empty('remote', 'Her kommer de agenter, du kan styre fra Claude-appen.')));
@@ -383,7 +384,7 @@
     ui.setValue('updates', hubBusy() ? 'Opdaterer …' : some ? 'Noget nyt er klar' : 'Alt er nyt', some ? 'new' : '');
   }
   const elapsed = (s) => (s < 60 ? 'lige startet' : s < 3600 ? `i ${Math.round(s / 60)} min.` : `i ${Math.round(s / 3600)} t.`);
-  const agentRow = (a) => row({ dot: 'work', title: a.title || 'En samtale', sub: [ui.agentName(a.provider), elapsed(Number(a.elapsed_s || 0))].join(' · ') });
+  const agentRow = (a) => row({ dot: 'work', title: window.__raa(a.title) || 'En samtale', sub: [ui.agentName(a.provider), elapsed(Number(a.elapsed_s || 0))].join(' · ') });
 
   function paintHub() {
     if (!hub) return;
@@ -655,10 +656,12 @@
       for (let s = 5; s > 0; s -= 1) { label.textContent = `Lytter ${s}`; await new Promise((ok) => setTimeout(ok, 1000)); }
       rec.stop();
       await done;
+      stream.getTracks().forEach((t) => t.stop()); // mikrofonen skal ikke være åben, mens der skrives ned
       label.textContent = 'Skriver det ned …';
       const type = rec.mimeType || 'audio/webm', data = new FormData();
       data.append('file', new Blob(chunks, { type }), `prove.${type.includes('mp4') ? 'mp4' : 'webm'}`);
-      const res = await fetch('/api/voice/transcribe?final=true', { method: 'POST', credentials: 'same-origin', body: data });
+      const res = await fetch('/api/voice/transcribe?final=true', { method: 'POST', credentials: 'same-origin', body: data, signal: AbortSignal.timeout(60000) })
+        .catch(() => { throw new Error('Hubben svarede ikke. Prøv igen om lidt.'); });
       const text = res.ok ? String((await res.json()).text || '').trim() : '';
       if (!res.ok) throw new Error('Det kunne ikke skrives ned. Prøv igen om lidt.');
       heard.textContent = text ? `»${text}«` : 'Der blev ikke hørt noget. Prøv at tale lidt tættere på.';

@@ -716,7 +716,7 @@
     box.setAttribute('role', 'dialog');
     box.tabIndex = -1;
     box.setAttribute('aria-label', 'Samtale med stemmen');
-    box.innerHTML = `<button type="button" class="vc-star"><canvas></canvas></button><p class="vc-now" role="status"></p>
+    box.innerHTML = `<button type="button" class="vc-star" aria-label="Afbryd eller fortsæt"><canvas></canvas></button><p class="vc-now" role="status"></p>
       <div class="vc-text"><p class="vc-you"></p><div class="vc-reply"></div></div><div class="vc-note" role="alert"></div>
       <div class="vc-foot"><button type="button" class="vc-mic" aria-pressed="false" aria-label="Slå mikrofonen fra">${icon(`${MIC}<path class="vc-slash" d="M4.500 4.500l15 15"/>`)}</button><button type="button" class="vc-close" aria-label="Afslut samtalen">${icon(CLOSE)}</button></div>`;
     const q = (s) => box.querySelector(s);
@@ -733,6 +733,7 @@
       else box.animate([{ transform: 'translateY(16px) scale(.96)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 260, easing: EASE });
       ui.canvas.animate([{ transform: 'scale(.5)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 480, easing: EASE });
     }
+    if (box.offsetWidth === innerWidth) { box.setAttribute('aria-modal', 'true'); window.__ui.trap(box); }
     box.focus({ preventScroll: true });
     frameNo = requestAnimationFrame(draw);
   }

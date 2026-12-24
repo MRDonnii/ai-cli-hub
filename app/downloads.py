@@ -1,12 +1,15 @@
 """Desktop-appen til Windows og Mac: finder nyeste udgave, henter den til hubben og viser, hvor langt den er."""
 from __future__ import annotations
 
+import hashlib
+import http.client
 import json
 import os
 import re
 import threading
 import time
 import urllib.request
+from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -45,16 +48,16 @@ def _label(name: str) -> str:
 
 def _api(path: str, ttl: int) -> Any:
     hit = _api_cache.get(path)
-    if hit and time.time() - hit[0] < ttl:
+    if hit and time.time() < hit[0]:
         return hit[1]
     req = urllib.request.Request(f"https://api.github.com/repos/{GITHUB_REPO}/{path}",
                                  headers={"Accept": "application/vnd.github+json", "User-Agent": f"AI-CLI-Hub/{APP_VERSION}"})
     try:
         with urllib.request.urlopen(req, timeout=8) as res:
             data = json.load(res)
-    except (OSError, ValueError):
-        data = hit[1] if hit else None
-    _api_cache[path] = (time.time(), data)
+    except (OSError, ValueError, http.client.HTTPException):
+        data, ttl = hit[1] if hit else None, 30  # prøves snart igen
+    _api_cache[path] = (time.time() + ttl, data)
     return data
 
 
@@ -94,24 +97,30 @@ def _build() -> dict[str, Any] | None:
 
 
 def _fetch(platform: str, asset: dict[str, Any], job: dict[str, Any]) -> None:
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
     target = CACHE_DIR / Path(asset["name"]).name
     tmp = target.with_name(target.name + ".part")
+    seen = hashlib.sha256()
     try:
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
         req = urllib.request.Request(asset["browser_download_url"], headers={"User-Agent": f"AI-CLI-Hub/{APP_VERSION}"})
         with urllib.request.urlopen(req, timeout=30) as res, tmp.open("wb") as fh:
             while chunk := res.read(65536):
                 fh.write(chunk)
+                seen.update(chunk)
                 job["bytes"] += len(chunk)
         if tmp.stat().st_size != asset["size"]:
             raise OSError("Filen blev ikke hentet helt")
+        want = str(asset.get("digest") or "")  # GitHub oplyser det for nyere filer
+        if want.startswith("sha256:") and want != f"sha256:{seen.hexdigest()}":
+            raise OSError("Filen er ikke den, der ligger på GitHub")
         tmp.replace(target)
         for old in CACHE_DIR.iterdir():
             if old != target and _matches(old.name, platform):
                 old.unlink(missing_ok=True)
-    except OSError as exc:
-        tmp.unlink(missing_ok=True)
-        job["error"] = str(exc)
+    except (OSError, http.client.HTTPException) as exc:
+        job["error"] = str(exc) or "Forbindelsen blev afbrudt"
+        with suppress(OSError):
+            tmp.unlink(missing_ok=True)
     finally:
         job["done"] = True
 

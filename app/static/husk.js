@@ -9,7 +9,7 @@
   const calm = matchMedia('(prefers-reduced-motion:reduce)');
   const EASE = 'cubic-bezier(.32,.72,0,1)';
   const load = (key, or) => { try { return JSON.parse(localStorage.getItem(key)) ?? or; } catch { return or; } };
-  const keep = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch {} };
+  const keep = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); return true; } catch { return false; } };
   let device = load('aihub_device', '');
   if (!device) keep('aihub_device', device = `d${Math.random().toString(36).slice(2, 12)}`);
   const loggedIn = () => !$('app-shell').classList.contains('hidden');
@@ -54,7 +54,7 @@
     return res.json();
   }
   const chatById = (id) => S.chats.find((c) => c.id === id);
-  const titleOf = (c) => (c.title && c.title !== 'Ny opgave' ? c.title : 'Ny samtale');
+  const titleOf = (c) => (c.title && c.title !== 'Ny opgave' ? window.__raa(c.title) : 'Ny samtale');
   const FAMILY = [['claude', 'Claude'], ['codex', 'ChatGPT'], ['agy', 'Gemini'], ['ollama', 'Ollama']];
   const agentName = (pid) => {
     const name = FAMILY.find(([f]) => (pid || '').startsWith(f))?.[1];
@@ -83,10 +83,17 @@
   const current = () => window.__draftKey?.() || '';
   const writing = () => Date.now() - typedAt < 4000 || (document.hasFocus() && document.activeElement === input && Date.now() - typedAt < 60000);
 
+  let unsaved = false; // browseren har ikke plads
+  // Det, der er hentet ind her, hører til den, der var logget ind. Har en anden overtaget lageret, skrives der intet.
+  let ejer = localStorage.getItem('aihub_ejer');
+  window.addEventListener('aihub-login', () => { ejer = localStorage.getItem('aihub_ejer'); });
+  window.addEventListener('aihub-renamed', (e) => { ejer = e.detail; });
+  const taken = () => ejer !== null && localStorage.getItem('aihub_ejer') !== ejer;
   function saveDrafts() {
+    if (taken()) return;
     // Kun de nyeste 50 gemmes, ligesom på serveren.
     Object.keys(drafts).sort((a, b) => drafts[b].at - drafts[a].at).filter((k) => !drafts[k].dirty && !drafts[k].here).slice(100).forEach((k) => delete drafts[k]);
-    keep('aihub_drafts', drafts);
+    unsaved = !keep('aihub_drafts', drafts);
   }
   function set(key, text, att = []) {
     const old = drafts[key];
@@ -105,8 +112,10 @@
   function capture() {
     const key = current();
     if (!key || !loggedIn()) return;
-    set(key, input.value, key === HOME ? [] : S.attachments);
-    const why = drafts[key]?.here || '';
+    // Mens en sendt besked rettes, er kladden det, der stod i feltet inden
+    const edit = window.__actions?.editing, mine = edit?.cid === key ? edit.draft : null;
+    set(key, mine ? mine.prompt : input.value, key === HOME ? [] : mine ? mine.attachments : S.attachments);
+    const why = drafts[key]?.here || (unsaved && drafts[key]?.dirty && full(drafts[key]) ? 'Teksten er ikke gemt endnu. Lad siden være åben, til der er forbindelse.' : '');
     if (onlyHere.textContent !== why) onlyHere.textContent = why;
     onlyHere.hidden = !why;
   }
@@ -186,12 +195,10 @@
   window.addEventListener('aihub-login', push);
   window.addEventListener('online', () => { push(); pull(); });
   // Lukkes siden, inden teksten er sendt op, sendes den med det samme.
-  const flush = () => {
+  const flush = async () => {
     if (!loggedIn()) return;
     capture();
-    for (const [key, d] of Object.entries(drafts)) {
-      if (d.dirty) api(`/api/prefs/drafts/${key}`, { text: d.text, attachments: d.att || [], at: d.at, device }, { keepalive: true }).catch(() => {});
-    }
+    await Promise.all(Object.entries(drafts).filter(([, d]) => d.dirty).map(([key, d]) => api(`/api/prefs/drafts/${key}`, { text: d.text, attachments: d.att || [], at: d.at, device }, { keepalive: true }).catch(() => {})));
   };
   window.addEventListener('pagehide', flush);
   document.addEventListener('visibilitychange', () => { if (document.hidden) flush(); });
@@ -331,7 +338,7 @@
   const running = new Set(load('aihub_running', []));
   let finished = load('aihub_done', []).filter((d) => Date.now() - d.at < 1800000); // {id, at, seen}
   let listed = false;
-  const saveDone = () => { keep('aihub_done', finished); keep('aihub_running', [...running]); };
+  const saveDone = () => { if (taken()) return; keep('aihub_done', finished); keep('aihub_running', [...running]); };
   const viewing = (id) => id === S.activeChatId && !document.hidden && $('view-chat').classList.contains('active');
 
   function watch(chats) {
@@ -378,7 +385,7 @@
   let sheet = null;
   const span = (ms) => { const min = Math.max(0, Math.floor(ms / 60000)); return min < 1 ? 'nu' : min < 60 ? `${min} min.` : `${Math.floor(min / 60)} t. ${min % 60} min.`; };
   function cardRow(c, live, at) {
-    const project = S.chatProjects.find((p) => p.id === c.project_id)?.name;
+    const project = window.__raa(S.chatProjects.find((p) => p.id === c.project_id)?.name);
     const what = live ? (c.doing || 'Arbejder').replace(/[.…]+$/, '') : '';
     return button('husk-row', () => { closeCard(); openChat(c.id); },
       live ? el('i', 'husk-live') : icon('check'),
@@ -405,15 +412,19 @@
     const scrim = el('div', 'husk-scrim');
     scrim.addEventListener('click', () => closeCard());
     document.body.append(scrim, body);
-    sheet = { body, scrim, release: window.__mobile?.layer(() => closeCard()) };
+    body.tabIndex = -1;
+    sheet = { body, scrim, release: window.__mobile?.layer(() => closeCard()), giveBack: window.__ui.trap(body) };
     fillCard();
+    if (!sheet) return;
+    body.focus({ preventScroll: true });
     move(body, [{ opacity: 0, transform: 'translateY(-10px) scale(.97)' }, { opacity: 1, transform: 'none' }]);
   }
   function closeCard() {
     if (!sheet) return;
-    const { body, scrim, release } = sheet;
+    const { body, scrim, release, giveBack } = sheet;
     sheet = null;
     release?.();
+    giveBack();
     scrim.remove(); body.remove();
     for (const d of finished) d.seen = true;
     saveDone();
@@ -426,8 +437,12 @@
     shown?.remove();
     const node = shown = el('div', 'husk-banner',
       icon('check'), el('span', 'husk-row-text', el('b', '', titleOf(c)), el('small', '', c.behind ? `${agentName(c.by)} har svaret og arbejder videre` : `${agentName(c.by)} er færdig`)));
-    node.setAttribute('role', 'status');
+    node.setAttribute('role', 'button');
     node.tabIndex = 0;
+    const say = el('div', 'sp-voice'); // en knap læses ikke op af sig selv
+    say.setAttribute('role', 'status');
+    document.body.append(say);
+    setTimeout(() => { say.textContent = node.textContent; setTimeout(() => say.remove(), 3000); }, 80);
     let from = null, dy = 0, timer = 0;
     const gone = (to = 'translateY(-140%)') => {
       clearTimeout(timer);
@@ -452,7 +467,9 @@
       else { node.style.transform = ''; later(); }
     });
     node.addEventListener('pointercancel', () => { from = null; node.style.transform = ''; later(); });
-    node.addEventListener('keydown', (e) => { if (e.key === 'Enter') open(); });
+    node.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } });
+    node.addEventListener('focus', () => clearTimeout(timer));
+    node.addEventListener('blur', later);
     document.body.append(node);
     move(node, [{ transform: 'translateY(-140%)', opacity: 0 }, { transform: 'none', opacity: 1 }], 280);
     later();
@@ -468,7 +485,7 @@
   function windowsOf(pid, model) {
     const sub = usage?.subscriptions?.find((s) => s.chat_provider === pid && s.status === 'ok');
     const family = /claude|gpt/i.test(model) ? 'Claude' : 'Gemini';
-    return (sub?.windows || []).filter((w) => window.__ui.counts(w) && (!/^agy/.test(pid) || w.label.includes(family)) && !(Date.parse(w.resets_at) < Date.now()));
+    return (sub?.windows || []).filter((w) => window.__ui.counts(w, model) && (!/^agy/.test(pid) || w.label.includes(family)) && !(Date.parse(w.resets_at) < Date.now()));
   }
   function when(iso) {
     const t = new Date(iso);
@@ -482,9 +499,11 @@
     const low = windowsOf(pid, $('chat-model').value).filter((w) => w.remaining_percent < 5)
       .sort((a, b) => Date.parse(b.resets_at || 0) - Date.parse(a.resets_at || 0))[0];
     if (!low) return null;
-    const left = (id) => Math.min(...windowsOf(id, 'gemini').map((w) => w.remaining_percent));
+    // Regnet på den model, agenten starter med
+    const free = (id) => windowsOf(id, S.catalog?.providers?.find((p) => p.id === id)?.default_model || 'gemini');
+    const left = (id) => Math.min(...free(id).map((w) => w.remaining_percent));
     const next = [...$('chat-provider').options].map((o) => o.value)
-      .filter((id) => id !== pid && windowsOf(id, 'gemini').length && left(id) >= 5)
+      .filter((id) => id !== pid && free(id).length && left(id) >= 5)
       .sort((a, b) => left(b) - left(a))[0];
     const pct = Math.floor(low.remaining_percent);
     const who = agentName(pid);
@@ -512,6 +531,7 @@
 
   window.__husk = {
     capture,
+    flush,
     set,
     picks: pickRow,
     elsewhere,

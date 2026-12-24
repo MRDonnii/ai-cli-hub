@@ -100,7 +100,8 @@
       const { chat } = await api(empty ? `/api/chats/${empty.id}` : '/api/chats', empty ? 'PATCH' : 'POST', opts);
       await openChat(chat.id);
     } catch {
-      return toast('Opgaven kunne ikke startes. Prøv igen.');
+      toast('Opgaven kunne ikke startes. Prøv igen.');
+      return false;
     }
     const field = $('chat-input');
     if (text) {
@@ -136,7 +137,7 @@
     redraw();
     toast(leaving.size > 1 ? `${leaving.size} er slettet` : `${what} er slettet`, 'Fortryd', () => {
       clearTimeout(leaveTimer);
-      leaving.clear();
+      leaving.clear(); // finishLeaving ser efter før hver enkelt, så resten bliver
       closeToast();
       redraw();
     });
@@ -145,8 +146,9 @@
   }
   async function finishLeaving() {
     for (const [id, commit] of [...leaving]) {
+      if (leaving.get(id) !== commit) continue; // fortrudt imens
       try { await commit(); } catch { toast('Det kunne ikke slettes. Prøv igen.'); }
-      leaving.delete(id);
+      if (leaving.get(id) === commit) leaving.delete(id);
     }
     redraw();
   }
@@ -236,6 +238,7 @@
     if (phone) close = phone.sheet({ title, body: form }).close;
     else {
       const d = h('dialog', 'pg-ask', h('h2', '', title), form);
+      d.setAttribute('aria-label', title);
       close = () => d.close();
       d.addEventListener('click', (e) => { if (e.target === d) close(); });
       d.addEventListener('close', () => d.remove());
@@ -251,7 +254,7 @@
     fields: [
       { label: 'Navn', hint: 'Fx Sommerhuset' },
       { label: 'Vejledning', hint: 'Hvad skal agenterne altid vide eller huske? Du kan også skrive det senere.', rows: 3 },
-      { label: 'Opret også i Claude og ChatGPT', note: 'Jeg stoler på mappen, så Claude må læse, rette og køre ting i den.', type: 'checkbox', value: true },
+      { label: 'Opret også i Claude og ChatGPT', note: 'Jeg stoler på mappen, så Claude må læse, rette og køre ting i den.', type: 'checkbox' },
     ],
     run: async (name, instructions, in_apps) => {
       const { project } = await api('/api/chat-projects', 'POST', { name, instructions, in_apps, color: '#d97757' });
@@ -295,7 +298,7 @@
   }
   function moveMenu(at, c) {
     const to = (p) => ({
-      label: p.name, color: p.color || 'var(--faint)', on: (c.project_id || '') === p.id,
+      label: p.id ? window.__raa(p.name) : p.name, color: p.color || 'var(--faint)', on: (c.project_id || '') === p.id,
       run: async () => {
         try { await window.__moveChatToProj(c.id, p.id); toast(p.id ? `Flyttet til ${p.name}` : 'Taget ud af projektet'); } catch { toast('Samtalen kunne ikke flyttes'); }
       },
@@ -431,9 +434,9 @@
       paint(next) {
         c = next;
         const run = atWork(c) && !c.ask, q = asks(c), news = unread(c) && !(running(c) && !c.ask);
-        set(title, c.title || 'Ny opgave');
-        set(meta, [inProject ? '' : projectOf(c)?.name, agentOf(c) + (inProject && c.surface === 'chat' ? ' · chat' : ''), ago(c.updated_at)].filter(Boolean).join(' · '));
-        set(text, run && !running(c) && !q ? 'Arbejder i baggrunden' : run && running(c) ? (c.doing || S.activeRuns[c.id]?.status || 'Arbejder').replace(/[.…]+$/, '') : q || (c.queued ? `${c.queued} i kø` : '') || (window.__husk?.draftOf(c) ? `Kladde: ${window.__husk.draftOf(c)}` : ''));
+        set(title, c.title === 'Ny opgave' ? c.title : window.__raa(c.title) || 'Ny opgave');
+        set(meta, [inProject ? '' : window.__raa(projectOf(c)?.name), agentOf(c) + (inProject && c.surface === 'chat' ? ' · chat' : ''), ago(c.updated_at)].filter(Boolean).join(' · '));
+        set(text, run && !running(c) && !q ? 'Arbejder i baggrunden' : run && running(c) ? (c.doing || S.activeRuns[c.id]?.status || 'Arbejder').replace(/[.…]+$/, '') : q || (c.queued ? `${c.queued} i kø` : '') || (window.__husk?.draftOf(c) ? `Kladde: ${window.__raa(window.__husk.draftOf(c))}` : ''));
         doing.hidden = !text.textContent;
         el.classList.toggle('pg-run', run);
         el.classList.toggle('pg-asks', Boolean(q));
@@ -543,7 +546,7 @@
       paint(next) {
         p = next;
         const chats = chatsIn(p.id), n = chats.filter(atWork).length;
-        set(name, p.name);
+        set(name, window.__raa(p.name));
         front.firstChild.style.setProperty('--c', p.color || 'var(--faint)');
         set(meta, chats.length ? `${many(chats.length, 'samtale', 'samtaler')} · ${ago(chats[0].updated_at)}` : 'Ingen samtaler endnu');
         live.hidden = !n;
@@ -603,7 +606,10 @@
 
   function projectView(first, scroller, back) {
     let p = first;
-    const save = async (change) => {
+    // Navn og vejledning gemmes ét ad gangen, så det ene ikke skriver det andet tilbage
+    let turn = Promise.resolve();
+    const save = (change) => { const mine = turn.then(() => store(change)); turn = mine.catch(() => {}); return mine; };
+    const store = async (change) => {
       const { project } = await api('/api/chat-projects', 'POST', { ...p, ...change });
       p = project;
       S.chatProjects = S.chatProjects.map((x) => (x.id === p.id ? { ...x, ...project } : x));
@@ -628,7 +634,13 @@
     const grow = (t) => { t.style.height = 'auto'; t.style.height = `${t.scrollHeight}px`; };
     const say = Object.assign(h('textarea', ''), { rows: 1, placeholder: 'Skriv en ny opgave' });
     say.setAttribute('aria-label', 'Ny opgave i projektet');
-    const send = button('pg-round pg-send', 'Start opgaven', 'op', () => { if (say.value.trim()) { send.disabled = true; startTask(p.id, say.value.trim()); } });
+    const send = button('pg-round pg-send', 'Start opgaven', 'op', async () => {
+      const words = say.value.trim();
+      if (!words) return;
+      send.disabled = true;
+      if (await startTask(p.id, words) !== false && say.value.trim() === words) { say.value = ''; grow(say); } // ellers bliver teksten stående
+      send.disabled = !say.value.trim();
+    });
     send.disabled = true;
     say.addEventListener('input', () => { send.disabled = !say.value.trim(); grow(say); });
     say.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(hover:hover)').matches) { e.preventDefault(); send.click(); } });
@@ -685,7 +697,7 @@
       const cut = all || entries.length <= 8 ? entries.length : 7;
       box.replaceChildren(
         ...(sub ? [line('tilbage', sub.split('/').pop(), '', () => show(data?.parent || ''))] : []),
-        ...entries.slice(0, cut).map((f) => line(icon(f), f.name, f.is_dir ? '' : sizeText(f.size), () => (f.is_dir ? show(f.rel) : openFile(f.rel, p.cwd)))),
+        ...entries.slice(0, cut).map((f) => line(icon(f), window.__raa(f.name), f.is_dir ? '' : sizeText(f.size), () => (f.is_dir ? show(f.rel) : openFile(f.rel, p.cwd)))),
         ...(cut < entries.length ? [button('pg-file pg-all', `Vis alle ${entries.length}`, null, () => show(sub, true))] : []),
         ...(entries.length ? [] : [h('p', 'pg-quiet-text', data ? 'Mappen er tom.' : 'Projektets mappe findes ikke endnu.')]),
       );
@@ -771,9 +783,9 @@
         paint(next) {
           item = next;
           const ext = /\.([a-z0-9]{1,5})$/i.exec(item.name || '')?.[1] || '', label = item.title || item.name;
-          set(name, ext && label.toLowerCase().endsWith(`.${ext.toLowerCase()}`) ? label.slice(0, -ext.length - 1) : label);
+          set(name, ext && label.toLowerCase().endsWith(`.${ext.toLowerCase()}`) ? window.__raa(label.slice(0, -ext.length - 1)) : window.__raa(label));
           set(type, ext.toUpperCase());
-          set(from, item.chat_title);
+          set(from, window.__raa(item.chat_title));
           set(when, ago(item.at));
           if (filled && filled !== sig()) fill();
         },
@@ -784,6 +796,8 @@
       place(root, grid, cards(list));
       const pic = grid.querySelector('.pg-pic');
       if (pic) grid.style.setProperty('--w', pic.clientWidth);
+      // Gik det galt, hentes der først mere, når man selv beder om det
+      end.replaceChildren(...(got?.stuck ? [h('p', 'muted', 'Resten kunne ikke hentes.'), button('pg-quiet', 'Prøv igen', null, () => { got.stuck = false; load(true); })] : []));
       none.replaceChildren(...(!got || list.length ? [] : [
         got.failed ? empty('visninger', 'Visningerne kunne ikke hentes.', 'Prøv igen', () => load())
           : kind ? empty('visninger', 'Der er ikke lavet noget af den slags endnu.', 'Vis alt', () => { kind = ''; tabs.paint(''); draw(); load(); })
@@ -792,7 +806,7 @@
     }
     async function load(more = false) {
       const want = kind, old = kept.get(want);
-      if (more && old.busy) return;
+      if (more && (old.busy || old.stuck)) return;
       const mine = ++turn;
       if (old) old.busy = more;
       const slow = !old && setTimeout(() => { if (mine === turn) none.replaceChildren(skeleton('art', 8)); }, 200);
@@ -803,12 +817,12 @@
         const rest = (more ? got.items : (old?.items || []).slice(n)).filter((x) => !ids.has(x.id));
         kept.set(want, { items: [...first, ...rest], next: rest.length && !more ? old.next : got.next });
       } catch {
-        if (old) old.busy = false; else kept.set(want, { items: [], next: null, failed: true });
+        if (old) { old.busy = false; old.stuck = more; } else kept.set(want, { items: [], next: null, failed: true });
       }
       clearTimeout(slow);
       if (want === kind) draw();
       // Er skærmen ikke fyldt endnu, hentes der mere med det samme.
-      if (mine === turn && kept.get(kind)?.next && end.getBoundingClientRect().top < root.getBoundingClientRect().bottom + 900) load(true);
+      if (mine === turn && kept.get(kind)?.next && !kept.get(kind).stuck && end.getBoundingClientRect().top < root.getBoundingClientRect().bottom + 900) load(true);
     }
     return {
       root,
@@ -849,7 +863,7 @@
     active = null;
     swiped?.pgClose();
   }
-  window.__pages = { show, hide, refresh, top, leaving: (id) => leaving.has(id), back: () => Boolean(active?.back?.()), openProject: (id) => pages.projects?.enter(id), start: startTask,
+  window.__pages = { show, hide, refresh, top, leaving: (id) => leaving.has(id), back: () => Boolean(active?.back?.()), copy: copyChat, openProject: (id) => pages.projects?.enter(id), start: startTask,
     menu: openMenu, chatMenu, moveMenu, newProject, pin, retitle, toast };
 
   // Samtalelisten i venstre side tegnes om, hver gang der er sket noget. Så er der også nyt her.

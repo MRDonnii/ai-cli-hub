@@ -529,13 +529,15 @@ async def relay_localhost_oauth_callback(callback_url: str) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="Kun localhost / 127.0.0.1 callback-URL'er er tilladt")
     if not parsed.port or parsed.port < 1024 or parsed.port > 65535:
         raise HTTPException(status_code=400, detail="Ugyldig port i callback-URL")
+    if parsed.port == int(os.environ.get("AI_HUB_PORT") or 8560):  # hubben selv er ikke et login, der venter
+        raise HTTPException(status_code=400, detail="Det er hubbens egen adresse. Kopiér adressen fra den side, loginnet sluttede på.")
 
     target = f"http://127.0.0.1:{parsed.port}{parsed.path or '/'}"
     if parsed.query:
         target += f"?{parsed.query}"
 
     try:
-        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+        async with httpx.AsyncClient(timeout=15.0) as client:  # følger ikke videre: svaret er modtaget, og en viderestilling kan pege hvor som helst hen
             resp = await client.get(target)
     except Exception as exc:
         raise HTTPException(

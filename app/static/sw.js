@@ -17,7 +17,8 @@ self.addEventListener('notificationclick', (e) => {
   const chat = e.notification.data?.chat || '';
   e.waitUntil((async () => {
     const open = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    const page = open.find((c) => c.visibilityState === 'visible') || open[0];
+    const main = open.filter((c) => new URL(c.url).pathname === '/'); // hentningssiden og spørgelinjen kan ikke vise en samtale
+    const page = main.find((c) => c.visibilityState === 'visible') || main[0];
     if (!page) return self.clients.openWindow(chat ? `/?samtale=${encodeURIComponent(chat)}` : '/');
     page.postMessage({ samtale: chat });
     return page.focus().catch(() => {});

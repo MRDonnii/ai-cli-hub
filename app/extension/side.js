@@ -511,7 +511,9 @@
       for (const m of text.matchAll(CODE)) hide(m.index + m[1].length, m.index + m[0].length);
     };
     look(document.documentElement, 0, 0);
-    for (const [x, y, w, h] of boxes.slice(0, 500)) {
+    // Kan det ikke dækkes helt, må der slet ikke tages et billede
+    if (boxes.length > 3000) throw new Error('Der er for meget på siden, der skal dækkes af, til at tage et billede. Brug browser read.');
+    for (const [x, y, w, h] of boxes) {
       const c = document.createElement('div');
       c.className = 'cover';
       Object.assign(c.style, { left: `${x - 2}px`, top: `${y - 2}px`, width: `${w + 4}px`, height: `${h + 4}px` });

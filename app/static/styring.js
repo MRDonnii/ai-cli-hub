@@ -60,7 +60,7 @@
       group('Forbundne computere', data.devices.length ? data.devices.map((d) => {
         const now = data.active.find((a) => a.id === d.id);
         const sub = !d.usable ? 'Pc-programmet skal opdateres' : now ? `${now.state === 'asking' ? 'Bliver spurgt af' : 'Styres af'}: ${now.title || 'en samtale'}` : SYSTEM[d.platform] || '';
-        return row({ dot: !d.usable || now ? 'warn' : 'ok', title: d.name, sub, value: now ? 'Stop' : d.usable ? 'Klar' : '', arrow: false, key: d.id, run: now ? () => halt([now]) : undefined });
+        return row({ dot: !d.usable || now ? 'warn' : 'ok', title: window.__raa(d.name), sub, value: now ? 'Stop' : d.usable ? 'Klar' : '', arrow: false, key: d.id, run: now ? () => halt([now]) : undefined });
       }) : [row({ dot: 'off', title: 'Ingen lige nu' })]),
       how(),
     ]);

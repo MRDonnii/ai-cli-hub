@@ -51,6 +51,8 @@ def _known(prefix: str, name: str, folder: str) -> str | None:
 def _in_claude(name: str, folder: str) -> str | None:
     if not shutil.which("claude") or not accounts.logged_in("claude-primary"):
         return None
+    if not folder.isprintable():  # stien skrives på én linje i en fil, som systemet læser
+        raise ValueError("Mappens navn indeholder tegn, der ikke kan bruges")
     if key := _known("claude", name, folder):
         return key
     rc_manager.CLAUDE_RC_DIR.mkdir(parents=True, exist_ok=True)

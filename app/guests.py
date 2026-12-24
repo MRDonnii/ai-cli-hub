@@ -18,11 +18,11 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 
 from app.auth import SESSION_COOKIE, _check_tailscale_sso, _check_trusted_proxy, get_current_user, validate_token
 from app.chat_manager import _ACTIVE_RUNS, IMAGE_EXT_RE, UPLOADS_DIR, asked_by, cancel_and_wait, get_upload_path, load_chat, save_changes
-from app import claude_live, filer, handover, push, resume, side, waiting
+from app import changes, claude_live, filer, gaesterum, handover, push, resume, side, sprog, waiting
 
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
 STATE_FILE = DATA_DIR / "guests.json"
@@ -32,7 +32,7 @@ HOURS = (1, 4, 8, 24, 72)
 PERMANENT = -1  # indtil ejeren smider gæsten ud
 FOREVER = 4102444800  # år 2100
 MAX_SAVED = 20
-LEVELS = ("own", "one", "help")  # "one" gemmes som "own" og samtalens nummer i "chat", så en ældre udgave ikke giver mere lov, end den skal
+LEVELS = ("own", "one", "room", "help")  # "one" og "room" gemmes som "own" med samtalen i "chat" eller projektet i "room", så en ældre udgave ikke giver mere lov, end den skal
 MOST_MESSAGES = 10_000
 MAX_PENDING = 3
 PENDING_S = 3600  # en forespørgsel, ingen svarer på, forsvinder
@@ -154,7 +154,7 @@ def created(request: Request, chat_id: str) -> None:
 
 _CHAT = r"/api/chats/(?P<chat>[0-9a-f]{4,32})"
 _ALWAYS = [
-    ("GET", r"/|/sw\.js|/static/[^\\]*|/gaest|/favicon\.ico|/apple-touch-icon[\w-]*\.png|/api/health|/api/auth/me"),
+    ("GET", r"/|/sw\.js|/static/[^\\]*|/gaest|/favicon\.ico|/static-ext/mermaid\.js|/apple-touch-icon[\w-]*\.png|/api/health|/api/auth/me"),
     ("GET|POST", r"/api/gaest/(ping|request|status|extend|leave)"),
     ("GET", r"/api/(chats|chat/models|search)"),
     ("POST", r"/api/chats|/api/voice/transcribe"),
@@ -411,6 +411,24 @@ async def _stop_work(g: dict[str, Any]) -> None:
             await asyncio.to_thread(side.end_left, chat_id)
 
 
+def room_ready(gid: str, files: list[str]) -> str:
+    """Navnet på projektet i gæstens lukkede rum, når det er klar til at arbejde i. Tom, når gæsten ikke har et."""
+    room = known(gid).get("room")
+    if not room or not still_in(gid):
+        return ""
+    if not gaesterum.folder(gid).exists():  # containeren er lavet forfra, siden gæsten kom ind
+        gaesterum.make(gid, room["path"])
+    gaesterum.bring(gid, files)
+    return room["name"]
+
+
+async def _close_room(gid: str) -> None:
+    try:
+        await asyncio.to_thread(gaesterum.end, gid)
+    except Exception as exc:  # sweep prøver igen
+        print(f"[AI-CLI-Hub] Gæstens rum kunne ikke lukkes: {exc}", flush=True)
+
+
 async def end(gid: str, why: str, status: str = "ended") -> None:
     with _state() as data:
         g = _find(data, gid)
@@ -419,6 +437,7 @@ async def end(gid: str, why: str, status: str = "ended") -> None:
         g.update(status=status, extend=None)
         _note(g, why)
     await _stop_work(g)
+    await _close_room(gid)
 
 
 async def sweep() -> None:
@@ -428,6 +447,9 @@ async def sweep() -> None:
             for g in _read()["guests"]:
                 if g["status"] == "active" and g["expires"] <= time.time():
                     await end(g["id"], "Tiden gik ud")
+            for gid in await asyncio.to_thread(gaesterum.left_behind):
+                if not still_in(gid) and known(gid).get("status") != "pending":  # der bliver lavet et rum, lige før der siges ja
+                    await _close_room(gid)
             # Under et skift kender hver udgave af hubben kun sit eget arbejde, så her stoppes det, den anden sluttede.
             for gid in {r.get("guest") for r in _ACTIVE_RUNS.values()} | {w for live in claude_live._live.values() for w in (live.guest, *live.whose.values())}:
                 if gid and not still_in(gid):
@@ -442,7 +464,7 @@ router = APIRouter()
 
 
 def _public(g: dict[str, Any]) -> dict[str, Any]:
-    return {k: g.get(k) for k in ("id", "name", "code", "status", "level", "expires", "extend", "created", "chat", "max", "used")}
+    return {k: g.get(k) for k in ("id", "name", "code", "status", "level", "expires", "extend", "created", "chat", "max", "used")} | {"room": (g.get("room") or {}).get("name", "")}
 
 
 def _guest(request: Request) -> dict[str, Any]:
@@ -454,7 +476,7 @@ def _guest(request: Request) -> dict[str, Any]:
 
 @router.get("/gaest", include_in_schema=False)
 def page():
-    return FileResponse(Path(__file__).parent / "static" / "gaest.html", headers={"Cache-Control": "no-store"})
+    return HTMLResponse(sprog.page((Path(__file__).parent / "static" / "gaest.html").read_text(encoding="utf-8")), headers={"Cache-Control": "no-store"})
 
 
 @router.get("/api/gaest/ping")
@@ -482,7 +504,7 @@ async def request_access(body: dict[str, Any], request: Request):
         g = {"id": secrets.token_hex(6), "name": name, "code": f"{secrets.randbelow(10000):04d}", "hash": _hash(key),
              "status": "pending", "level": "own", "created": int(now), "expires": 0, "extend": None, "chats": [], "sent": [], "log": []}
         data["guests"].append(g)
-    task = asyncio.create_task(push.tell("Nogen vil låne din hub", f"{name} beder om adgang. Kode {g['code']}"))
+    task = asyncio.create_task(push.tell(sprog.pick("Nogen vil låne din hub", "Someone wants to borrow your hub"), sprog.pick(f"{name} beder om adgang. Kode {g['code']}", f"{name} is asking for access. Code {g['code']}")))
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
     return {"key": key, "code": g["code"]}
@@ -548,6 +570,7 @@ def owner_list(_user: str = Depends(_only_owner)):
             row["chat_title"] = (load_chat(g["chat"]) or {}).get("title") or ""
         if row["status"] == "active" and not _live(g):
             row["status"] = "ended"
+        row["left"] = row["status"] == "ended" and gaesterum.kept(g["id"])
         out.append(row)
     return {"open": data["open"], "guests": out, "saved": data.get("saved", []), "now": int(now)}
 
@@ -582,11 +605,12 @@ async def approve(gid: str, body: dict[str, Any], _user: str = Depends(_only_own
         chat = load_chat(only) if re.fullmatch(r"[a-f0-9]{6,24}", only) else None
         if not chat or chat.get("deleted") or chat.get("sync_hidden"):
             raise HTTPException(status_code=400, detail="Vælg den samtale, gæsten må være med i")
+    room = await _make_room(gid, body, "pending") if level == "room" else None
     with _state() as data:
         g = _find(data, gid)
         if g["status"] != "pending" or time.time() - g["created"] > PENDING_S:
             raise HTTPException(status_code=409, detail="Forespørgslen gælder ikke længere")
-        g.update(status="active", level="help" if level == "help" else "own", chat=only, chats=[only] if only else [], max=most, expires=FOREVER if hours == PERMANENT else int(time.time()) + hours * 3600)
+        g.update(status="active", level="help" if level == "help" else "own", chat=only, chats=[only] if only else [], room=room, max=most, expires=FOREVER if hours == PERMANENT else int(time.time()) + hours * 3600)
         _note(g, "Fik permanent adgang" if hours == PERMANENT else f"Fik adgang i {_hours(hours)}")
     if only:  # gæsten kan se med fra nu af, så samtalen må ikke længere styre ejerens computer eller browser
         from app import styring
@@ -601,6 +625,104 @@ def _most(body: dict[str, Any]) -> int:
     if isinstance(most, bool) or not isinstance(most, int) or not 0 <= most <= MOST_MESSAGES:
         raise HTTPException(status_code=400, detail="Vælg, hvor mange beskeder gæsten må sende")
     return most
+
+
+def _may_lend() -> list[dict[str, Any]]:
+    """Projekter, der kan kopieres ind i et rum. Ikke de mapper, projekterne ligger i, og ikke noget med hubbens egne filer i."""
+    from app.session_manager import list_projects
+
+    data, home, out = DATA_DIR.resolve(), Path.home().resolve(), []
+    for p in list_projects():
+        real = Path(p["path"]).resolve()
+        if not (p["name"].endswith(" (rod)") or data.is_relative_to(real) or home.is_relative_to(real) or real.is_relative_to(data)):
+            out.append({k: p[k] for k in ("path", "name", "group")})
+    return out
+
+
+async def _make_room(gid: str, body: dict[str, Any], status: str) -> dict[str, str]:
+    project = str(body.get("project") or "")
+    found = next((p for p in await asyncio.to_thread(_may_lend) if p["path"] == project), None)
+    if not found:
+        raise HTTPException(status_code=400, detail="Vælg det projekt, gæsten må arbejde i")
+    if _find(_read(), gid)["status"] != status:
+        raise HTTPException(status_code=409, detail="Forespørgslen gælder ikke længere")
+    try:
+        if why := await asyncio.to_thread(gaesterum.can):
+            raise gaesterum.RumFejl(why)
+        await asyncio.to_thread(gaesterum.make, gid, project)
+    except (gaesterum.RumFejl, OSError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    return {"path": project, "name": found["name"]}
+
+
+@router.get("/api/guests/room")
+async def room_choices(_user: str = Depends(_only_owner)):
+    why = await asyncio.to_thread(gaesterum.can)
+    return {"why": why, "projects": [] if why else await asyncio.to_thread(_may_lend)}
+
+
+@router.post("/api/guests/{gid}/room")
+async def into_room(gid: str, body: dict[str, Any], _user: str = Depends(_only_owner)):
+    """Flytter en gæst med fuld adgang ind i et lukket rum. Det, gæsten har i gang, stoppes."""
+    if not _live(known(gid)) or known(gid)["level"] != "help":
+        raise HTTPException(status_code=409, detail="Gæsten har ikke længere fuld adgang")
+    room = await _make_room(gid, body, "active")
+    with _state() as data:
+        g = _find(data, gid)
+        # Gæsten kan være gået eller smidt ud, mens projektet blev kopieret
+        gone = not _live(g) or g["level"] != "help"
+        if not gone:
+            g.update(level="own", room=room)
+            _note(g, f"Arbejder nu i et lukket rum med {room['name']}")
+    if gone:
+        if not g.get("room"):  # et rum, gæsten allerede bor i, bliver stående
+            await _close_room(gid)
+        raise HTTPException(status_code=409, detail="Gæsten har ikke længere fuld adgang")
+    await _stop_work(g)
+    return {"ok": True}
+
+
+def _room_error(exc: Exception) -> HTTPException:
+    return HTTPException(status_code=409, detail=str(exc) if isinstance(exc, gaesterum.RumFejl) else "Gæstens filer kan ikke læses")
+
+
+@router.get("/api/guests/{gid}/files")
+async def room_files(gid: str, _user: str = Depends(_only_owner)):
+    """Det, gæsten har ændret i sin kopi. Samme form som et svars ændringer, så det kan vises samme sted."""
+    def work() -> dict[str, Any]:
+        now = gaesterum.changed(gid)
+        found = [(rel, gaesterum.entry(gid, rel, now)) for rel in sorted(now)[:changes.MAX_FILES]]
+        return {"cwd": gaesterum.project(gid), "repo": False, "commands": False, "more": max(0, len(now) - changes.MAX_FILES),
+                "files": [{**changes.summary(e["path"], e["edits"], e["why"]), "why": e["why"], "rel": rel, "undo": e["state"]} for rel, e in found]}
+
+    try:
+        _find(_read(), gid)
+        return await asyncio.to_thread(work)
+    except (gaesterum.RumFejl, OSError, ValueError, KeyError) as exc:
+        raise _room_error(exc) from None
+
+
+@router.get("/api/guests/{gid}/files/one")
+async def room_file(gid: str, path: str, _user: str = Depends(_only_owner)):
+    def work() -> dict[str, Any]:
+        e = gaesterum.entry(gid, path, gaesterum.changed(gid, fresh=False))
+        return {**changes.view(e["edits"], e["why"]), "undo": e["state"], "reason": e["reason"], "mark": changes.mark(e["edits"][0].get("after")), "from": ""}
+
+    try:
+        _find(_read(), gid)
+        return await asyncio.to_thread(work)
+    except (gaesterum.RumFejl, OSError, ValueError, KeyError) as exc:
+        raise _room_error(exc) from None
+
+
+@router.post("/api/guests/{gid}/files/fetch")
+async def room_fetch(gid: str, body: dict[str, Any], _user: str = Depends(_only_owner)):
+    try:
+        _find(_read(), gid)
+        await asyncio.to_thread(gaesterum.fetch, gid, str(body.get("path") or ""), str(body.get("mark") or ""))
+    except (gaesterum.RumFejl, OSError, ValueError, KeyError) as exc:
+        raise _room_error(exc) from None
+    return {"ok": True}
 
 
 @router.post("/api/guests/{gid}/limit")

@@ -133,8 +133,8 @@ async def _send(chat_id: str, item: dict[str, Any]) -> None:
         event = json.loads(chunk.strip()[5:])
         if event.get("type") == "error" and event.get("code") in ("busy", "gone"):
             break  # den bliver i køen. Er samtalen slettet, sendes den først, hvis den hentes frem
-        if event.get("type") == "error" and event.get("code") == "refused":
-            refused = str(event.get("message") or "Den blev afvist")
+        if event.get("type") == "error":  # alle andre fejl: beskeden bliver i køen med fejlen, den slettes ikke
+            refused = str(event.get("message") or "Den blev ikke sendt")
             break
         started = True
         if there:  # kun én udgave må skrive i samtalen, mens der svares

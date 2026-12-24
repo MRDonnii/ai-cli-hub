@@ -14,7 +14,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterator
 
-from app import claude_live, filer, handover, push
+from app import claude_live, filer, handover, push, sprog
 from app.chat_manager import create_chat, is_running, load_chat, save_changes, stream_chat_turn
 from app.cli_manager import start_cli_update
 
@@ -25,7 +25,7 @@ REPEATS = ("daily", "weekly", "hourly", "once")
 EVERY = (1, 2, 3, 4, 6, 8, 12)  # går op i et døgn, så klokkeslættene er de samme hver dag
 NEW_FIELDS: dict[str, Any] = {"repeat": "daily", "days": [], "every": 1, "date": "", "same_chat": False, "only_news": False, "ultracode": None}
 WORKING = "Kører..."
-ONLY_NEWS = f"Dette er en planlagt opgave. Er der ikke noget, brugeren behøver at vide eller gøre, så svar kun med ordene: {push.NOTHING}."
+ONLY_NEWS = "Dette er en planlagt opgave. Er der ikke noget, brugeren behøver at vide eller gøre, så svar kun med ordene: "
 
 _LOOP_TASK: asyncio.Task[Any] | None = None
 _running: dict[str, asyncio.Task[None]] = {}
@@ -177,11 +177,16 @@ def upsert_task(
 
 def set_enabled(task_id: str, enabled: bool) -> dict[str, Any]:
     """Kun til eller fra. Resten kan være rettet på en anden enhed, siden listen blev vist."""
-    t = next((t for t in _load()["tasks"] if t["id"] == task_id), None)
-    if t is None:
-        raise ValueError("Opgaven er slettet i mellemtiden.")
-    fields = ("name", "prompt", "provider", "model", "cwd", "hour", "minute", *NEW_FIELDS)
-    return upsert_task(**{k: t[k] for k in fields if k in t}, enabled=enabled, task_id=task_id)
+    now = int(time.time())
+    with _edit() as data:
+        t = next((t for t in data["tasks"] if t["id"] == task_id), None)
+        if t is None:
+            raise ValueError("Opgaven er slettet i mellemtiden.")
+        if enabled and t.get("repeat") == "once" and next_after(t, now) is None:
+            raise ValueError("Tidspunktet er allerede passeret. Vælg et senere.")
+        if bool(t.get("enabled")) != enabled:
+            t.update(enabled=enabled, slot=now)  # det, der er passeret imens, går ikke i gang nu
+    return t
 
 
 def delete_task(task_id: str) -> bool:
@@ -229,7 +234,7 @@ async def _run(t: dict[str, Any], chat_id: str, again: Any = None) -> None:
     try:
         async for chunk in again or stream_chat_turn(
             chat_id=chat_id, raw_prompt=t["prompt"], provider=t.get("provider"), model=t.get("model") or None, cwd=t.get("cwd"), only_cwd=True, **_rights(t),
-            note=ONLY_NEWS if t.get("only_news") else "",
+            note=f"{ONLY_NEWS}{sprog.pick(push.NOTHING, push.NOTHING_EN)}." if t.get("only_news") else "",
         ):
             if chunk.startswith("data: ") and (event := json.loads(chunk[6:])).get("type") == "error":
                 status = f"Fejl: {event.get('message') or 'den kunne ikke startes'}"

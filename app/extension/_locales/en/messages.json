@@ -1,0 +1,14 @@
+{
+  "extName": {
+    "message": "AI CLI Hub",
+    "description": "Extension name"
+  },
+  "extDescription": {
+    "message": "Your AI CLI Hub chats beside the page you are on. The agent can see and control the browser only when you say yes.",
+    "description": "Short extension description shown in the store and browser"
+  },
+  "actionTitle": {
+    "message": "Open AI CLI Hub",
+    "description": "Tooltip for the browser toolbar button"
+  }
+}

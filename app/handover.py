@@ -16,6 +16,7 @@ from typing import Any
 from urllib.parse import quote
 
 import httpx
+from starlette.responses import JSONResponse
 
 RUN_DIR = os.environ.get("AI_HUB_RUN_DIR", "/run/ai-hub")
 RELAY_FLAG = "aihub_relay"  # sættes kun af den private socket, aldrig ud fra noget i selve kaldet
@@ -29,7 +30,8 @@ _elsewhere: dict[str, dict[str, Any]] = {}  # samtaler, den gamle udgave stadig 
 _proofs = True  # kender den gamle udgave agenternes bevis (styring.py)
 _behind: dict[str, int] = {}  # samtaler, hvor noget stadig arbejder i baggrunden hos den gamle, og hvor mange opgaver
 GUEST = "x-aihub-guest"  # på den private socket: gæsten bag kaldet. Kun hubben selv sætter den
-_CHAT = re.compile(r"^/api/(?:browser/)?chats/([^/]+)(/.*)?$")
+_CHAT = re.compile(r"^/api/(?:browser/)?chats/([^/]+)(/.*)?$")  # også fra udvidelsens panel
+_PANEL = "/api/browser/"
 
 
 def is_active() -> bool:
@@ -165,6 +167,10 @@ async def taken(chat_id: str, message_id: str) -> None:
             pass  # beskeden er modtaget, så den bliver ikke læst igen
 
 
+class _TooBig(Exception):
+    pass
+
+
 class Relay:
     """Yderst på den offentlige side. Alt andet end samtaler, der er i gang et andet sted, går lige igennem."""
 
@@ -176,7 +182,12 @@ class Relay:
         if found and (found.group(1) in _elsewhere or found.group(1) in _behind):  # agenterne dør, hvis en ny Claude tager samtalen
             await refresh()  # er svaret lige blevet færdigt, klarer denne udgave selv resten
             if _client and (found.group(1) in _elsewhere or found.group(1) in _behind) and await self._allowed(scope):
-                body = await self._body(receive)
+                from app.main import UPLOAD_MB  # her er størrelsen ikke tjekket endnu, og alt, der læses, ligger i hukommelsen
+
+                try:
+                    body = await self._body(scope, receive, (UPLOAD_MB + 1) * 1024 * 1024)
+                except _TooBig:
+                    return await JSONResponse({"detail": f"Det sendte er større end {UPLOAD_MB} MB"}, status_code=413)(scope, receive, send)
                 if body is None:
                     return
                 try:
@@ -192,8 +203,10 @@ class Relay:
         from app.auth import get_current_user, page_allowed
         if not page_allowed(scope):
             return False
-        if scope["path"].startswith("/api/browser/"):  # udvidelsen har sin egen nøgle, som også følger med videre
-            from app.browser_link import _browser as get_current_user
+        if scope["path"].startswith(_PANEL):  # udvidelsen har sin egen nøgle og ikke noget login
+            from app import browser_link
+            key = dict(scope["headers"]).get(b"authorization", b"").decode("latin-1").partition(" ")[2].strip()
+            return bool(await asyncio.to_thread(browser_link._by_key, key))
         try:
             await asyncio.to_thread(get_current_user, Request(scope))
             return True
@@ -201,12 +214,17 @@ class Relay:
             return False  # den almindelige vej svarer med den rigtige fejl
 
     @staticmethod
-    async def _body(receive: Any) -> bytes | None:
-        body = b""
+    async def _body(scope: dict[str, Any], receive: Any, limit: int) -> bytes | None:
+        said = dict(scope["headers"]).get(b"content-length", b"")
+        if said.isdigit() and int(said) > limit:
+            raise _TooBig
+        body = bytearray()
         while (msg := await receive())["type"] != "http.disconnect":
             body += msg.get("body", b"")
+            if len(body) > limit:
+                raise _TooBig
             if not msg.get("more_body"):
-                return body
+                return bytes(body)
         return None
 
     @staticmethod
@@ -220,7 +238,8 @@ class Relay:
     async def _forward(self, scope: dict[str, Any], body: bytes, receive: Any, send: Any) -> None:
         if not _client:  # lukkede, mens beskeden blev læst
             raise httpx.ConnectError("den gamle udgave er lukket")
-        keep = [(k, v) for k, v in scope["headers"] if k in (b"content-type", b"accept") or k == b"authorization" and scope["path"].startswith("/api/browser/")]
+        own = (b"authorization", b"origin") if scope["path"].startswith(_PANEL) else ()  # den gamle ser selv efter nøglen, og panelet skal have lov at læse svaret
+        keep = [(k, v) for k, v in scope["headers"] if k in (b"content-type", b"accept", *own)]
         if guest := scope.get("aihub_guest"):  # gæstefilteret har allerede tjekket kaldet og skåret det til
             keep.append((GUEST.encode(), guest["id"].encode()))
         url = quote(scope["path"], safe="/%:@") + (f"?{scope['query_string'].decode('latin-1')}" if scope.get("query_string") else "")

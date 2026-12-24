@@ -103,7 +103,7 @@ def _fetch_models(url: str) -> list[dict[str, Any]]:
     data = _call(url, "/api/tags")
     if not isinstance(data.get("models"), list):
         raise OllamaError(f"Der svarer noget på {url}, men det er ikke Ollama.")
-    raw = [m for m in data["models"] if isinstance(m, dict) and m.get("name") and not str(m["name"]).endswith(_ALIAS)]
+    raw = [m for m in data["models"] if isinstance(m, dict) and m.get("name") and not str(m["name"]).removesuffix(":latest").endswith(_ALIAS)]
 
     def describe(m: dict[str, Any]) -> dict[str, Any] | None:
         name = str(m["name"])

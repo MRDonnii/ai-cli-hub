@@ -2,6 +2,7 @@
 <html lang="da">
 <head>
 <meta charset="utf-8">
+<script src="/static/sprog.js?v=43400"></script>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Hent AI CLI Hub</title>
 <link rel="icon" type="image/png" href="/static/icon-192.png?v=41810">
@@ -19,9 +20,9 @@
   .bar i { display:block; height:100%; width:0; border-radius:inherit; background:var(--text); transition:width .5s ease; }
   .row { display:flex; justify-content:space-between; gap:12px; font-size:14px; color:var(--muted); font-variant-numeric:tabular-nums; }
   .actions { display:flex; flex-wrap:wrap; gap:10px; margin-top:26px; }
-  a.btn { min-height:44px; display:inline-flex; align-items:center; padding:0 18px; border-radius:12px; text-decoration:none; font-weight:500; color:var(--text); border:1px solid var(--line); }
-  a.main { background:var(--text); color:var(--bg); border-color:transparent; }
-  a.btn:focus-visible { outline:2px solid #d97757; outline-offset:2px; }
+  .btn { font:inherit; font-weight:500; background:none; cursor:pointer; min-height:44px; display:inline-flex; align-items:center; padding:0 18px; border-radius:12px; text-decoration:none; font-weight:500; color:var(--text); border:1px solid var(--line); }
+  .btn.main { background:var(--text); color:var(--bg); border-color:transparent; }
+  .btn:focus-visible { outline:2px solid #d97757; outline-offset:2px; }
   .note { margin-top:22px; padding-top:18px; border-top:1px solid var(--line); font-size:14px; }
   [hidden] { display:none !important; }
   @media (prefers-reduced-motion:reduce) { .bar i { transition:none; } }
@@ -36,7 +37,7 @@
     <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-labelledby="title"><i></i></div>
     <div class="row"><span id="left"></span><span id="pct"></span></div>
   </div>
-  <div class="actions"><a id="get" class="btn main" hidden>Hent igen</a><a class="btn" href="/">Tilbage til hubben</a></div>
+  <div class="actions"><a id="get" class="btn main" hidden>Hent igen</a><button type="button" id="again" class="btn main" hidden>Prøv igen nu</button><button type="button" id="stop" class="btn" hidden>Stop</button><a class="btn" href="/">Tilbage til hubben</a></div>
   <p id="note" class="note" hidden></p>
 </main>
 <script>
@@ -44,7 +45,17 @@
   const $ = (id) => document.getElementById(id);
   const platform = location.pathname.split('/').filter(Boolean).pop();
   const file = `/api/downloads/${encodeURIComponent(platform)}`;
-  let started = false;
+  let started = false, timer = 0, busy = null;
+  // Mens siden venter, kan man selv bede den prøve nu eller holde op
+  const buttons = (again, stop) => { $('again').hidden = !again; $('stop').hidden = !stop; };
+  $('again').onclick = () => { clearTimeout(timer); show('Finder den nyeste udgave', 'Et øjeblik.'); buttons(false, true); tick(); };
+  $('stop').onclick = () => {
+    clearTimeout(timer);
+    busy?.abort();
+    busy = null;
+    show('Stoppet', 'Siden prøver ikke mere af sig selv. Bliver appen gjort klar på din hub, fortsætter det dér.');
+    buttons(true, false);
+  };
   function show(title, text, pct, left) {
     $('title').textContent = title;
     $('text').textContent = text;
@@ -57,11 +68,15 @@
     }
   }
   async function tick() {
-    let wait = 15000;
+    let wait = 15000, failed = false;
+    const mine = busy = new AbortController();
+    const late = setTimeout(() => mine.abort(), 20000);
     try {
-      const res = await fetch(`${file}/status`, { credentials: 'same-origin' });
-      if (res.status === 401) { show('Log ind først', 'Gå tilbage til hubben, log ind, og prøv igen.'); return; }
+      const res = await fetch(`${file}/status`, { credentials: 'same-origin', signal: mine.signal });
+      if (busy !== mine) return;
+      if (res.status === 401) { buttons(true, false); show('Log ind først', 'Gå tilbage til hubben, log ind, og prøv igen.'); return; }
       const s = await res.json();
+      if (busy !== mine) return;
       if (!res.ok) throw new Error(s.detail);
       if (s.state === 'fetching') {
         show('Gør appen klar', `Version ${s.version} til ${s.name} hentes til din hub.`, s.percent, 'Overførslen starter af sig selv');
@@ -73,16 +88,22 @@
         $('get').href = file;
         $('get').hidden = false;
         if (s.build) { $('note').hidden = false; $('note').textContent = `Version ${s.build.version} bliver bygget lige nu og er klar om cirka ${s.build.minutes_left} min. Du kan roligt bruge denne imens.`; }
+        buttons(false, false);
         if (!started) { started = true; location.href = file; }
         return;
       } else if (s.state === 'missing') {
         show('Appen findes ikke til dit system endnu', `Der er ingen færdig udgave til ${s.name}. Du kan bruge hubben i browseren imens. Siden tjekker selv igen.`);
         wait = 60000;
+        failed = true;
       } else throw new Error(s.message);
     } catch (e) {
-      show('Appen kunne ikke hentes', `${e.message || 'Der er ingen forbindelse'}. Siden prøver selv igen.`);
-    }
-    setTimeout(tick, wait);
+      if (busy !== mine) return; // der er trykket Stop
+      const why = /^(TypeError|AbortError)$/.test(e.name) || !e.message ? 'Der er ingen forbindelse til hubben.' : /[.!?]$/.test(e.message) ? e.message : `${e.message}.`;
+      show('Appen kunne ikke hentes', `${why} Siden prøver selv igen.`);
+      failed = true;
+    } finally { clearTimeout(late); }
+    buttons(failed, true);
+    timer = setTimeout(tick, wait);
   }
   tick();
 })();

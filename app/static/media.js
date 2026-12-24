@@ -31,6 +31,8 @@
   // Et tegneprogram til diagrammer hentes først, når der er et diagram at vise.
   let mermaidReady = null, mermaidNo = 0;
   const drawn = new Map();
+  // Kun de nyeste huskes, så en side, der står åben længe, ikke vokser
+  const trim = (map, most = 300) => { while (map.size > most) map.delete(map.keys().next().value); };
   function mermaidSvg(code) {
     if (drawn.has(code)) return drawn.get(code);
     mermaidReady ||= new Promise((ok, fail) => {
@@ -46,6 +48,7 @@
     });
     job.catch(() => drawn.delete(code));
     drawn.set(code, job);
+    trim(drawn, 60);
     return job;
   }
   // Et billede skal have en størrelse i pixels, ellers bliver det tegnet meget småt.
@@ -93,7 +96,9 @@
     const files = m.media || [];
     if (!names.length && !blocks.length && !files.length) return '';
     const key = `${m.id || ''}:${text.length}:${names.length}:${blocks.length}:${files.length}:${cwd || ''}`;
-    if (!lists.has(key)) lists.set(key, { names, blocks, files, cwd: cwd || '', items: null, job: null });
+    const had = lists.get(key) || { names, blocks, files, cwd: cwd || '', items: null, job: null };
+    lists.delete(key); // de sidst brugte ligger bagest og bliver
+    lists.set(key, had);
     return `<div class="media-strip" data-media="${esc(key)}"></div>`;
   };
 
@@ -128,7 +133,7 @@
     b.className = cls;
     b.dataset.vw = item.key;
     b.setAttribute('aria-label', label);
-    b.title = item.path || item.name;
+    b.title = window.__raa(item.path || item.name);
     b.disabled = !!item.pending;
     return b;
   }
@@ -149,7 +154,7 @@
     shape(...(known || [4, 3]));
     if (item.pending) return b;
     const img = document.createElement('img');
-    img.alt = item.name;
+    img.alt = window.__raa(item.name);
     img.draggable = false;
     img.addEventListener('load', () => {
       b.classList.add('ready');
@@ -172,7 +177,7 @@
     f.setAttribute('sandbox', '');
     f.tabIndex = -1;
     f.loading = 'lazy';
-    f.title = item.name;
+    f.title = window.__raa(item.name);
     if (item.code) f.srcdoc = CSP + item.code; else f.src = item.url;
     return f;
   }
@@ -181,7 +186,7 @@
     const pdf = /\.pdf$/i.test(item.path || '');
     const type = pdf ? 'Dokument · PDF' : item.kind === 'page' ? 'Side · HTML' : 'Dokument';
     const b = button('media-card', item, `Åbn ${item.name}`);
-    b.innerHTML = `<span class="media-pic">${FILE_ICON}</span><span class="media-info"><b>${esc(item.name.replace(/\.(html?|pdf)$/i, ''))}</b><span>${type}</span></span><span class="media-open">Åbn</span>`;
+    b.innerHTML = `<span class="media-pic">${FILE_ICON}</span><span class="media-info"><b data-raa>${esc(item.name.replace(/\.(html?|pdf)$/i, ''))}</b><span>${type}</span></span><span class="media-open">Åbn</span>`;
     if (item.kind === 'page' && !pdf && !item.pending) {
       // Siden vises i lille udgave uden scripts.
       b.firstChild.replaceChildren(frame(item));
@@ -246,13 +251,17 @@
     });
   }
 
+  let waiting = 0;
   function scan() {
+    waiting = 0;
     const fresh = document.querySelectorAll('.media-strip:not([data-filled])');
     if (fresh.length) keepEnd(() => fresh.forEach(fill));
     // Brugerens egne billeder skal også kunne åbnes med tastaturet.
     document.querySelectorAll('img[data-pic]:not([tabindex])').forEach((i) => { i.tabIndex = 0; i.setAttribute('role', 'button'); });
+    trim(lists);
   }
-  new MutationObserver(scan).observe(document.body, { childList: true, subtree: true });
+  // Mens et svar skrives, ændrer siden sig hele tiden. Én gang pr. billede er nok
+  new MutationObserver(() => { waiting ||= requestAnimationFrame(scan); }).observe(document.body, { childList: true, subtree: true });
   document.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches?.('img[data-pic]')) e.target.click(); });
   scan();
 })();

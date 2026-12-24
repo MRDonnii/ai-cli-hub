@@ -302,10 +302,13 @@ def api_disconnect(body: DisconnectBody, _user: str = Depends(auth.get_current_u
     with _lock:
         if _external():
             raise HTTPException(409, "Tailscale styres uden for hubben (f.eks. af Unraid)")
-        _save(enabled=False, **({"owner": ""} if body.logout else {}))
-        _ts(*(("logout",) if body.logout else ("down",)))
+        code, out = _ts(*(("logout",) if body.logout else ("down",)))
+        stays = body.logout and code != 0
+        _save(enabled=False, **({"owner": ""} if body.logout and not stays else {}))
         _stop_daemon()
         _error = _serve_link = ""
+    if stays:
+        raise HTTPException(502, f"Forbindelsen er slået fra, men enheden kunne ikke logges ud af Tailscale. Fjern den på Tailscales egen side, eller forbind igen, og prøv én gang til. {_plain(out)}")
     return overview()
 
 

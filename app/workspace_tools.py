@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
+import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
@@ -18,7 +22,7 @@ def _run_git(cwd: str, args: list[str], timeout: int = 15) -> tuple[int, str, st
         return 1, "", "Mappen findes ikke"
     try:
         proc = subprocess.run(
-            ["git", *args],
+            ["git", "-c", "core.fsmonitor=false", *args],  # ellers kan projektets egne indstillinger starte et program, bare ved at man ser på det
             cwd=str(target),
             capture_output=True,
             text=True,
@@ -69,6 +73,7 @@ def get_git_status(cwd: str) -> dict[str, Any]:
         "ahead": ahead,
         "behind": behind,
         "files": files[:150],
+        "files_total": len(files),  # der gemmes altid det hele, også det, der ikke er plads til her
         "recent_commits": commits,
     }
 
@@ -134,111 +139,94 @@ def read_project_file(cwd: str, rel_path: str) -> dict[str, Any]:
     target = (base / rel_path).resolve()
     if base not in target.parents or not target.is_file():
         raise FileNotFoundError("Fil findes ikke")
-    if target.stat().st_size > 250_000:
-        text = target.read_text(encoding="utf-8", errors="replace")[:250_000] + "\n\n... [forkortet ved 250 KB]"
-    else:
-        text = target.read_text(encoding="utf-8", errors="replace")
+    with target.open("rb") as f:  # en stor logfil må ikke fylde hele hukommelsen
+        got = f.read(250_001)
+    text = got[:250_000].decode("utf-8", "replace") + ("\n\n... [forkortet ved 250 KB]" if len(got) > 250_000 else "")
     return {"name": target.name, "rel": rel_path, "path": str(target), "content": text}
 
 
 # --- MCP Control Panel ---
 
+_SECRET = re.compile(r"key|token|secret|passw|auth|bearer|credential|header", re.I)
+
+
+def _hide(target: str) -> str:
+    """Listen vises på skærmen, så nøgler i adresser og kommandoer dækkes til."""
+    out: list[str] = []
+    for word in target.split():
+        if re.match(r"https?://", word):
+            url = urlsplit(word)
+            path = "/".join("***" if len(part) > 24 else part for part in url.path.split("/"))  # nogle adresser har nøglen i selve stien
+            query = "&".join(f"{q.partition('=')[0]}=***" for q in url.query.split("&")) if url.query else ""
+            word = urlunsplit((url.scheme, url.netloc.rpartition("@")[2], path, query, ""))
+        elif out and out[-1].startswith("-") and "=" not in out[-1] and _SECRET.search(out[-1]):
+            word = "***"
+        elif "=" in word and _SECRET.search(word.partition("=")[0]):
+            word = f"{word.partition('=')[0]}=***"
+        elif len(word) > 24 and re.fullmatch(r"[A-Za-z0-9_.\-]+", word) and re.search(r"\d", word) and re.search(r"[A-Za-z]", word):
+            word = "***"  # ligner selv en nøgle
+        out.append(word)
+    return " ".join(out)
+
+
+def _missing(cmd: str, args: list[str]) -> str:
+    """Det, der mangler på disken, for at værktøjet kan starte. Tom, når alt er der."""
+    if not cmd or not shutil.which(cmd):
+        return cmd or "kommandoen"
+    script = next((a for a in args if not a.startswith("-")), "")
+    return script if script.startswith("/") and not Path(script).exists() else ""
+
+
+def _mcp_servers() -> dict[str, dict[str, Any]]:
+    """Værktøjerne, som de står i agenternes egne filer, med nøgler og det hele. Må ikke sendes til siden."""
+    found: dict[str, dict[str, Any]] = {}
+
+    def take(kind: str, cli: str, servers: Any) -> None:
+        for name, cfg in (servers if isinstance(servers, dict) else {}).items():
+            if isinstance(cfg, dict):
+                found[f"{kind}:{name}"] = {
+                    "cli": cli, "name": name, "url": str(cfg.get("url") or ""), "cmd": str(cfg.get("command") or ""),
+                    "args": [str(a) for a in cfg.get("args") or []],
+                    "headers": {str(k): str(v) for k, v in (cfg.get("headers") or cfg.get("http_headers") or {}).items()},
+                }
+
+    def read(file: Path, parse: Any) -> dict[str, Any]:
+        try:
+            return dict(parse(file.read_text(encoding="utf-8", errors="replace")))
+        except (OSError, ValueError, TypeError):
+            return {}
+
+    take("claude", "Claude Code", read(HOME / ".claude.json", json.loads).get("mcpServers"))
+    take("codex", "Codex (GPT)", read(HOME / ".codex" / "config.toml", tomllib.loads).get("mcp_servers"))
+    for file in sorted((HOME / ".gemini" / "config" / "plugins").glob("*/mcp_config.json")):
+        take("agy", "Antigravity (agy)", read(file, json.loads).get("mcpServers"))
+    return found
+
+
 def list_mcp_servers() -> list[dict[str, Any]]:
-    servers: list[dict[str, Any]] = []
-
-    # 1. Claude (~/.claude.json)
-    claude_json = HOME / ".claude.json"
-    if claude_json.exists():
-        try:
-            data = json.loads(claude_json.read_text(encoding="utf-8", errors="replace"))
-            for name, cfg in (data.get("mcpServers") or {}).items():
-                if not isinstance(cfg, dict):
-                    continue
-                url = cfg.get("url")
-                cmd = cfg.get("command")
-                servers.append({
-                    "id": f"claude:{name}",
-                    "cli": "Claude Code",
-                    "name": name,
-                    "transport": "http" if url else "stdio",
-                    "target": url or f"{cmd} {' '.join(cfg.get('args') or [])}".strip(),
-                    "ok": bool(url or (cmd and (Path(cmd).exists() or True))),
-                })
-        except Exception:
-            pass
-
-    # 2. Codex (~/.codex/config.toml)
-    codex_toml = HOME / ".codex" / "config.toml"
-    if codex_toml.exists():
-        try:
-            text = codex_toml.read_text(encoding="utf-8", errors="replace")
-            blocks = re.split(r"(?m)^\[mcp_servers\.([^\]]+)\]", text)
-            for i in range(1, len(blocks) - 1, 2):
-                sec = blocks[i].strip().strip('"')
-                if "." in sec:
-                    continue
-                body = blocks[i + 1].split("\n[", 1)[0]
-                m_url = re.search(r'^\s*url\s*=\s*"([^"]+)"', body, re.M)
-                m_cmd = re.search(r'^\s*command\s*=\s*"([^"]+)"', body, re.M)
-                target = m_url.group(1) if m_url else (m_cmd.group(1) if m_cmd else "")
-                servers.append({
-                    "id": f"codex:{sec}",
-                    "cli": "Codex (GPT)",
-                    "name": sec,
-                    "transport": "http" if m_url else "stdio",
-                    "target": target,
-                    "ok": bool(target),
-                })
-        except Exception:
-            pass
-
-    # 3. Antigravity (~/.gemini/config/plugins/*/mcp_config.json)
-    plugins_dir = HOME / ".gemini" / "config" / "plugins"
-    if plugins_dir.exists():
-        for mfile in sorted(plugins_dir.glob("*/mcp_config.json")):
-            try:
-                data = json.loads(mfile.read_text(encoding="utf-8", errors="replace"))
-                for name, cfg in (data.get("mcpServers") or {}).items():
-                    if not isinstance(cfg, dict):
-                        continue
-                    url = cfg.get("url")
-                    cmd = cfg.get("command")
-                    args = cfg.get("args") or []
-                    target = url or f"{cmd} {' '.join(args)}".strip()
-                    exists_ok = True
-                    if not url and args:
-                        exists_ok = Path(args[0]).exists()
-                    servers.append({
-                        "id": f"agy:{name}",
-                        "cli": "Antigravity (agy)",
-                        "name": name,
-                        "transport": "http" if url else "stdio",
-                        "target": target,
-                        "ok": exists_ok,
-                    })
-            except Exception:
-                continue
-
-    return servers
+    return [{
+        "id": sid, "cli": s["cli"], "name": s["name"], "transport": "http" if s["url"] else "stdio",
+        "target": _hide(s["url"] or " ".join([s["cmd"], *s["args"]])), "ok": bool(s["url"]) or not _missing(s["cmd"], s["args"]),
+    } for sid, s in _mcp_servers().items()]
 
 
 async def test_mcp_server(server_id: str) -> dict[str, Any]:
-    servers = {s["id"]: s for s in list_mcp_servers()}
-    srv = servers.get(server_id)
+    srv = (await asyncio.to_thread(_mcp_servers)).get(server_id)
     if not srv:
         raise ValueError("MCP-server ikke fundet")
-
-    if srv["transport"] == "http":
-        url = srv["target"]
-        try:
-            async with httpx.AsyncClient(timeout=6.0, verify=False) as client:
-                resp = await client.get(url)
-            # Mange MCP webhooks svarer 405/400/200 på GET — alt under 500 betyder endpointet lever!
-            return {"ok": resp.status_code < 500, "detail": f"HTTP {resp.status_code} (endpoint svarer)"}
-        except Exception as exc:
-            return {"ok": False, "detail": f"Kunne ikke nå URL: {exc}"}
-    else:
-        parts = srv["target"].split()
-        script = parts[1] if len(parts) > 1 else (parts[0] if parts else "")
-        ok = bool(script and Path(script).exists())
-        return {"ok": ok, "detail": "Kommando/script fundet på disk" if ok else f"Fil mangler: {script}"}
+    if not srv["url"]:
+        gone = _missing(srv["cmd"], srv["args"])
+        return {"ok": not gone, "detail": f"Mangler på serveren: {_hide(gone)}" if gone else "Programmet findes på serveren"}
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client, client.stream("GET", srv["url"], headers=srv["headers"]) as res:
+            code = res.status_code  # kun svaret tæller. Nogle værktøjer holder linjen åben bagefter
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
+        if "CERTIFICATE_VERIFY_FAILED" in str(exc):
+            return {"ok": False, "detail": "Certifikatet på adressen kan ikke godkendes, så forbindelsen er ikke sikker"}
+        return {"ok": False, "detail": "Adressen svarer ikke"}
+    if code in (401, 403):
+        # Uden en nøgle i filen kan agenten være logget ind på sin egen måde, og det kan hubben ikke se
+        return {"ok": not srv["headers"], "detail": "Nøglen blev afvist" if srv["headers"] else "Svarer, men kræver login. Hubben kan ikke se, om agenten er logget ind"}
+    if code in (404, 410):
+        return {"ok": False, "detail": "Der er ikke noget værktøj på adressen"}
+    return {"ok": code < 500, "detail": "Svarer" if code < 500 else f"Svarer med en fejl ({code})"}  # 400, 405 og 406 er normale svar på et tomt kald

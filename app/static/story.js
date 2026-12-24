@@ -32,7 +32,7 @@
 
   // --- Trin ---
   const PAST = {
-    command: (n, s) => (n === 1 ? s.label : `Kørte ${n} kommandoer`),
+    command: (n, s) => (n === 1 ? window.__raa(s.label) : `Kørte ${n} kommandoer`),
     read: (n, s) => (n === 1 ? `Læste ${s.label}` : `Læste ${n} filer`),
     edit: (n, s) => (n === 1 ? `Rettede ${s.label}` : `Rettede ${n} filer`),
     search: (n, s) => (n === 1 ? `Søgte efter ${s.label}` : `Søgte ${n} gange`),
@@ -43,8 +43,8 @@
     tool: (n, s) => (n === 1 ? `Brugte ${s.label}` : `Brugte ${n} værktøjer`),
   };
   const NOW = {
-    command: (s) => s.label, read: (s) => `Læser ${s.label}`, edit: (s) => `Retter ${s.label}`, search: (s) => `Søger efter ${s.label}`, web: (s) => `Søger på nettet: ${s.label}`,
-    agent: (s) => `Hjælper: ${s.label}`, plan: (s) => s.label, ask: () => 'Venter på dit svar', tool: (s) => `Bruger ${s.label}`,
+    command: (s) => window.__raa(s.label), read: (s) => `Læser ${s.label}`, edit: (s) => `Retter ${s.label}`, search: (s) => `Søger efter ${s.label}`, web: (s) => `Søger på nettet: ${s.label}`,
+    agent: (s) => `Hjælper: ${s.label}`, plan: (s) => window.__raa(s.label), ask: () => 'Venter på dit svar', tool: (s) => `Bruger ${s.label}`,
   };
   // Et trin, hvor brugeren er spurgt, står altid for sig selv og foldes aldrig væk.
   const isAsk = (p) => p.t === 'work' && Boolean(p.steps?.[0]?.qa);
@@ -70,10 +70,10 @@
     const words = [...kinds].map(([k, list]) => {
       // Samme fil rettet tre gange er én fil.
       const names = new Set(list.map((s) => s.label));
-      return (PAST[k] || PAST.tool)(['read', 'edit'].includes(k) ? names.size : list.length + (k === 'command' ? cut : 0), list[0]);
+      return window.__t((PAST[k] || PAST.tool)(['read', 'edit'].includes(k) ? names.size : list.length + (k === 'command' ? cut : 0), list[0]));
     });
     const text = words.slice(0, 3).map((w, i) => (i ? w[0].toLowerCase() + w.slice(1) : w)).join(', ');
-    return words.length > 3 ? `${text} og mere` : text;
+    return window.__raa(words.length > 3 ? window.__t(`${text} og mere`) : text); // stykkerne er allerede på det rigtige sprog
   }
 
   function stepHtml(s, key, live) {
@@ -133,7 +133,8 @@
   // Kopiér tager selve svaret med, ikke de korte beskeder undervejs.
   const isAside = (p) => p.text.length < 600 && !/```|!\[|\.(png|jpe?g|svg|html|pdf)\b/i.test(p.text);
   const stepCount = (items) => items.reduce((n, p) => n + (p.steps?.length || 0) + (p.cut || 0), 0);
-  const md = (text) => window.__markdown(text);
+  // "*Svaret blev afbrudt.*" til sidst er skrevet af hubben, ikke af agenten
+  const md = (text) => window.__markdown(String(text).replace(/(^|\n)\*((?:Svaret|Arbejdet) [^*\n]+)\*\s*$/, (_, line, said) => `${line}*${window.__t(said)}*`));
 
   // Fejl skrives af hubben efter en tom linje med dette tegn foran. Inde i en kodeblok er det agentens egen tekst.
   // Lukkes blokken aldrig i et færdigt svar, er svaret afbrudt, og så er det fejlen.
@@ -195,9 +196,10 @@
 
   function userHtml(m, extra = '') {
     const files = (m.attachments || []).map((a) => {
-      if (a.is_image && a.url) return `<img class="msg-att-img" src="${esc(a.url)}" alt="${esc(a.name)}" loading="lazy" data-pic="${esc(a.url)}">`;
+      const ok = window.__ownFile(a.url);
+      if (a.is_image && ok) return `<img class="msg-att-img" src="${esc(a.url)}" alt="${esc(window.__raa(a.name))}" loading="lazy" data-pic="${esc(a.url)}">`;
       const inner = `<span class="file-ic">${svg(ICON.read)}</span><span>${esc(a.name)}</span>`;
-      return a.url ? `<a class="msg-att-file" href="${esc(a.url)}" target="_blank" rel="noopener">${inner}</a>` : `<span class="msg-att-file">${inner}</span>`;
+      return ok ? `<a class="msg-att-file" href="${esc(a.url)}" target="_blank" rel="noopener">${inner}</a>` : `<span class="msg-att-file">${inner}</span>`;
     }).join('');
     const skills = (m.skills || []).map((s) => `<span class="skill-tag">/${esc(s.slug)}</span>`).join('');
     const text = m.content || '';
@@ -363,7 +365,7 @@
     if (fresh) fresh.pos += text.length;
     if (old) {
       const n = run.nodes[run.nodes.length - 1];
-      if (n?.nodeType === 3) n.data += add.slice(0, old); else el.insertBefore(document.createTextNode(add.slice(0, old)), before);
+      if (n?.nodeType === 3) n.textContent += add.slice(0, old); else el.insertBefore(document.createTextNode(add.slice(0, old)), before);
     }
     if (old < add.length) {
       const s = document.createElement('span');
@@ -471,6 +473,7 @@
       el.__copy = row.copy; el.__q = row.q; el.__row = row;
       if (el !== at) box.insertBefore(el, at); else at = at.nextElementSibling;
     }
+    window.__sprog?.straks?.();
     if (still) { still(); return; }
     if (crew) {
       // Svar fra flere kommer på én gang. De skal læses fra begyndelsen, så spørgsmålet bliver stående øverst.
@@ -596,7 +599,7 @@
   function settle(node, ts) {
     node.querySelectorAll('.fresh').forEach((s) => {
       if (ts - s.__at < FADE) return;
-      if (s.previousSibling?.nodeType === 3) { s.previousSibling.data += s.textContent; s.remove(); } else s.replaceWith(s.textContent);
+      if (s.previousSibling?.nodeType === 3) { s.previousSibling.textContent += s.textContent; s.remove(); } else s.replaceWith(s.textContent);
     });
   }
   // Et stykke tekst midt i en sætning: halvfærdige tegn for fed, kode, links og lister må ikke blinke forbi.

@@ -145,7 +145,10 @@
   function openTeam() {
     if (window.__chatBusy()) { ui.toast('Vent, til svaret er færdigt'); return; }
     const all = ready(), saved = recall('aihub_hold', {});
-    const files = S.attachments;
+    const files = [...S.attachments];
+    // Det hele gælder den samtale og den mappe, der var valgt, da vinduet blev åbnet
+    const at = S.activeChatId, cwd = $('chat-cwd').value, mode = $('chat-mode').value || 'auto', project = $('chat-project-sel')?.value || '', before = input.value;
+    let cid = at;
     const task = ui.field('Opgaven', { tag: 'textarea', value: input.value.trim(), placeholder: 'Skriv, hvad de skal løse sammen' });
     task.style.resize = 'none';
     const picks = TEAM.map(([key, label, , fam]) => {
@@ -158,12 +161,12 @@
       fields: [ui.note('De arbejder efter hinanden og bygger videre på det, den forrige har lavet.', 'soft'), files.length && ui.note(files.length === 1 ? 'Filen i skrivefeltet følger med.' : `De ${files.length} filer i skrivefeltet følger med.`, 'soft'), task.box, ...picks.map((s) => s.box)].filter(Boolean),
       submit: async () => {
         const prompt = task.value.trim();
-        const agents = TEAM.map(([, role, instructions], i) => ({ role, instructions, provider: picks[i].value, model: '', mode: $('chat-mode').value || 'auto' })).filter((a) => a.provider);
+        const agents = TEAM.map(([, role, instructions], i) => ({ role: window.__t(role), instructions: window.__t(instructions), provider: picks[i].value, model: '', mode })).filter((a) => a.provider);
         if (!prompt) throw new Error('Skriv, hvad opgaven er.');
         if (!agents.length) throw new Error('Vælg mindst én agent.');
         remember('aihub_hold', Object.fromEntries(TEAM.map(([key], i) => [key, picks[i].value])));
-        const cwd = $('chat-cwd').value;
-        const cid = S.activeChatId || (await ui.api('/api/chats', { title: 'Ny opgave', cwd, provider: agents[0].provider, project_id: $('chat-project-sel')?.value || '' })).chat.id;
+        if (cid && (S.activeRuns[cid] || S.chats.find((c) => c.id === cid)?.running)) throw new Error('Vent, til svaret er færdigt.');
+        cid ||= (await ui.api('/api/chats', { title: 'Ny opgave', cwd, provider: agents[0].provider, project_id: project })).chat.id;
         const res = await fetch(`/api/chats/${cid}/team`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt, strategy: 'pipeline', cwd, agents, attachments: files, pick: acts.shown(cid) }) });
         if (!res.ok) throw new Error('Holdet kunne ikke startes. Prøv igen.');
         // Når den første linje er her, er holdet i gang i hubben, og samtalen følger det selv.
@@ -174,8 +177,10 @@
         reader.cancel().catch(() => {});
         const said = JSON.parse(first.split('\n\n')[0].slice(5) || '{}');
         if (said.type === 'error') throw new Error(said.message);
-        input.value = '';
-        window.__setAttachments([]);
+        if (!said.type) throw new Error('Holdet svarede ikke. Se efter i samtalen, om det er i gang, før du prøver igen.');
+        if (S.activeChatId !== at) { ui.toast('Holdet er i gang i den anden samtale.', false, 'Åbn', () => window.__openChat(cid)); return; }
+        if (input.value === before) input.value = ''; // det, der er skrevet imens, bliver
+        window.__setAttachments(S.attachments.filter((a) => !files.some((f) => f.path === a.path)));
         input.dispatchEvent(new Event('input', { bubbles: true }));
         await window.__openChat(cid);
         story.toEnd();

@@ -15,7 +15,7 @@ import weakref
 from pathlib import Path
 from typing import Any
 
-from app import accounts, handover, spoerg
+from app import accounts, flow, handover, spoerg
 from app.helpers import Helpers
 
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
@@ -23,6 +23,7 @@ SETTINGS_FILE = DATA_DIR / "app_sync.json"
 FIRST = "claude-primary"
 MAX_OPEN = 4  # de nyeste samtaler holdes åbne. Hver fylder 50-100 MB
 KEEP_S = 24 * 3600
+SILENT_S = 60  # så længe ventes der på svaret, når Claude har sagt, at beskeden er færdig
 SETTLE_S = 8  # så længe må Claude være om at gå i gang med en besked, der kom, mens den svarede
 # Så længe må noget i baggrunden være tavst, før det ikke længere holder samtalen åben. En kommando kan være en server, der aldrig slutter.
 BACKGROUND_S = 24 * 3600
@@ -333,6 +334,15 @@ class _Live:
             turn.finish(0)
             self.rest()
 
+    async def _unanswered(self, turn: Turn) -> None:
+        """Claude har lagt beskeden fra sig. Kommer svaret ikke lige efter, ville samtalen ellers stå og arbejde for altid."""
+        while (left := self.heard + SILENT_S - time.time()) > 0:
+            await asyncio.sleep(left)
+        if self.turn is turn and not self.current:
+            self.turn = None
+            turn.finish(0)
+            self.rest()
+
     def interrupt(self, turn: Turn) -> None:
         self.recall()  # ellers begyndte den på dem, når den er stoppet
         if self.turn is turn:
@@ -491,6 +501,8 @@ class _Live:
                 self.idle.clear()
             elif ev.get("state") != "queued" and command == self.current:  # stoppet uden et svar
                 self.current = ""
+                if self.turn and command in self.mine:
+                    self.tasks.append(asyncio.create_task(self._unanswered(self.turn)))
                 self.rest()
             return
         self.helpers.see(ev)
@@ -679,7 +691,9 @@ def _merge(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for m in messages:
         if out and m["role"] == "assistant" == out[-1]["role"]:
-            out[-1] = {**m, "id": out[-1]["id"], "content": "\n\n".join(t for t in (out[-1]["content"], m["content"]) if t), "parts": [*out[-1]["parts"], *_parts(m)]}
+            changed = [x["changed"] for x in (out[-1], m) if x.get("changed")]
+            out[-1] = {**m, "id": out[-1]["id"], "content": "\n\n".join(t for t in (out[-1]["content"], m["content"]) if t), "parts": [*out[-1]["parts"], *_parts(m)],
+                       **({"changed": flow.join_changed(*changed)} if changed else {})}
         else:
             out.append({**m, "parts": _parts(m)} if m["role"] == "assistant" else m)
     for m in out:

@@ -25,6 +25,7 @@ IMAGES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif"}
 KINDS = {**{e: "image" for e in IMAGES}, ".svg": "svg", ".html": "html", ".htm": "html", ".pdf": "pdf", ".mmd": "mermaid", ".mermaid": "mermaid"}
 MAX_SIZE = 30 * 1024 * 1024
 MERMAID_URL = "https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js"
+MERMAID_SHA256 = "a43bc1afd446f9c4cc66ac5dd45d02e8d65e26fc5344ec0ef787f88d6ddb6f9e"  # som i pakken fra npm
 _CDN = "https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com"
 # En vist side må køre sine egne scripts, men kan hverken nå hubben eller sende noget ud.
 HTML_CSP = (
@@ -48,7 +49,7 @@ def _hidden_ok(parts: tuple[str, ...]) -> bool:
         rest = parts[i + 1:]
         if part.startswith(".codex") and rest[:1] == ("generated_images",):
             continue
-        if part == ".gemini" and len(rest) > 2 and rest[1] == "brain":
+        if (part == ".gemini" or part.startswith(".agy-konto-")) and len(rest) > 2 and rest[1] == "brain":
             continue
         return False
     return True
@@ -215,6 +216,8 @@ async def api_media_file(path: str, download: bool = False, _user: str = Depends
 def _fetch_mermaid(target: Path) -> None:
     with urllib.request.urlopen(MERMAID_URL, timeout=30) as resp:
         data = resp.read()
+    if hashlib.sha256(data).hexdigest() != MERMAID_SHA256:  # den kører på hubbens egen side
+        raise OSError("filen er ikke den, den skal være")
     _store(target, data)
 
 

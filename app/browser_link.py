@@ -31,7 +31,7 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field, ValidationError
 
 from app import filer
-from app.auth import get_current_user, is_direct_local
+from app.auth import get_current_user
 
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
 STATE_FILE = DATA_DIR / "browsers.json"
@@ -259,7 +259,8 @@ def _chat_for_control(chat_id: str) -> dict[str, Any]:
     # En gæst må aldrig nå brugerens browser, heller ikke ved at skrive i en af brugerens egne samtaler.
     # En agent på et hold har sin egen skjulte samtale, så dér gælder det den samtale, holdet arbejder i.
     seen = chat_manager.load_chat(chat["part_of"]) or {} if chat.get("part_of") else chat
-    if chat.get("guest") or seen.get("guest") or guests.has_been_in(seen.get("id", chat_id)):
+    # Listen over gæster glemmer de ældste, men beskederne husker selv, hvem der skrev dem.
+    if chat.get("guest") or seen.get("guest") or guests.has_been_in(seen.get("id", chat_id)) or any(m.get("guest") for m in seen.get("messages") or []):
         raise Refused("En gæst har skrevet i samtalen. Derfor kan den ikke bruge browseren.")
     return chat
 
@@ -676,10 +677,10 @@ class Command(BaseModel):
 @router.post("/api/browser/command")
 async def api_command(body: Command, request: Request):
     # Kun kommandoen selv. En hjemmeside i en browser inde i containeren (prøverum) sender altid en af de to første.
-    if any(request.headers.get(h) for h in ("origin", "sec-fetch-site")) or not await asyncio.to_thread(is_direct_local, request):
-        raise HTTPException(status_code=403, detail="Kun til agenterne i hubben")
     from app import styring
 
+    if any(request.headers.get(h) for h in ("origin", "sec-fetch-site")) or not await styring.from_agent(request, body.chat):
+        raise HTTPException(status_code=403, detail="Kun til agenterne i hubben")
     if not styring.is_from(request, body.chat):
         return {"ok": False, "text": styring.NOT_YOURS}
     try:

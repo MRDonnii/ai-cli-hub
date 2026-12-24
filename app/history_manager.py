@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import re
@@ -248,17 +249,16 @@ def _scan_agy_conversations(provider_id: str, base: Path, label: str, color: str
         return []
     items: list[dict[str, Any]] = []
     try:
-        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-        rows = con.execute(
-            """
-            SELECT conversation_id, title, preview, last_modified_time, workspace_uris, step_count, project_id
-            FROM conversation_summaries
-            WHERE nesting_depth = 0 AND (parent_conversation_id IS NULL OR parent_conversation_id = '')
-            ORDER BY last_modified_time DESC
-            LIMIT 300
-            """
-        ).fetchall()
-        con.close()
+        with contextlib.closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as con:
+            rows = con.execute(
+                """
+                SELECT conversation_id, title, preview, last_modified_time, workspace_uris, step_count, project_id
+                FROM conversation_summaries
+                WHERE nesting_depth = 0 AND (parent_conversation_id IS NULL OR parent_conversation_id = '')
+                ORDER BY last_modified_time DESC
+                LIMIT 300
+                """
+            ).fetchall()
     except Exception:
         return []
 
@@ -694,14 +694,14 @@ def sync_chat_from_disk(chat: dict[str, Any]) -> dict[str, Any]:
 
 def _save_sync(chat: dict[str, Any], changes: dict[str, Any]) -> dict[str, Any]:
     """Gemmer nyt fra kilden, medmindre samtalen har ændret sig, siden den blev læst. Så er det klar til næste runde."""
-    from app.chat_manager import CHAT_LOCK, is_running, load_chat, save_changes
+    from app.chat_manager import CHAT_LOCK, is_busy, load_chat, save_changes
 
     with CHAT_LOCK:
         now = load_chat(chat["id"])
         if now is None:
             return chat
         same = [m.get("id") for m in now.get("messages", [])] == [m.get("id") for m in chat.get("messages", [])]
-        if is_running(chat["id"]) or not same:
+        if is_busy(chat["id"]) or not same:
             return now
         return save_changes(chat["id"], changes) or now
 
@@ -725,9 +725,9 @@ def _never_sent(messages: list[dict[str, Any]], source: list[dict[str, Any]]) ->
 
 def _source_changes(chat: dict[str, Any]) -> dict[str, Any]:
     """Det, der er nyt i kildefilen, uden at gemme noget."""
-    from app.chat_manager import is_running
+    from app.chat_manager import is_busy
 
-    if is_running(str(chat.get("id"))):
+    if is_busy(str(chat.get("id"))):
         return {}
     # Overskriv ikke native multi-provider AI CLI Hub-chats med en enkelt CLI-log
     if not chat.get("imported_uid") or len(chat.get("provider_sessions") or {}) > 1 or chat.get("chat_sessions"):
@@ -824,7 +824,7 @@ def _chat_metas() -> list[dict[str, Any]]:
 
 def auto_sync_latest_to_chats(limit: int = 300) -> dict[str, int]:
     """Holder samtaler, navne og projekter ens med Claude, GPT og Google. Kører i en baggrundstråd."""
-    from app.chat_manager import CHAT_LOCK, get_active_runs_summary, is_running, list_chat_projects
+    from app.chat_manager import CHAT_LOCK, get_active_runs_summary, is_busy, list_chat_projects
 
     if not _sync_lock.acquire(blocking=False):
         return {"imported": 0, "updated": 0}
@@ -843,7 +843,7 @@ def auto_sync_latest_to_chats(limit: int = 300) -> dict[str, int]:
             count[provider] = count.get(provider, 0) + 1
             meta = owners.get(uid)
             if meta:
-                if meta.get("deleted") or meta["imported_uid"] != uid or is_running(meta["id"]):
+                if meta.get("deleted") or meta["imported_uid"] != uid or is_busy(meta["id"]):
                     continue
                 try:
                     mtime = Path(it["source_path"]).stat().st_mtime

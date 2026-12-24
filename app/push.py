@@ -11,6 +11,7 @@ import fcntl
 import json
 import os
 import re
+import secrets
 import struct
 import time
 from pathlib import Path
@@ -22,7 +23,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
-from app import filer, handover
+from app import filer, handover, sprog
 from app.auth import get_current_user
 from app.plain_text import clean
 
@@ -71,7 +72,7 @@ def vapid_key() -> Any:
         pem = ec.generate_private_key(ec.SECP256R1()).private_bytes(
             serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
         DATA_DIR.mkdir(parents=True, exist_ok=True)
-        tmp = KEY_FILE.with_name(f"{KEY_FILE.name}.{os.getpid()}.tmp")
+        tmp = KEY_FILE.with_name(f"{KEY_FILE.name}.{secrets.token_hex(4)}.tmp")
         with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
             f.write(pem)
         with contextlib.suppress(FileExistsError):
@@ -242,10 +243,10 @@ async def notify(chat_id: str, title: str, answer: dict[str, Any], failed: bool 
     at = int(answer.get("created_at") or time.time())
     text = first_line(answer.get("content", ""))
     if failed:
-        text = f"Noget gik galt. {first_line(str(answer.get('content', '')).replace('⚠️', ''), 110)}".strip()
+        text = f"{sprog.pick('Noget gik galt.', 'Something went wrong.')} {first_line(sprog.known(str(answer.get('content', '')).replace('⚠️', '').strip()), 110)}".strip()
     elif asks:
-        text = f"Venter på dit svar. {asked or text}".strip()
-    message = {"title": first_line(title, 60) or "AI CLI Hub", "body": text or "Svaret er klar", "chat": chat_id}
+        text = f"{sprog.pick('Venter på dit svar.', 'Waiting for your answer.')} {asked or text}".strip()
+    message = {"title": first_line(title, 60) or "AI CLI Hub", "body": text or sprog.pick("Svaret er klar", "The answer is ready"), "chat": chat_id}
     worth_it = failed or asks or planned or (answer.get("duration_ms") or 0) >= LONG_ENOUGH * 1000
     with _state() as data:
         _add(data, chat_id, failed, asks, at, message if worth_it else None)
@@ -257,6 +258,7 @@ async def notify(chat_id: str, title: str, answer: dict[str, Any], failed: bool 
         return
     # Står samtalen fremme på en skærm, siger den til, når svaret er set. Er en skærm faldet ud, får den beskeden lidt senere.
     done: set[str] = set()
+    began = time.monotonic()
     while True:
         with _state() as data:
             screens, unseen = _watched(data), _unseen(data)
@@ -277,7 +279,7 @@ async def notify(chat_id: str, title: str, answer: dict[str, Any], failed: bool 
         results = await asyncio.gather(*(_post(s, {**message, "badge": len(unseen)}, chat_id) for s in now), return_exceptions=True)
         for err in (r for r in results if isinstance(r, Exception)):
             print(f"[AI-CLI-Hub] Beskeden kunne ikke sendes: {err}", flush=True)
-        await asyncio.sleep(2)
+        await asyncio.sleep(2 if time.monotonic() - began < 120 else 15)  # en skærm kan stå fremme hele dagen uden at vise svaret
 
 
 # --- iPhone-appen ---
@@ -346,6 +348,7 @@ async def _until_news(request: Request, device: str, after: int, hold: bool) -> 
 # Planlagte opgaver, der er i gang: skal der kun gives besked, hvis der er noget at sige, og gik det galt?
 planned_chats: dict[str, dict[str, bool]] = {}
 NOTHING = "Intet at melde"
+NOTHING_EN = "Nothing to report"
 
 
 async def tell(title: str, body: str) -> None:
@@ -365,7 +368,7 @@ async def tell(title: str, body: str) -> None:
 
 def is_nothing(content: str) -> bool:
     """Kun når det er hele svaret. "Intet at melde på server 1. Server 2 er nede." er en besked værd."""
-    return " ".join(re.findall(r"\w+", content)).lower() == NOTHING.lower()
+    return " ".join(re.findall(r"\w+", content)).lower() in (NOTHING.lower(), NOTHING_EN.lower())
 
 
 def answer_done(chat_id: str, title: str, answer: dict[str, Any], failed: bool = False) -> None:
@@ -464,7 +467,7 @@ async def api_push_test(body: EndpointBody, _user: str = Depends(get_current_use
     if not sub or not available():
         raise HTTPException(status_code=404, detail="Denne enhed er ikke tilmeldt. Slå beskeder fra og til igen.")
     try:
-        status = await _post(sub, {"title": "AI CLI Hub", "body": "Sådan ser det ud, når et svar er klar.", "chat": "", "badge": badge}, "proeve")
+        status = await _post(sub, {"title": "AI CLI Hub", "body": sprog.pick("Sådan ser det ud, når et svar er klar.", "This is what it looks like when an answer is ready."), "chat": "", "badge": badge}, "proeve")
     except httpx.HTTPError:
         status = 0
     if not 200 <= status < 300:

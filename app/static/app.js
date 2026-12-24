@@ -42,7 +42,42 @@
 
   window.__showLogin = showLogin;
 
+  // Kladder, samtaler og valg i browseren hører til den, der er logget ind. Logger en anden ind, lægges de til side under
+  // ejerens navn og hentes frem igen, når han kommer tilbage. Siden hentes på ny, så intet bliver hængende i hukommelsen.
+  const OWNER = 'aihub_ejer', ASIDE = 'aihub_gemt_';
+  const MINE = /^aihub_(drafts|running|done|active_chat_id|used_at|home_pick|home_surface|ultracode|ultracode_usendt|outbox_.+|hold|spoerg_alle|hurtig|bakke|kind|last_.+|filter_prov)$/;
+  let owner = '';
+  function claim(me) {
+    try {
+      const old = localStorage.getItem(OWNER);
+      owner = me.guest ? `gæst ${me.guest.id}` : me.username; // to gæster kan hedde det samme
+      if (old === owner) return false;
+      // Fra før der blev skrevet navn på: det er ejerens, for en gæst kommer først til bagefter
+      if (!old && !me.guest) { localStorage.setItem(OWNER, owner); return false; }
+      const keys = Object.keys(localStorage).filter((k) => MINE.test(k)), kept = localStorage.getItem(ASIDE + owner);
+      const theirs = Object.fromEntries(keys.map((k) => [k, localStorage.getItem(k)]));
+      // Der ryddes først, så kopien har plads. Fejler den, må den næste stadig ikke se noget.
+      keys.forEach((k) => localStorage.removeItem(k));
+      localStorage.removeItem(ASIDE + owner);
+      try {
+        if (keys.length) localStorage.setItem(ASIDE + (old || localStorage.getItem('aihub_user') || 'ejer'), JSON.stringify(theirs));
+      } catch {}
+      for (const [k, v] of Object.entries(JSON.parse(kept || '{}'))) if (MINE.test(k)) localStorage.setItem(k, v);
+      localStorage.setItem(OWNER, owner);
+      sessionStorage.removeItem('aihub_filer');
+      return true;
+    } catch { return false; } // uden lager er der heller intet at blande sammen
+  }
+  function fresh() {
+    $('app-shell').classList.add('hidden'); // så den gamle side ikke gemmer noget på vej ud
+    location.reload();
+  }
+  // Logger en anden ind i et andet faneblad, gælder det også her
+  window.addEventListener('storage', (e) => { if (e.key === OWNER && owner && e.newValue && e.newValue !== owner) fresh(); });
+  window.addEventListener('aihub-renamed', (e) => { owner = e.detail; try { localStorage.setItem(OWNER, owner); } catch {} });
+
   function showApp(me) {
+    if (claim(me)) return fresh();
     hideSplash();
     state.user = me.username;
     $('current-user').textContent = me.username;
@@ -100,7 +135,8 @@
     if (from !== name && (how === 'ind' || how === 'ud')) slide(from, name, how === 'ud');
     if (name === 'terminal') {
       renderTerminalTabs();
-      if (state.activeSessionId) setTimeout(fitTerminal, 50);
+      if (state.activeSessionId && state.term) setTimeout(fitTerminal, 50);
+      else if (state.activeSessionId) attachSession(state.activeSessionId);
       else if (state.sessions.length) attachSession(state.sessions[0].id);
     } else if (name === 'dashboard') { loadSystem(); loadSessions(); }
     window.dispatchEvent(new CustomEvent('aihub-view', { detail: name }));
@@ -187,7 +223,7 @@
       ? group('Forbindelser', [
         ...list.map((item, i) => row({
           dot: item.ok ? 'ok' : 'off',
-          title: item.name,
+          title: window.__raa(item.name),
           value: item.ok ? 'Svarer' : 'Svarer ikke',
           run: () => editLink(i),
         })),
@@ -247,12 +283,12 @@
       if (!all.length) return ui.empty('folder', folderFind ? 'Ingen mapper passer på det, du har skrevet.' : 'Her kommer mapperne med dine projekter.');
       const groups = new Map();
       all.forEach((p) => groups.set(p.group, [...(groups.get(p.group) || []), p]));
-      return [...groups].map(([name, items]) => group(name, items.map((p) => row({ icon: 'folder', title: p.name, sub: ui.place(p.path), run: () => openFolder(p) }))));
+      return [...groups].map(([name, items]) => group(name, items.map((p) => row({ icon: 'folder', title: window.__raa(p.name), sub: ui.place(p.path), run: () => openFolder(p) }))));
     });
   }
   function openFolder(p) {
     const start = (preset) => async () => { me.close(); await window.__openProj(preset, p.path); };
-    const me = ui.sheet({ title: p.name, body: el('div', '',
+    const me = ui.sheet({ title: window.__raa(p.name), body: el('div', '',
       group('Åbn i terminal med', [
         ...Object.entries(state.presets).filter(([id]) => id !== 'bash').map(([id, p]) => [id, ui.shortAgent(p.label)]).map(([id, name]) => row({ icon: 'terminal', title: name, run: start(id) })),
         row({ icon: 'terminal', title: 'Kun kommandolinjen', run: start('bash') }),
@@ -281,7 +317,7 @@
     ]));
     renderTerminalTabs();
   }
-  const sessionRow = (s, run, value) => el('div', 'u-pair', row({ color: s.color, title: s.title, sub: ui.place(s.cwd), value, arrow: false, run }), ui.round('Luk terminalen', 'close', () => closeSession(s)));
+  const sessionRow = (s, run, value) => el('div', 'u-pair', row({ color: s.color, title: window.__raa(s.title), sub: ui.place(s.cwd), value, arrow: false, run }), ui.round('Luk terminalen', 'close', () => closeSession(s)));
 
   async function closeSession(s) {
     if (!await ui.ask({ title: 'Luk terminalen?', text: `Det, der kører i ${s.title}, bliver stoppet.`, yes: 'Luk den', danger: true })) return;
@@ -327,7 +363,7 @@
 
   function renderTerminalTabs() {
     $('term-tabs').replaceChildren(...state.sessions.map((s) => {
-      const b = ui.work(el('button', 'term-tab', el('i', 'u-dot'), el('span', '', s.title)), () => attachSession(s.id));
+      const b = ui.work(el('button', 'term-tab', el('i', 'u-dot'), el('span', '', window.__raa(s.title))), () => attachSession(s.id));
       b.type = 'button';
       b.setAttribute('aria-pressed', String(s.id === state.activeSessionId));
       b.firstChild.style.background = s.color;
@@ -466,12 +502,12 @@
     const b = el('button', '', label);
     b.type = 'button';
     if (name) b.setAttribute('aria-label', name);
-    let wait, again;
+    let wait, again, held = false;
     const stop = () => { clearTimeout(wait); clearInterval(again); };
     b.addEventListener('mousedown', (e) => e.preventDefault());
-    b.addEventListener('click', run);
+    b.addEventListener('click', (e) => { if (!held || !e.detail) run(); held = false; }); // slippet efter et langt tryk er ikke ét tryk mere
     if (hold) {
-      b.addEventListener('pointerdown', () => { stop(); wait = setTimeout(() => { again = setInterval(run, 70); }, 400); });
+      b.addEventListener('pointerdown', () => { stop(); held = false; wait = setTimeout(() => { held = true; again = setInterval(run, 70); }, 400); });
       for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) b.addEventListener(ev, stop);
       b.addEventListener('contextmenu', (e) => e.preventDefault());
     }
@@ -512,6 +548,20 @@
   window.addEventListener('online', wakeTerminal);
   document.addEventListener('visibilitychange', wakeTerminal);
 
+  // --- Til tastatur og skærmlæser ---
+  $('skip-link').onclick = (e) => {
+    e.preventDefault();
+    const field = $('chat-input');
+    if (state.view === 'chat' && field.getClientRects().length) return field.focus();
+    const page = $(`view-${state.view}`);
+    page.tabIndex = -1;
+    page.focus({ preventScroll: true });
+  };
+  // Knapper med kun et tegn i sig læses op som det, der står, når man holder musen over dem
+  document.querySelectorAll('button[title]:not([aria-label]), select[title]:not([aria-label]), input[title]:not([aria-label])').forEach((n) => {
+    if (n.matches('select, input') || !/\p{L}{2}/u.test(n.textContent)) n.setAttribute('aria-label', n.title);
+  });
+
   // --- Knapper og genveje ---
   document.querySelectorAll('.nav-item').forEach((btn) =>
     btn.addEventListener('click', () => setView(btn.dataset.view))
@@ -540,6 +590,17 @@
     for (const id of ['login-user', 'login-pass']) $(id).setAttribute('aria-invalid', String(Boolean(text) && (!field || field === $(id))));
     field?.focus();
   }
+  // Så velkomsten ikke skal spørge om koden igen. Den kan bruges én gang til at vælge en ny, men ikke læses.
+  function changer(old) {
+    const forget = setTimeout(() => { old = ''; }, 900000);
+    return async (next) => {
+      if (!old) throw new Error('Skriv også koden, du har nu.');
+      if (next === old) throw new Error('Vælg en anden kode end den, du har nu.');
+      await api('/api/auth/password', { current_password: old, new_password: next });
+      clearTimeout(forget);
+      old = '';
+    };
+  }
   $('login-form').addEventListener('input', () => loginError());
   $('login-form').onsubmit = async (e) => {
     e.preventDefault();
@@ -557,7 +618,7 @@
       if (!me.authenticated) throw new Error('Browseren gemte ikke dit login. Tillad cookies for siden, og prøv igen.');
       try { localStorage.setItem('aihub_user', name.value.trim()); } catch {}
       document.activeElement?.blur();
-      showApp(me.welcome && me.first_password ? { ...me, typed: pass.value } : me); // så velkomsten ikke skal spørge om den igen
+      showApp(me.welcome && me.first_password ? { ...me, change: changer(pass.value) } : me);
       pass.value = '';
     } catch (err) {
       loginError(err.message);
@@ -572,10 +633,11 @@
   };
 
   $('logout-btn').onclick = async () => {
-    await api('/api/auth/logout', {});
-    window.__clearOutbox?.();
+    await window.__husk?.flush().catch(() => {}); // det sidst skrevne når med op
+    try { await api('/api/auth/logout', {}); } catch (err) { return ui.toast(`Du er ikke logget ud. ${err.message}`, true); }
+    try { localStorage.removeItem('aihub_bakke'); } catch {} // forbruget, som bakken ellers viser, før den har spurgt hubben
     disconnectTerminal();
-    showLogin();
+    fresh();
   };
   $('quick-new-btn').onclick = newTerminal;
 

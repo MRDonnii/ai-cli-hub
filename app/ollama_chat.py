@@ -88,7 +88,10 @@ def main() -> int:
     if ask["think"] is not None:
         body["think"] = ask["think"]
     try:
-        loaded = {m.get("name") for m in call(ask["url"], "/api/ps", timeout=4).get("models") or []}
+        try:
+            loaded = {m.get("name") for m in call(ask["url"], "/api/ps", timeout=4).get("models") or []}
+        except OllamaError:  # det er kun for at kunne sige, om modellen er klar
+            loaded = set()
         if ask["model"] not in loaded:
             say(type="status", text="Gør modellen klar...")
         with open_url(ask["url"], "/api/chat", body, timeout=900) as res:

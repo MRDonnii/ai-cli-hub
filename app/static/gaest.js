@@ -3,13 +3,22 @@
   const get = (k) => { try { return localStorage.getItem(k) || ''; } catch { return ''; } };
   const set = (k, v) => { try { v ? localStorage.setItem(k, v) : localStorage.removeItem(k); } catch {} };
   const from = new URLSearchParams(location.search).get('fra');
-  if (from && /^https?:\/\/[^/\s]+$/.test(from)) set('aihub_gaest_fra', from);
+  const name = (url) => url.replace(/^https?:\/\//, '');
+  // Adressen står i linket, så den kan være skrevet af hvem som helst. Den kendte bliver, til man selv vælger den nye.
+  if (from && /^https?:\/\/[^/\s@]+$/.test(from) && from !== get('aihub_gaest_fra')) {
+    if (!get('aihub_gaest_fra')) set('aihub_gaest_fra', from);
+    else {
+      const b = Object.assign(document.createElement('button'), { type: 'button', textContent: `Brug ${name(from)} som min hub fremover` });
+      b.onclick = () => { set('aihub_gaest_fra', from); location.reload(); };
+      $('home').after(b);
+    }
+  }
   const query = new URLSearchParams(location.search);
   if (query.get('som')) set('aihub_gaest_som', query.get('som').slice(0, 16));
   const home = get('aihub_gaest_fra');
   // Vejen hjem fortæller, hvor længe adgangen gælder, så skifteren derhjemme kan vise det.
   const back = (until) => { if (home) $('home').href = `${home}/#${new URLSearchParams({ gaest: location.origin, til: String(until) })}`; };
-  if (home) { back(0); $('home').hidden = false; }
+  if (home) { back(0); $('home').textContent = `Tilbage til min hub (${name(home)})`; $('home').hidden = false; }
   let timer;
   const show = (title, text, code, form) => {
     $('title').textContent = title;

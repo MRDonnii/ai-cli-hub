@@ -233,16 +233,19 @@
     const { msg, current } = row.__row, c = S.activeChat.checks[msg.id];
     const points = [c.text, ...(c.points || []).map((p) => `- ${p}`)].filter(Boolean).join('\n');
     // Samtalen er gået videre, så et ældre svar rettes i sin egen gren, der slutter med det.
-    if (!current) await branch(row);
-    await window.__send({ prompt: `${nameOf(c.provider)} har læst dit svar igennem og skriver:\n\n${points}\n\nSe på det, og ret svaret dér, hvor det er rigtigt.`, provider: msg.provider, model: provider(msg.provider)?.models.some((m) => m.id === msg.model) ? msg.model : '', surface: isChat(msg) ? 'chat' : 'agent' });
+    const to = current ? S.activeChatId : await branch(row);
+    if (S.activeChatId !== to) return; // man er gået videre til en anden samtale imens
+    await window.__send({ chatId: to, prompt: `${window.__t(`${nameOf(c.provider)} har læst dit svar igennem og skriver:`)}\n\n${points}\n\n${window.__t('Se på det, og ret svaret dér, hvor det er rigtigt.')}`, provider: msg.provider, model: provider(msg.provider)?.models.some((m) => m.id === msg.model) ? msg.model : '', surface: isChat(msg) ? 'chat' : 'agent' });
   }
 
   // ==================== Fortsæt herfra ====================
   async function branch(row) {
     const { id, title } = await api(`/api/chats/${S.activeChatId}/branch`, 'POST', { message_id: row.__row.msg.id });
     await window.__openChat(id);
+    if (S.activeChatId !== id) return id;
     toast(`Du er nu i “${title}”`);
     if (!touch.matches) input.focus();
+    return id;
   }
 
   // ==================== Ret og send igen ====================

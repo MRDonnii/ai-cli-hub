@@ -101,7 +101,7 @@
           const pre = make('pre', 'vw-text', { textContent: await M().source(it), tabIndex: 0 });
           wait.remove(); area.append(pre);
         } else if (it.kind === 'page') {
-          const f = make('iframe', 'vw-page', { title: it.name });
+          const f = make('iframe', 'vw-page', { title: window.__raa(it.name) });
           // En PDF kan ikke vises i sandkasse. Alt andet må køre sine egne scripts, men kan ikke nå hubben.
           if (it.code || ext(it) !== 'pdf') f.setAttribute('sandbox', 'allow-scripts');
           f.addEventListener('load', () => wait.remove());
@@ -171,9 +171,9 @@
       slides.forEach((sl, i) => { sl.el.inert = i !== at; });
       place(anim);
       const it = items[at];
-      $('.vw-title b').textContent = it.name;
+      $('.vw-title b').textContent = window.__raa(it.name);
       $('.vw-title span').textContent = many ? `${at + 1}/${items.length}` : '';
-      d.setAttribute('aria-label', it.name);
+      d.setAttribute('aria-label', window.__raa(it.name));
       d.dataset.kind = it.kind;
       // Et tryk inde i en side når ikke hertil, så striberne må ikke blive skjult dér.
       if (!picture(it)) d.classList.remove('bare');
@@ -221,9 +221,10 @@
       q('del').hidden = !navigator.share;
       // Filen hentes på forhånd: deling skal ske lige efter trykket.
       file = null;
+      noFile = false;
       if (navigator.share) {
         const got = it.code ? Promise.resolve(new Blob([it.code], { type: 'text/plain' })) : fetch(it.url).then((r) => (r.ok ? r.blob() : Promise.reject(r.status)));
-        got.then((b) => { if (items[at] === it) file = new File([b], name, { type: b.type }); }).catch(() => {});
+        got.then((b) => { if (items[at] === it) file = new File([b], name, { type: b.type }); }).catch(() => { if (items[at] === it) noFile = true; });
       }
     }
 
@@ -257,6 +258,7 @@
       kopi: () => navigator.clipboard.write([new ClipboardItem({ 'image/png': toPng(items[at]) })]).then(() => toast('Billedet er kopieret'), () => toast('Kunne ikke kopiere')),
       del: () => {
         const it = items[at];
+        if (!file && !it.code) { toast(noFile ? 'Filen kunne ikke hentes' : 'Filen hentes stadig. Prøv igen om lidt'); return; } // et link til hubben kan modtageren ikke åbne
         const data = file && navigator.canShare?.({ files: [file] }) ? { files: [file] } : { title: it.name, ...(it.code ? { text: it.code } : { url: new URL(it.url, location.href).href }) };
         navigator.share(data).catch((e) => { if (e.name !== 'AbortError') toast('Kunne ikke dele'); });
       },
@@ -496,7 +498,7 @@
       items.forEach((it, i) => {
         const b = make('button', '', { type: 'button' });
         b.dataset.n = i;
-        b.setAttribute('aria-label', it.name);
+        b.setAttribute('aria-label', window.__raa(it.name));
         if (picture(it)) {
           const img = make('img', it.kind === 'diagram' ? 'vector' : '', { alt: '' });
           pictureUrl(it).then((u) => { img.src = u; }).catch(() => {});

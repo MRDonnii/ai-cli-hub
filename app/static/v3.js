@@ -41,11 +41,13 @@
         body.innerHTML = '<div class="muted">Alt er gemt. Der er ingen ændringer.</div>';
       } else {
         body.innerHTML = st.files.map((f) => `
-          <div class="git-file-row" data-path="${esc(`${st.root}/${f.path}`)}">
+          <button type="button" class="git-file-row git-mine" data-path="${esc(`${st.root}/${f.path}`)}">
             <span class="badge badge-warn">${esc(f.status)}</span>
-            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(f.path)}</span>
-          </div>
+            <span data-raa style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(f.path)}</span>
+          </button>
         `).join('');
+        const rest = (st.files_total || 0) - st.files.length; // hubben sender kun de første
+        if (rest > 0) body.append(note(`og ${rest} mere`, 'soft'));
       }
     } catch (err) {
       body.innerHTML = `<div class="error-box">${esc(err.message)}</div>`;
@@ -126,7 +128,7 @@
   function paintSkills() {
     const shown = skills.filter((s) => hit(skillFind, s.name, s.slug, s.description));
     ui.draw(skillList, ['s', skillFind, shown], () => (shown.length
-      ? group('', shown.map((s) => row({ icon: 'skills', title: s.name, sub: s.description || `/${s.slug}`, on: s.enabled !== false, onToggle: (enabled) => saveSkill({ ...s, enabled }), run: () => editSkill(s) })))
+      ? group('', shown.map((s) => row({ icon: 'skills', title: s.builtin ? s.name : window.__raa(s.name), sub: (s.builtin ? s.description : window.__raa(s.description)) || `/${s.slug}`, on: s.enabled !== false, onToggle: (enabled) => saveSkill({ ...s, enabled }), run: () => editSkill(s) })))
       : ui.empty('skills', skillFind ? 'Ingen skills passer på det, du har skrevet.' : 'Her kommer dine faste opskrifter.', !skillFind && ui.button('Lav den første', () => editSkill(), { cls: 'lead' }))));
     ui.draw(skillBox, [Boolean(skills.length)], () => skills.length && group('', [row({ icon: 'refresh', title: 'Kopiér til programmerne igen', arrow: false, run: async () => { await api('/api/skills/sync', {}); ui.toast('Dine skills ligger nu hos Claude, ChatGPT og Gemini.'); } })],
       'Så kan du også bruge dem i terminalen og i Claude-appen. Det sker af sig selv, når du gemmer.'));
@@ -235,7 +237,7 @@
     { name: 'Hold øje med nye fejl', repeat: 'hourly', every: 4, hour: 8, minute: 15, only_news: true, same_chat: true, prompt: 'Se efter nye fejl i loggene, siden du kiggede sidst. Skriv kun om dem, der kræver, at nogen gør noget, og hvad du vil foreslå.' },
   ];
   function planRow(t) {
-    const r = row({ icon: 'clock', title: t.name, sub: t.running ? 'Arbejder nu' : next(t), on: t.enabled, onToggle: (enabled) => api(`/api/schedules/tasks/${t.id}/enabled`, { enabled }).then(loadPlan), run: () => editTask(t) });
+    const r = row({ icon: 'clock', title: window.__raa(t.name), sub: t.running ? 'Arbejder nu' : next(t), on: t.enabled, onToggle: (enabled) => api(`/api/schedules/tasks/${t.id}/enabled`, { enabled }).then(loadPlan), run: () => editTask(t) });
     r.querySelector('.u-lines').append(ui.el('span', 'u-facts', `${pattern(t)}${t.running || !t.last_run_at ? '' : ` · ${lastRun(t)}`}`));
     return r;
   }
@@ -340,10 +342,14 @@
     }
     for (const f of [often, every, time, may, who, same]) f.addEventListener('input', fit);
     fit();
+    const sign = () => JSON.stringify([...me.body.querySelectorAll('input, textarea, select')].map((f) => (f.type === 'checkbox' ? f.checked : f.value)).concat([...days.box.querySelectorAll('button')].map((b) => b.getAttribute('aria-pressed'))));
     const me = ui.form({
       title: t ? t.name : 'Planlæg noget', submitText: t ? 'Gem' : 'Planlæg', fields: [
         t && group('', [
-          row({ icon: 'play', title: 'Kør nu', arrow: false, run: async () => { const { chat_id: id } = await api(`/api/schedules/tasks/${t.id}/run`, {}); me.close(); window.__openChatFromSched(id); } }),
+          row({ icon: 'play', title: 'Kør nu', arrow: false, run: async () => {
+            // Det er den gemte opgave, der køres, og ikke det, der er rettet i felterne
+            if (sign() !== before) throw new Error('Du har rettet i opgaven. Gem først, og kør den så.');
+            const { chat_id: id } = await api(`/api/schedules/tasks/${t.id}/run`, {}); me.close(); window.__openChatFromSched(id); } }),
           t.last_chat_id && t.last_run_at && row({ icon: 'chat', title: 'Se seneste svar', run: () => { me.close(); window.__openChatFromSched(t.last_chat_id); } }),
         ].filter(Boolean), /^Fejl/.test(t.last_status || '') ? t.last_status : `${lastRun(t)}.`),
         name.box, prompt.box, may.box, often.box, days.box, every.box, date.box, time.box, ui.el('div', 'plan-checks', same.box, quiet.box), who.box, ultra.box, cwd.box].filter(Boolean),
@@ -360,6 +366,7 @@
         if (saved?.next_at) ui.toast(next(saved));
       },
     });
+    const before = sign();
     if (t) me.body.append(ui.button('Slet', async () => {
       me.close();
       if (await ui.ask({ title: `Slet ${t.name}?`, text: 'Den bliver ikke kørt mere. De svar, du har fået, bliver liggende.', yes: 'Slet', danger: true, submit: () => api(`/api/schedules/tasks/${t.id}`, null, 'DELETE') })) await loadPlan();

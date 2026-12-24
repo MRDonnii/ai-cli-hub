@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import json
 import os
 import re
@@ -128,6 +129,11 @@ def is_running(chat_id: str) -> bool:
     return chat_id in _RUNNING_PROCS or chat_id in _ACTIVE_RUNS or chat_id in handover.runs_elsewhere()
 
 
+def is_busy(chat_id: str) -> bool:
+    """Som is_running, men også når svaret er færdigt, og den forrige udgaves agenter stadig arbejder i samtalen."""
+    return is_running(chat_id) or chat_id in handover.behind()
+
+
 def asked_by(chat_id: str) -> str:
     """Gæsten bag det, der arbejdes på i samtalen. Tom, når det er ejeren."""
     run, live = _ACTIVE_RUNS.get(chat_id), claude_live.live_of(chat_id)
@@ -196,6 +202,7 @@ def get_active_runs_summary(elsewhere: bool = True) -> list[dict[str, Any]]:
 
 
 def _classify_tool_step(name: str, detail: str = "") -> tuple[str, str, str]:
+    name = (name or "").removeprefix("mcp__rum__")
     low = f"{name or ''} {detail or ''}".lower()
     if any(k in low for k in ("bash", "run_command", "command_execution", "shell", "terminal")):
         return ("💻", "Kører kommando", "Kører kommando...")
@@ -623,11 +630,11 @@ def _fit_effort(pid: str, model: str, effort: str) -> str:
     entry = next((m for m in prov.get("models") or [] if m["id"] == model), None)
     if not entry:
         return effort
-    allowed = entry["efforts"]
+    allowed = entry.get("efforts", prov.get("efforts") or [])  # "Auto" har ikke noget valg på de enkelte modeller
     if not allowed or effort in allowed:
         return effort if allowed else ""
     if effort not in _EFFORT_ORDER:
-        return entry["default_effort"]
+        return entry.get("default_effort") or allowed[0]
     at = _EFFORT_ORDER.index(effort)
     return min(allowed, key=lambda e: abs(_EFFORT_ORDER.index(e) - at) if e in _EFFORT_ORDER else 99)
 
@@ -705,8 +712,15 @@ def _save_chat(chat: dict[str, Any]) -> None:
     CHATS_DIR.mkdir(parents=True, exist_ok=True)
     p = _chat_path(chat["id"])
     tmp = p.with_name(f"{p.name}.{secrets.token_hex(4)}.tmp")
-    tmp.write_text(json.dumps(chat, indent=2, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(p)
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(json.dumps(chat, indent=2, ensure_ascii=False))
+            f.flush()
+            os.fsync(f.fileno())  # ellers kan samtalen være tom efter et strømsvigt
+        tmp.replace(p)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     _LIST["rev"] += 1
 
 
@@ -720,8 +734,53 @@ def load_chat(chat_id: str) -> dict[str, Any] | None:
     return chat
 
 
+class _ChatLock:
+    """Gælder både mellem tråde og mellem to udgaver af hubben, der kører samtidig under en opdatering. Må tages igen af den, der har den."""
+
+    def __init__(self) -> None:
+        self._threads = threading.RLock()
+        self._depth = 0
+        self._fd = -1
+
+    def __enter__(self) -> None:
+        self._threads.acquire()
+        try:
+            if not self._depth:
+                self._fd = self._shared()
+            self._depth += 1
+        except BaseException:
+            self._threads.release()
+            raise
+
+    def __exit__(self, *_exc: object) -> None:
+        self._depth -= 1
+        try:
+            if not self._depth and self._fd >= 0:
+                fd, self._fd = self._fd, -1
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_UN)  # et program, der startes lige nu, kan have en kopi af filen åben
+                finally:
+                    os.close(fd)
+        finally:
+            self._threads.release()
+
+    @staticmethod
+    def _shared() -> int:
+        try:
+            CHATS_DIR.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(CHATS_DIR.with_name("chats.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        except OSError:
+            return -1  # kan der ikke skrives i datamappen, skal samtalerne stadig kunne læses
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        except BaseException:
+            os.close(fd)
+            raise
+        return fd
+
+
 # Holdes kun, mens en samtale læses, ændres og gemmes, så to ændringer på samme tid ikke fortryder hinanden.
-CHAT_LOCK = threading.RLock()
+CHAT_LOCK = _ChatLock()
 
 
 def save_changes(chat_id: str, changes: dict[str, Any]) -> dict[str, Any] | None:
@@ -1106,6 +1165,14 @@ def export_chat_markdown(chat_id: str) -> tuple[str, str]:
     safe = re.sub(r"[^a-zA-Z0-9æøåÆØÅ._-]+", "-", title).strip("-.")[:60] or "samtale"
     names = {"claude": "Claude", "codex": "ChatGPT", "agy": "Gemini", "ollama": "Ollama"}
     lines, before = [f"# {title}", ""], ""
+
+    def add(who: str, m: dict[str, Any], text: str) -> None:
+        lines.extend([f"## {who}", ""])
+        if files := [str(a.get("name") or a.get("saved_name") or "fil") for a in m.get("attachments") or []]:
+            lines.extend([f"Vedhæftet: {', '.join(files)}", ""])
+        if text := text.strip():
+            lines.extend([text, ""])
+
     for m in branch.visible(chat):
         day = time.strftime("%d.%m.%Y", time.localtime(m["created_at"])) if m.get("created_at") else ""
         if day and day != before:
@@ -1113,13 +1180,20 @@ def export_chat_markdown(chat_id: str) -> tuple[str, str]:
             before = day
         provider = str(m.get("provider") or "")
         who = "Dig" if m.get("role") == "user" else names.get(accounts.family(provider)) or accounts.FAMILIES.get(accounts.family(provider), {}).get("name", "Svar")
-        lines += [f"## {who}", ""]
-        files = [str(a.get("name") or a.get("saved_name") or "fil") for a in m.get("attachments") or []]
-        if files:
-            lines += [f"Vedhæftet: {', '.join(files)}", ""]
-        text = str(m.get("content") or "").strip()
-        if text:
-            lines += [text, ""]
+        parts = m.get("parts") or []
+        if not any(p.get("t") == "said" for p in parts):
+            add(who, m, str(m.get("content") or ""))
+            continue
+        said: list[str] = []  # det, brugeren skrev undervejs, står kun i delene
+        for p in [*parts, {"t": "said"}]:
+            if p.get("t") != "said":
+                said.append(str(p.get("text") or "").strip())
+                continue
+            if any(said):
+                add(who, {}, "\n\n".join(t for t in said if t))
+            said = []
+            if p.get("content") or p.get("attachments"):
+                add("Dig", p, str(p.get("content") or ""))
     return f"{safe}.md", "\n".join(lines)
 
 
@@ -1388,7 +1462,8 @@ async def stream_chat_turn(
     resume: et afbrudt svar, der fortsætter (resume.py). Der kommer ingen ny besked fra brugeren.
     note: en besked til agenten, som ikke står i samtalen. only_cwd: findes mappen ikke, så meld fejl i stedet for at bruge samtalens.
     guest: gæsten, der skrev beskeden."""
-    from app import guests, resume as carry
+    from app import gaesterum, guests, resume as carry
+    from app.chat_mode import own_files
 
     guest = (resume.get("guest") if resume else guest) or ""
     usage: dict[str, Any] = {}
@@ -1412,6 +1487,15 @@ async def stream_chat_turn(
     # Computeren eller browseren kan være forbundet, længe efter samtalen begyndte. Der spørges her, fordi der skal ventes på svaret.
     can_control = await asyncio.to_thread(_control_hint, saved) if saved and (surface or saved.get("surface")) != "chat" else ""
 
+    room = ""  # projektet i gæstens lukkede rum
+    if guest:
+        try:
+            mine = own_files(UPLOADS_DIR / chat_id, attachments or [])
+            room = await asyncio.to_thread(guests.room_ready, guest, [a["path"] for a in mine])
+        except (gaesterum.RumFejl, OSError) as exc:
+            yield f"data: {json.dumps({'type': 'error', 'code': 'refused', 'message': str(exc)})}\n\n"
+            return
+
     # Herfra ventes der ikke på noget, før svaret er sat i gang. Så kan to beskeder ikke starte hver sit svar på samme tid.
     _save_draft(chat_id)
     chat = load_chat(chat_id)
@@ -1426,7 +1510,7 @@ async def stream_chat_turn(
     if handover.resting():  # siden lægger selv beskeden i kø, og den sendes, når hubben er oppe igen
         yield f"data: {json.dumps({'type': 'error', 'code': 'busy', 'message': 'Hubben er ved at genstarte'})}\n\n"
         return
-    if is_running(chat_id) or chat_id in handover.behind():  # den gamle udgaves agenter arbejder i samtalen
+    if is_busy(chat_id):  # også når den gamle udgaves agenter arbejder i samtalen
         yield refusal(BUSY)
         return
 
@@ -1544,6 +1628,8 @@ async def stream_chat_turn(
         from app.chat_mode import no_mentions
 
         final_prompt = no_mentions(final_prompt)
+        if room and not accounts.is_claude(active_provider):
+            final_prompt += plain_text.note(f"Brugeren har en kopi af projektet {room} i et lukket rum. Kun Claude kan arbejde i det. Kræver opgaven det, så sig, at brugeren kan vælge Claude som model.")
     # Claude og ChatGPT får hubbens egne oplysninger ved siden af beskeden, så de ikke står i samtalen i apperne.
     beside = accounts.is_claude(active_provider) or (accounts.is_codex(active_provider) and not is_chat)
     aloud = speech.SPOKEN if spoken else ""
@@ -1671,10 +1757,11 @@ async def stream_chat_turn(
         else:
             accounts.environ(active_provider, env)
         codex_bin = _find_bin("codex")
+        # "Spørger først": Codex kan ikke spørge her, så den må ikke rette noget
         mode_flags = (
             ["--dangerously-bypass-approvals-and-sandbox"]
             if active_mode == "auto"
-            else (["-s", "read-only"] if active_mode == "plan" else ["-s", "workspace-write"])
+            else (["-s", "read-only"] if active_mode in ("plan", "manual") else ["-s", "workspace-write"])
         )
         if existing_session_id and not switched_provider:
             cmd = [
@@ -1718,7 +1805,7 @@ async def stream_chat_turn(
             "--output-format",
             "stream-json",
         ]
-        if active_mode == "plan":
+        if active_mode in ("plan", "manual"):  # den kan heller ikke spørge undervejs
             cmd.extend(["--mode", "plan"])
         elif active_mode == "auto":
             cmd.append("--dangerously-skip-permissions")
@@ -1751,6 +1838,7 @@ async def stream_chat_turn(
                 agy_cli_model if accounts.is_agy(active_provider) else active_model,
                 agy_cli_effort if accounts.is_agy(active_provider) else active_effort,
                 atts,
+                (guest, room) if room else None,
             )
             if fenced:  # en gæst må ikke kunne få serveren til at hente sider på ejerens eget netværk
                 cmd = [c.replace("WebSearch,WebFetch", "WebSearch") for c in cmd]
@@ -1767,7 +1855,7 @@ async def stream_chat_turn(
         pass  # beskeden sendes for sig
     elif broken:
         pass
-    elif len(cmd) > 1 and cmd[-2] == "--" and len(cmd[-1].encode()) > _MAX_ARG:
+    elif len(cmd) > 1 and cmd[-2] == "--" and (len(cmd[-1].encode()) > _MAX_ARG or gaesterum.left_behind()):  # en gæst i et lukket rum kan se, hvad andre programmer er startet med
         stdin_data = cmd[-1].encode()
         cmd = cmd[:-2] if accounts.is_claude(active_provider) else [*cmd[:-1], "-"]
     elif accounts.is_agy(active_provider) and len(cmd[2].encode()) > _MAX_ARG:
@@ -1926,7 +2014,8 @@ async def stream_chat_turn(
         proc: Any = None
         stderr_task: asyncio.Task[None] | None = None
         stdin_task: asyncio.Task[None] | None = None
-        began = answered = lost = False
+        answered = lost = False
+        began = active_provider == "ollama" and is_chat  # den siger ikke til, når den går i gang
 
         def _show_status(text: str) -> None:
             if run_state["status"] != text:

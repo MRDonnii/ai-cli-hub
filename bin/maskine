@@ -2,4 +2,5 @@
 # Maskinerne fra siden Maskiner, til brug for agenterne. -P: en mappe ved navn "app" i den aktuelle mappe må ikke komme i vejen.
 # Den udgave af hubben, der kører nu, kan ligge et andet sted end den i Docker-billedet.
 D=${AI_HUB_RUN_DIR:-/run/ai-hub}/active; [ -d "$D/app" ] || D=/opt/ai-cli-hub
+[ -d "$D/deps" ] && D=$D:$D/deps  # nye pakker, der fulgte med en opdatering
 PYTHONPATH=$D exec /opt/ai-cli-hub/venv/bin/python -P -m app.machines_manager "$@"

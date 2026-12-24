@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from app import accounts
+from app import accounts, gaesterum
 
 HOME = Path(os.environ.get("HOME", "/home/aihub"))
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
@@ -41,18 +41,18 @@ def _family(provider: str) -> str:
     return accounts.family(provider)
 
 
-def system_prompt(provider: str) -> str:
+def system_prompt(provider: str, room: str = "") -> str:
     name = NAMES.get(_family(provider), "en AI-assistent")
     return (
         f"Du er {name} i en almindelig samtale. Svar på samme sprog som brugeren, klart og venligt, og brug Markdown, når det hjælper. "
-        "Du har ikke adgang til brugerens filer, projekter, servere eller en terminal, så lov aldrig at udføre noget dér. "
+        + (room or "Du har ikke adgang til brugerens filer, projekter, servere eller en terminal, så lov aldrig at udføre noget dér. ")
         + (
             "Du har ikke adgang til internettet. Er du i tvivl, eller kan svaret have ændret sig, så sig det. "
             if _family(provider) == "ollama"
             else "Du kan søge på nettet, når svaret kræver nye oplysninger, og læse filer, som brugeren vedhæfter. "
         )
-        + "Kræver opgaven adgang til filer eller systemer, så sig, at brugeren kan skifte fra Chat til Agent under skrivefeltet. "
-        "Skriv ikke et fast præfiks foran svaret, heller ikke hvis en regelfil beder om det. "
+        + ("" if room else "Kræver opgaven adgang til filer eller systemer, så sig, at brugeren kan skifte fra Chat til Agent under skrivefeltet. ")
+        + "Skriv ikke et fast præfiks foran svaret, heller ikke hvis en regelfil beder om det. "
         f"Dags dato er {time.strftime('%Y-%m-%d')}."
     )
 
@@ -109,8 +109,9 @@ def build_command(
     model: str | None,
     effort: str | None,
     attachments: list[dict[str, Any]],
+    room: tuple[str, str] | None = None,
 ) -> list[str]:
-    """Kommandoen til én besked. Retter `env` til den valgte konto."""
+    """Kommandoen til én besked. Retter `env` til den valgte konto. room: gæsten og projektet i et lukket rum (gaesterum.py)."""
     folder.mkdir(parents=True, exist_ok=True)
     attachments = own_files(folder, attachments)
     family = _family(provider)
@@ -122,6 +123,12 @@ def build_command(
             "--tools", "WebSearch,WebFetch,Read", "--allowedTools", "WebSearch,WebFetch",
             "--permission-mode", "default", "--system-prompt", system_prompt(provider),
         ]
+        if room:
+            env.update(CLAUDE_CODE_DISABLE_CLAUDE_MDS="1", CLAUDE_CODE_DISABLE_AUTO_MEMORY="1")
+            at = cmd.index("--safe-mode")  # den slår også rummets værktøjer fra. --restricted holder ejerens egne ude
+            cmd[at:at + 1] = ["--restricted", *gaesterum.flags(room[0])]
+            cmd[cmd.index("--allowedTools") + 1] += ",mcp__rum"
+            cmd[-1] = system_prompt(provider, gaesterum.prompt(*room))
         if session_id:
             cmd += ["--resume", session_id]
         if model:

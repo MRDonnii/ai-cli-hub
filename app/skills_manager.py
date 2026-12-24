@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from app import filer
+from app import filer, sprog
 
 HOME = Path(os.environ.get("HOME", "/home/aihub"))
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
@@ -63,6 +63,11 @@ DEFAULT_SKILLS: list[dict[str, Any]] = [
 ]
 
 
+def _spoken(s: dict[str, Any]) -> dict[str, Any]:
+    """Den indbyggede "kort" beder om svar på dansk. Den følger sproget, til brugeren selv retter den."""
+    return {**s, "prompt": s["prompt"].replace("på dansk", "på engelsk")} if s["id"] == "kort" and sprog.english() else s
+
+
 def _slugify(text: str) -> str:
     s = re.sub(r"[^a-z0-9-]+", "-", text.strip().lower()).strip("-")
     return s[:40] or "skill"
@@ -116,7 +121,7 @@ def sync_skills_to_clis(items: list[dict[str, Any]] | None = None) -> dict[str, 
                     f"description: {s.get('description', '').replace(chr(10), ' ')}\n"
                     f"---\n\n"
                     f"# {s['name']}\n\n"
-                    f"{s['prompt']}\n"
+                    f"{_spoken(s)['prompt']}\n"
                 )
                 (sdir / "SKILL.md").write_text(content, encoding="utf-8")
                 written += 1
@@ -143,22 +148,19 @@ def upsert_skill(
 
     with filer.edit(SKILLS_FILE, _defaults()) as skills:
         item = next((s for s in skills if skill_id and s["id"] == skill_id), None)
+        # En skill kan have fået et nyt navn, men beholder sit gamle id, så begge dele skal være ledige
+        taken = {s["slug"] for s in skills if s is not item} | (set() if item else {s["id"] for s in skills})
+        final_slug, idx = clean_slug, 2
+        while final_slug in taken:
+            final_slug, idx = f"{clean_slug}-{idx}", idx + 1
         if item:
             item["name"] = name.strip() or item["name"]
-            item["slug"] = clean_slug
+            item["slug"] = final_slug
             item["description"] = description.strip()
             item["prompt"] = prompt.strip()
             item["enabled"] = bool(enabled)
             item["updated_at"] = now
         else:
-            # Sørg for unikt slug/id
-            existing_slugs = {s["slug"] for s in skills}
-            final_slug = clean_slug
-            idx = 2
-            while final_slug in existing_slugs:
-                final_slug = f"{clean_slug}-{idx}"
-                idx += 1
-
             item = {
                 "id": final_slug,
                 "slug": final_slug,
@@ -201,7 +203,7 @@ def resolve_skills_for_prompt(prompt: str, selected_ids: list[str] | None = None
     for sid in selected_ids or []:
         s = by_id.get(sid)
         if s and s["id"] not in seen:
-            applied.append(s)
+            applied.append(_spoken(s))
             seen.add(s["id"])
 
     # Udtræk evt. /slug i starten af beskeden (f.eks. "/review tjek main.py")
@@ -214,7 +216,7 @@ def resolve_skills_for_prompt(prompt: str, selected_ids: list[str] | None = None
         if token in by_slug:
             s = by_slug[token]
             if s["id"] not in seen:
-                applied.append(s)
+                applied.append(_spoken(s))
                 seen.add(s["id"])
             cleaned_prompt = (m.group(2) or "").strip()
         else:

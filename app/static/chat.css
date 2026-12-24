@@ -372,3 +372,4 @@
 @media (max-width:820px) { .surface-switch button { min-height:38px; padding:0 14px; } }
 
 #net-lost { position:fixed; z-index:9999; top:calc(env(safe-area-inset-top) + 10px); left:50%; transform:translateX(-50%); max-width:calc(100vw - 32px); padding:8px 14px; border-radius:10px; background:#4a3412; color:var(--warn-text); font-size:13px; box-shadow:0 4px 18px var(--shadow-c); }
+#net-lost button { min-height:32px; margin-left:6px; padding:4px 12px; border:1px solid currentColor; border-radius:999px; background:none; color:inherit; font:inherit; cursor:pointer; }

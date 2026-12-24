@@ -152,13 +152,13 @@
         forward.querySelector('span:last-child').textContent = last ? 'Send svar' : 'Næste';
         tabs?.childNodes.forEach((t, k) => t.classList.toggle('done', done(k)));
       }
-      const head = el('p', 'sp-q', q.question);
+      const head = el('p', 'sp-q', window.__raa(q.question));
       head.id = `${name}q`;
       const group = el('div', 'sp-opts', items, own);
       group.setAttribute('role', q.multi ? 'group' : 'radiogroup');
       group.setAttribute('aria-labelledby', head.id);
       box.replaceChildren(...[
-        tabs || (q.header ? el('div', 'sp-tag', q.header) : null), head, q.multi ? el('p', 'sp-hint', 'Du kan vælge flere') : null,
+        tabs || (q.header ? el('div', 'sp-tag', window.__raa(q.header)) : null), head, q.multi ? el('p', 'sp-hint', 'Du kan vælge flere') : null,
         el('div', `sp-main${view ? ' two' : ''}`, group, view),
         el('div', 'sp-foot', ui.button('Spring over', () => finish(skip), { cls: 'quiet' }), el('span', 'sp-gap'), n > 1 && i ? ui.button('Tilbage', () => go(i - 1)) : null, forward),
       ].filter(Boolean));
@@ -203,7 +203,20 @@
     field.addEventListener('input', () => { drafts.set(ask.id, { note: field.value }); grow(field); });
     return field;
   }
+  // Et tastetryk, der var ment til noget andet, må ikke sige ja. Spørgsmålet får fokus og ikke knappen, og de første sekunder virker tasterne ikke.
+  const CALM = 1200;
+  function heading(words) {
+    const q = el('p', 'sp-q', words);
+    q.tabIndex = -1;
+    return { q, focus: () => q.focus({ preventScroll: true }) };
+  }
+  const tooSoon = (e, born) => {
+    if (Date.now() - born > CALM || !(e.key === 'Enter' || e.key === ' ' || e.key === 'Escape') || !e.target.closest('button, .sp-q')) return false;
+    e.preventDefault(); e.stopPropagation();
+    return true;
+  };
   function planBox(cid, ask) {
+    const born = Date.now(), { q, focus } = heading('Skal jeg gå i gang med planen?');
     const words = el('div', 'md-body sp-plan-text');
     words.innerHTML = window.__markdown(ask.plan || 'Planen står i svaret ovenfor.');
     words.tabIndex = 0;
@@ -213,34 +226,36 @@
     const yes = ui.button('Godkend og gå i gang', () => reply(cid, ask, { action: 'approve', mode: mode.value }), { cls: 'lead' });
     const no = ui.button('Bliv ved med at planlægge', () => reply(cid, ask, { action: 'plan', text: field.value }));
     field.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && field.value.trim()) { e.preventDefault(); no.click(); } });
-    const box = el('div', 'sp-box', el('div', 'sp-tag', 'Plan'), el('p', 'sp-q', 'Skal jeg gå i gang med planen?'), words, field,
+    const box = el('div', 'sp-box', el('div', 'sp-tag', 'Plan'), q, words, field,
       el('div', 'sp-foot', no, el('span', 'sp-gap'), el('label', 'sp-after', el('span', '', 'Bagefter:'), mode), yes));
-    return { box, focus: () => yes.focus({ preventScroll: true }) };
+    box.addEventListener('keydown', (e) => tooSoon(e, born));
+    return { box, focus };
   }
 
   // --- Må den det? ---
   function toolBox(cid, ask) {
     const field = noteField(ask, 'Hvis nej: skriv evt. hvorfor');
-    const born = Date.now();
+    const born = Date.now(), { q, focus } = heading(`${ask.helper ? 'En hjælper' : 'Claude'} vil ${ask.title}`);
     const act = (action) => () => reply(cid, ask, { action, text: action === 'deny' ? field.value : '' });
     const yes = ui.button('Tillad', act('allow'), { cls: 'lead' }), always = ui.button('Tillad altid i denne samtale', act('always')), no = ui.button('Nej', act('deny'), { cls: 'quiet' });
-    const box = el('div', 'sp-box', el('div', 'sp-tag', 'Tilladelse'), el('p', 'sp-q', `${ask.helper ? 'En hjælper' : 'Claude'} vil ${ask.title}`), ask.said ? el('p', 'sp-hint', ask.said) : null,
+    const box = el('div', 'sp-box', el('div', 'sp-tag', 'Tilladelse'), q, ask.said ? el('p', 'sp-hint', window.__raa(ask.said)) : null,
       ask.detail ? el('pre', 'sp-peek sp-do', ask.detail) : null, field, el('div', 'sp-foot', no, el('span', 'sp-gap'), always, yes),
       ask.always ? el('p', 'sp-hint sp-scope', `"Tillad altid" gælder: ${ask.always}`) : null);
-    const press = { 1: yes, 2: always, 3: no, Escape: no };
+    const press = { 1: yes, 2: always, 3: no }; // tallene vælger kun knappen. Der trykkes med Enter
     box.addEventListener('keydown', (e) => {
       if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.target === field) {
         if (e.key === 'Enter' && !e.shiftKey && field.value.trim()) { e.preventDefault(); no.click(); }
-        if (e.key === 'Escape') { e.stopPropagation(); yes.focus(); }
+        if (e.key === 'Escape') { e.stopPropagation(); focus(); }
         return;
       }
-      if (Date.now() - born < 500 && (press[e.key] || e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.stopPropagation(); return; }
-      if (press[e.key]) { e.preventDefault(); e.stopPropagation(); press[e.key].click(); }
+      if (tooSoon(e, born)) return;
+      if (press[e.key]) { e.preventDefault(); e.stopPropagation(); press[e.key].focus(); }
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); no.click(); }
       const row = [yes, always, no], step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
       if (step && row.includes(e.target)) { e.preventDefault(); row[(row.indexOf(e.target) + step + 3) % 3].focus(); }
     });
-    return { box, focus: () => yes.focus({ preventScroll: true }) };
+    return { box, focus };
   }
 
   // --- Plads i samtalen ---
@@ -318,7 +333,7 @@
         rest = parts.replace(`, ${o.label}, `, ', ').replace(/^, |, $/g, '');
         return true;
       }).map((o) => o.label));
-      return `<div class="sp-old"><p class="sp-q">${esc(q.question)}</p><div class="sp-chips">${q.options.map((o) => `<span${hit.has(o.label) ? ' class="on"' : ''}>${hit.has(o.label) ? CHECK : ''}${esc(o.label)}</span>`).join('')}</div></div>`;
+      return `<div class="sp-old"><p class="sp-q">${esc(window.__raa(q.question))}</p><div class="sp-chips">${q.options.map((o) => `<span${hit.has(o.label) ? ' class="on"' : ''}>${hit.has(o.label) ? CHECK : ''}${esc(o.label)}</span>`).join('')}</div></div>`;
     }).join('')}</div>`;
   }
   function slot(code) {
@@ -340,7 +355,7 @@
       if (!free) { node.__box = null; node.innerHTML = lockedHtml(questions, after?.__copy || ''); continue; }
       const id = `${cid}/${mine.dataset.key}`;
       const send = (words) => { drafts.delete(id); window.__send({ prompt: words }); return true; };
-      show(node, questionBox(id, questions, { send: (answers) => send(write(questions, answers)), skip: () => send(SKIP) }), 'Der er et spørgsmål til dig');
+      show(node, questionBox(id, questions, { send: (answers) => send(write(questions, answers)), skip: () => send(window.__t(SKIP)) }), 'Der er et spørgsmål til dig');
     }
   }
 
@@ -350,7 +365,7 @@
       const why = step.qa?.[0]?.a;
       return `<details class="wk sp-was" data-k="${esc(key)}"><summary><span class="wk-txt">${esc(step.qa?.[0]?.q || 'Plan')}</span>${story.svg('<path d="m9 6 6 6-6 6"/>', 'chev')}</summary><div class="sp-plan-text md-body">${window.__markdown(step.plan)}</div></details>${why ? `<div class="sp-qa" data-k="${esc(key)}w"><p class="sp-a">${esc(why)}</p></div>` : ''}`;
     }
-    return `<div class="sp-qa" data-k="${esc(key)}">${step.qa.map((x) => `<div><p>${esc(x.q)}</p><p class="sp-a${x.a ? '' : ' none'}">${esc(x.a || 'Sprunget over')}</p></div>`).join('')}</div>`;
+    return `<div class="sp-qa" data-k="${esc(key)}">${step.qa.map((x) => `<div><p>${esc(window.__raa(x.q))}</p><p class="sp-a${x.a ? '' : ' none'}">${esc(window.__raa(x.a) || 'Sprunget over')}</p></div>`).join('')}</div>`;
   }
 
   // Tasterne virker også, når intet er valgt på siden

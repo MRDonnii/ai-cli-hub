@@ -97,7 +97,7 @@ async def stream(
     history = branch.plain(branch.visible(chat))
     for row in rows:
         try:
-            tmp = chats.create_chat(title="Spørg alle", cwd=chat.get("cwd"), provider=row["provider"], model=row["model"], mode="plan", project_id=chat.get("project_id", ""), surface="chat")["id"]
+            tmp = chats.create_chat(title="Spørg alle", cwd=cwd or chat.get("cwd"), provider=row["provider"], model=row["model"], mode="plan", project_id=chat.get("project_id", ""), surface="chat")["id"]
             chats.save_changes(tmp, {"no_app": True, "sync_hidden": True, "panel_of": chat_id, "panel_from": len(history), "messages": history})
             row["run"] = tmp
         except OSError as exc:

@@ -184,7 +184,7 @@ def tell_agent(rec: dict[str, Any], asked: dict[str, Any]) -> str:
     said = str(asked.get("content") or "").strip()
     return "\n\n".join(filter(None, (
         f"{_WHY[rec['why']]} Agenter og kommandoer, du havde i gang, også i baggrunden, er stoppet.",
-        f"Brugerens besked, du var i gang med:\n<<<\n{said if len(said) <= 6000 else said[:6000] + ' [forkortet]'}\n>>>",
+        f"Brugerens besked, du var i gang med:\n<<<\n{said}\n>>>",
         "Vedhæftede filer:\n" + "\n".join(files) if files else "",
         str(rec.get("note") or ""),
         "Fortsæt nu arbejdet af dig selv, til det er færdigt. Se først efter, hvad der allerede er gjort (filer, git, beskeder, systemer), og gør ikke noget to gange. "

@@ -376,7 +376,12 @@ def _start_job(mid: str, vm: dict[str, Any], action: str, wait_for_host: bool = 
         if key in _jobs and not _jobs[key]["done"]:
             raise ValueError(f"Vent lidt, den er ved at blive klar ({_DOING[_jobs[key]['action']].lower()})")
         job = _jobs[key] = {"action": action, "vm": vm, "step": _DOING[action], "done": False, "error": ""}
-    _remember(mid, vm["name"], job={"action": action, "vm": vm, "error": ""})
+    try:
+        _remember(mid, vm["name"], job={"action": action, "vm": vm, "error": ""})
+    except BaseException:  # ellers stod den som i gang, til hubben blev genstartet
+        with _jobs_lock:
+            _jobs.pop(key, None)
+        raise
 
     def work() -> None:
         try:
@@ -396,13 +401,17 @@ def _start_job(mid: str, vm: dict[str, Any], action: str, wait_for_host: bool = 
                 _action(mid, vm, action)
         except Exception as exc:
             error = "Maskinen er ikke længere på listen" if isinstance(exc, KeyError) else str(exc) or "Det gik ikke"
-            _remember(mid, vm["name"], job={"action": action, "vm": vm, "error": error})
-            job.update(error=error, done=True)  # først nu kan en ny opgave starte og skrive sin egen linje i filen
+            try:
+                _remember(mid, vm["name"], job={"action": action, "vm": vm, "error": error})
+            finally:
+                job.update(error=error, done=True)  # først nu kan en ny opgave starte og skrive sin egen linje i filen
             return
-        if action != "delete":
-            _remember(mid, vm["name"], job=None)
-        with _jobs_lock:
-            _jobs.pop(key, None)
+        try:
+            if action != "delete":
+                _remember(mid, vm["name"], job=None)
+        finally:
+            with _jobs_lock:
+                _jobs.pop(key, None)
 
     thread = threading.Thread(target=work, daemon=True, name=f"vm-{action}")
     thread.start()
@@ -1184,7 +1193,8 @@ def guest_exec(mid: str, name: str, command: str, timeout: int = 120, vm: dict[s
 def guest_copy(mid: str, name: str, source: str, target: str, fetch: bool = False, timeout: int = 1800) -> None:
     vm = _vm(mid, name)
     remote = f"{vm['user']}@{name}:{source if fetch else target}"
-    pair = [remote, target] if fetch else [source, remote]
+    near = lambda p: p if p.startswith(("/", "./", "../")) else f"./{p}"  # et navn med - eller : foran må ikke læses som andet end en fil
+    pair = [remote, near(target)] if fetch else [near(source), remote]
     proc = subprocess.run(["scp", "-r", "-q", *_guest_opts(mid, name), *pair], stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
     if proc.returncode != 0:
         raise RuntimeError(proc.stderr.decode("utf-8", "replace").strip()[-400:] or "Filen kunne ikke kopieres")
@@ -1457,9 +1467,15 @@ def _all_vms(probe: bool) -> list[dict[str, Any]]:
 
 
 def _find(name: str) -> tuple[str, str]:
-    for vm in _all_vms(probe=False):
-        if name in (vm["name"], vm.get("title"), vm["name"].removeprefix(PREFIX)):
-            return vm["host"], vm["name"]
+    vms = _all_vms(probe=False)
+    full = lambda vm: f"{vm['host']}/{vm['name']}"
+    # Navnet går forud for titlen, og to maskiner kan hedde det samme
+    for same in (lambda vm: name in (full(vm), vm["name"], vm["name"].removeprefix(PREFIX)), lambda vm: name == vm.get("title")):
+        found = [vm for vm in vms if same(vm)]
+        if len(found) > 1:
+            raise ValueError(f"Flere testmaskiner hedder {name}. Skriv en af dem sådan: {', '.join(map(full, found))}")
+        if found:
+            return found[0]["host"], found[0]["name"]
     raise ValueError(f"Fandt ikke testmaskinen {name}")
 
 

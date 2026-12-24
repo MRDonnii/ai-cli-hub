@@ -13,7 +13,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from app import flow, push
+from app import flow, push, sprog
 from app.auth import get_current_user
 
 router = APIRouter()
@@ -60,8 +60,10 @@ def set_mode(live: Any, mode: str) -> None:
     old = mode_of(live.args)
     if old == mode or "--safe-mode" in live.args:
         return
-    at = live.args.index(_FREE if old == "auto" else "--permission-mode")
-    live.args = [*live.args[:at], *flags(mode), *live.args[at + len(flags(old)):]]
+    now = _FREE if old == "auto" else "--permission-mode"
+    # Er Claude startet uden nogen af delene, er der ikke noget at tage ud
+    at, many = (live.args.index(now), len(flags(old))) if now in live.args else (1, 0)
+    live.args = [*live.args[:at], *flags(mode), *live.args[at + many:]]
     with CHAT_LOCK:
         chat = load_chat(live.chat_id)
         if chat:
@@ -185,6 +187,11 @@ def questions(data: Any) -> list[dict[str, Any]]:
 _WANTS = {"command": "køre en kommando", "read": "læse en fil", "edit": "rette en fil", "search": "søge i dine filer", "web": "hente noget fra nettet", "agent": "sætte en hjælper i gang"}
 
 
+def _shown(text: str, most: int = 60_000) -> str:
+    """Der siges ja til det hele, så det skal kunne ses, og ellers skal det siges, at der er mere."""
+    return text if len(text) <= most else f"{text[:most]}\n… Der er {len(text) - most} tegn mere, som der ikke er plads til her"
+
+
 def _wants(tool: str, given: dict[str, Any], req: dict[str, Any]) -> dict[str, Any]:
     step = flow.step(tool, given)
     kind = step["kind"]
@@ -201,8 +208,8 @@ def _wants(tool: str, given: dict[str, Any], req: dict[str, Any]) -> dict[str, A
     said = str(req.get("description") or given.get("description") or "")
     changes, scope = _always(tool, given, req)
     return {
-        "title": _WANTS.get(kind) or f"bruge {step['label']}", "tool": kind, "said": said[:300] if said != text else "", "detail": text[:4000] + ("\n…" if len(text) > 4000 else ""),
-        "always": scope[:300], "_always": changes,
+        "title": _WANTS.get(kind) or f"bruge {step['label']}", "tool": kind, "said": said[:300] if said != text else "", "detail": _shown(text),
+        "always": _shown(scope, 4000), "_always": changes,
     }
 
 
@@ -233,7 +240,7 @@ def view(chat_id: str) -> list[Ask]:
 def brief(ask: Ask) -> str:
     if ask["kind"] == "question":
         return " ".join(ask["questions"][0]["question"].split())[:160]
-    return "Planen er klar" if ask["kind"] == "plan" else f"Må jeg {ask['title']}?"
+    return sprog.pick("Planen er klar", "The plan is ready") if ask["kind"] == "plan" else f"{sprog.pick('Må jeg', 'May I')} {sprog.known(ask['title'])}?"
 
 
 def waiting(chat_id: str) -> dict[str, str] | None:

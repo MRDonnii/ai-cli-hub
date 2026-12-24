@@ -1,4 +1,5 @@
 #!/bin/sh
 # Prøverum til agenterne: et program eller en webside afprøves inde i hubben, og alt ryddes væk bagefter.
 D=${AI_HUB_RUN_DIR:-/run/ai-hub}/active; [ -f "$D/app/rooms.py" ] || D=/opt/ai-cli-hub
+[ -d "$D/deps" ] && D=$D:$D/deps  # nye pakker, der fulgte med en opdatering
 PYTHONPATH=$D exec /opt/ai-cli-hub/venv/bin/python -P -m app.rooms "$@"

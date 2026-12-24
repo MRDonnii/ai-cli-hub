@@ -49,7 +49,7 @@
     }, { cls: 'full' });
     const me = ui.sheet({ title: 'Siden sidst', body, foot: all });
     const row = (r, dot) => {
-      const n = ui.row({ dot, title: r.title === 'Ny opgave' ? 'Ny samtale' : r.title, sub: r.line, arrow: false, key: r.id, run: () => { me.close(); return openChat(r.id); } });
+      const n = ui.row({ dot, title: r.title === 'Ny opgave' ? 'Ny samtale' : window.__raa(r.title), sub: window.__raa(r.line), arrow: false, key: r.id, run: () => { me.close(); return openChat(r.id); } });
       const lines = n.querySelector('.u-lines'), top = ui.el('span', 'u-top');
       lines.firstChild.before(top);
       top.append(lines.children[1], ui.el('span', 'since-when', ago(r.at)));

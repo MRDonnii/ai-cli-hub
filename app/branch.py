@@ -19,7 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from app import chat_manager as chats
-from app import accounts, handover
+from app import accounts, handover, sprog
 from app.auth import get_current_user
 
 Message = dict[str, Any]
@@ -111,6 +111,9 @@ def begin(chat: dict[str, Any], want: dict[str, Any], provider: str, surface: st
     elif kind == "retry" and surface != "chat" and answer and answer[-1].get("surface", chat.get("surface")) != "chat" and answer[-1].get("provider") == provider:
         # Agenten kan have rettet i filer, så den skal vide, hvad den allerede har gjort.
         sid = str(answer[-1].get("sid") or "")
+        at_answer = next(i for i, m in enumerate(chat["messages"]) if m is answer[-1])
+        if any(m.get("sid") == sid for m in chat["messages"][at_answer + 1:]):
+            sid = ""  # et nyere forsøg er lavet i samme session, og det skal dette ikke bygge på
         note = "Brugeren vil have et nyt forsøg på samme spørgsmål. Det, du allerede har ændret, står der stadig, så gå ud fra, hvordan det ser ud nu."
     return {
         "of": of, "alt": alt, "kind": kind, "aside": not last, "own": kind == "edit" or bool(question.get("alt_of")), "base": view[:at] if not sid else view[:end], "note": note, "sid": sid,
@@ -503,7 +506,7 @@ async def api_check(chat_id: str, body: PointBody, _user: str = Depends(get_curr
         by = {"provider": other["id"], "model": other.get("default_model") or "", "name": other.get("chat_name") or other["name"]}
         tmp = chats.create_chat(title="Kontrol", cwd=chat.get("cwd"), provider=by["provider"], model=by["model"], mode="plan", surface="chat")["id"]
         chats.save_changes(tmp, {"no_app": True, "sync_hidden": True})
-        prompt = _CHECK.format(question=str(question.get("content") or "")[:_ANSWER_ROOM], answer=_said(answer)[:_ANSWER_ROOM], steps=_steps(answer))
+        prompt = (_CHECK.replace("kort dansk", "kort engelsk") if sprog.english() else _CHECK).format(question=str(question.get("content") or "")[:_ANSWER_ROOM], answer=_said(answer)[:_ANSWER_ROOM], steps=_steps(answer))
         files = await asyncio.to_thread(lend, question.get("attachments") or [], chats.UPLOADS_DIR / tmp)
         if replace({**by, "state": "running", "run": tmp, "started_at": int(time.time())}):
             _checks[tmp] = asyncio.create_task(_run_check(chat_id, body.message_id, tmp, prompt, by, files))

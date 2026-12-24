@@ -71,7 +71,8 @@ async function connectView(error = '') {
   $('form').hidden = $('where').hidden = true;
   $('top').replaceChildren(el('h1', '', 'AI CLI Hub'));
   note();
-  const known = await fetch(chrome.runtime.getURL('hub.json')).then((r) => r.json()).then((d) => d.address).catch(() => '');
+  // Butiksudgaven har ikke hub.json med, så vi springer opslaget over for at undgå konsolfejl
+  const known = chrome.runtime.getManifest().update_url ? '' : await fetch(chrome.runtime.getURL('hub.json')).then((r) => r.json()).then((d) => d.address).catch(() => '');
   const open = (await chrome.tabs.query({})).filter((t) => /AI CLI Hub/.test(t.title || '') && siteOf(t.url)).map((t) => siteOf(t.url));
   const input = Object.assign(el('input', 'input'), { type: 'text', inputMode: 'url', placeholder: '192.168.1.10:8560', value: open[0] || known || '', autocomplete: 'off', spellcheck: false });
   const say = el('p', 'err', error || S.last || ''), go = button('Forbind', () => start(input.value, say, go), 'btn lead full');
@@ -256,15 +257,16 @@ async function loadList() {
     if ($('note').dataset.why === 'net') note();
   } catch (e) { if (e.net) oops(e); }
 }
+let most = 80;
 function drawList() {
-  const box = main.querySelector('.rows'), rows = found || chats.slice(0, 80);
+  const box = main.querySelector('.rows'), rows = found || chats.slice(0, most);
   if (!box) return;
   const who = (c) => { const p = providers.find((x) => x.id === c.provider); return p ? plain(p) : ''; };
   box.replaceChildren(...rows.map((c) => {
     const b = button([el('span', 't', el('b', '', c.title || 'Samtale'), el('small', '', c.snippet || (c.ask ? 'Venter på dit svar' : c.running ? c.doing || 'Arbejder' : [who(c), ago(c.updated_at)].filter(Boolean).join(' · '))))], () => openChat(c.id), 'row');
     if (c.running) b.prepend(el('i', 'dot'));
     return b;
-  }), ...(rows.length ? [] : [el('p', 'empty', found ? 'Ingen samtaler passer' : listSig ? 'Der er ingen samtaler endnu. Tryk på plus for at starte en.' : 'Henter …')]));
+  }), ...(!found && chats.length > most ? [button([el('span', 't', el('b', '', 'Vis flere'))], () => { most += 80; drawList(); }, 'row')] : []), ...(rows.length ? [] : [el('p', 'empty', found ? 'Ingen samtaler passer' : listSig ? 'Der er ingen samtaler endnu. Tryk på plus for at starte en.' : 'Henter …')]));
 }
 
 // --- Samtalen ---
@@ -644,7 +646,7 @@ function settings() {
   main.replaceChildren(el('h2', '', 'Hubben'), line(S.name, S.hub), button('Åbn hubben', () => chrome.tabs.create({ url: S.hub }), 'btn full'),
     el('h2', '', 'Agenten i browseren'), ask, el('p', 'hint', `${S.free ? `Agenten bruger alle andre sider uden at spørge. ${STILL} ` : ''}${CLOSED}`),
     button([el('span', 't', el('b', '', 'Det har agenten gjort'), el('small', '', 'Tid, side og handling'))], showLog, 'row'), ...(S.free ? [] : [el('h2', '', 'Sider, agenten altid må bruge')]), ...(S.free ? [] : sites.length ? sites : [el('p', '', 'Ingen endnu. Du kan vælge det, når agenten spørger om en side.')]),
-    el('h2', '', 'Udvidelsen'), line(`Version ${S.version}`, S.update ? `Version ${S.update} er klar på hubben` : 'Den nyeste'), off);
+    el('h2', '', 'Udvidelsen'), line(`Version ${S.version}`, S.store ? 'Opdateres gennem browserens butik' : S.update ? `Version ${S.update} er klar på hubben` : 'Den nyeste'), off);
   cards();
 }
 

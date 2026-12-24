@@ -77,6 +77,17 @@ def is_from(request: Request, chat_id: str) -> bool:
     return hmac.compare_digest(proof.encode(), proof_for(chat_id).encode())
 
 
+async def from_agent(request: Request, chat_id: str) -> bool:
+    """Kommer kaldet indefra? Et rigtigt bevis er nok, for det kender kun hubben og dens agenter.
+
+    Ellers skal Tailscale spørges, og den kan være så længe om at svare på en travl server, at det blev et nej."""
+    client = request.client.host if request.client else ""
+    local = client in ("127.0.0.1", "::1") and not any(request.headers.get(h) for h in ("x-forwarded-for", "x-real-ip", "forwarded", "x-forwarded-host"))
+    if local and (request.headers.get("x-ai-hub-proof") or "") and is_from(request, chat_id):
+        return True  # et bevis fra en anden maskine må ikke være nok
+    return await asyncio.to_thread(is_direct_local, request)
+
+
 # --- Hvem må ---
 
 def chat_for(chat_id: str) -> dict[str, Any]:
@@ -87,7 +98,8 @@ def chat_for(chat_id: str) -> dict[str, Any]:
         chat = load_chat(chat["part_of"])
     if not chat or chat.get("deleted"):
         raise Refused("chat", "Samtalen findes ikke. Kommandoen virker kun for en agent, der arbejder i en samtale i hubben")
-    if chat.get("guest") or guests.has_been_in(chat["id"]):
+    # Listen over gæster glemmer de ældste, men beskederne husker selv, hvem der skrev dem
+    if chat.get("guest") or guests.has_been_in(chat["id"]) or any(m.get("guest") for m in chat.get("messages") or []):
         raise Refused("guest", "En gæst har været med i denne samtale, så den kan ikke styre brugerens computer eller browser. Brugeren kan starte en ny samtale")
     return chat
 
@@ -169,7 +181,7 @@ def _payload(action: str, args: dict[str, Any]) -> tuple[dict[str, Any], float]:
 @router.post("/api/styring/pc")
 async def use_pc(request: Request, body: dict[str, Any]):
     # Kun agenternes egne processer. En side i en browser inde i hubben sender altid Origin med.
-    if not is_direct_local(request) or request.headers.get("origin") or guests.current(request):
+    if request.headers.get("origin") or guests.current(request) or not await from_agent(request, str(body.get("chat") or "")):
         raise HTTPException(status_code=403, detail="Kun for agenter i hubben")
     own, action = str(body.get("chat") or ""), str(body.get("action") or "")
     args = body.get("args") if isinstance(body.get("args"), dict) else {}

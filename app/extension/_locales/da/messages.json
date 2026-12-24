@@ -1,0 +1,14 @@
+{
+  "extName": {
+    "message": "AI CLI Hub",
+    "description": "Udvidelsens navn"
+  },
+  "extDescription": {
+    "message": "Dine samtaler fra AI CLI Hub ved siden af siden, du er på. Agenten kan se og styre browseren, når du siger ja.",
+    "description": "Kort beskrivelse i butikken og browseren"
+  },
+  "actionTitle": {
+    "message": "Åbn AI CLI Hub",
+    "description": "Tekst på knappen i browserens værktøjslinje"
+  }
+}

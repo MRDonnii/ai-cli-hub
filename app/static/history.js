@@ -36,6 +36,7 @@
     return gap < 2 ? ui.clock(d) : gap < 7 ? d.toLocaleDateString('da-DK', { weekday: 'long' }) : d.toLocaleDateString('da-DK', { day: 'numeric', month: 'short' });
   }
   function paint() {
+    further.hidden = !rest || !items.length;
     ui.draw(chips, [source, counts, sources()], () => sources().map(([id, name]) => {
       const b = el('button', '', name);
       b.type = 'button';
@@ -50,18 +51,23 @@
       const days = new Map();
       items.forEach((it) => days.set(dayName(it), [...(days.get(dayName(it)) || []), it]));
       return [...days].map(([name, list]) => group(name, list.map((it) => row({
-        color: it.color, title: it.title, sub: [ui.shortAgent(it.provider_label), ui.folderName(it.cwd)].filter(Boolean).join(' · '),
+        color: it.color, title: window.__raa(it.title), sub: [ui.shortAgent(it.provider_label), ui.folderName(it.cwd)].filter(Boolean).join(' · '),
         value: whenShort(it.updated_at), arrow: false, run: () => resume(it.uid),
       }))));
     });
   }
 
+  let most = 100, rest = false; // der hentes 100 ad gangen, og hubben giver højst 300
+  const further = ui.button('Vis flere', async () => { most = Math.min(300, most + 100); try { await load(); } catch (e) { ui.toast(e.message, true); } }, { cls: 'full quiet' });
+  further.hidden = true;
+  listBox.after(further);
   async function load(refresh = false) {
     const mine = ++asked;
-    const d = await api(`/api/history?${new URLSearchParams({ source, q: find, limit: '100', refresh: String(refresh) })}`);
+    const d = await api(`/api/history?${new URLSearchParams({ source, q: find, limit: String(most), refresh: String(refresh) })}`);
     if (mine !== asked) return; // der er søgt på noget andet imens
     counts = d.counts || {};
     items = d.items || [];
+    rest = items.length < Math.min(300, d.total_filtered || 0);
     if ($('nav-hist-count')) $('nav-hist-count').textContent = counts.all || 0;
     paint();
   }

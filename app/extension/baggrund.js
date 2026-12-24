@@ -2,7 +2,10 @@
 // Et ja gælder én samtale. Det slutter ved Stop, efter en halv time uden handlinger, når forbindelsen ryger, og når skærmen låses.
 import { IDLE_MS, QUIET_MS, blockedWhy, hostOf, loadRules, newer, patternOf, siteOf } from './regler.js';
 
-const VERSION = chrome.runtime.getManifest().version;
+const MANIFEST = chrome.runtime.getManifest();
+const VERSION = MANIFEST.version;
+// Udvidelsen fra Chrome- eller Edge-butikken opdaterer sig selv, så den må ikke bede brugeren hente en zip fra hubben
+const FROM_STORE = Boolean(MANIFEST.update_url);
 const panels = new Set();
 let link = null, always = [], wants = null, free = false, socket = null, online = false, latest = '', tries = 0, again = 0;
 let control = null, ask = null, card = null, last = ''; // last: hvorfor styringen sluttede
@@ -20,7 +23,7 @@ const ready = (async () => {
 // --- Panelet ---
 const shape = () => ({
   type: 'state', linked: !!link, online, name: link?.name || '', hub: link?.hub || '', hubs: hubs(), always, wants, free, ask, card: card && { ...card, done: undefined }, last, missing,
-  update: newer(latest, VERSION) ? latest : '', version: VERSION,
+  store: FROM_STORE, update: !FROM_STORE && newer(latest, VERSION) ? latest : '', version: VERSION,
   control: control && { chat: control.chat, title: control.title, tab: control.current, paused: control.paused, tabs: [...control.tabs.keys()], since: control.since },
 });
 function paint() {

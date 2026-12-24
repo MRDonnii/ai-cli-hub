@@ -87,6 +87,8 @@
     return `<a class="dl${alone ? ' alone' : ''}" href="${url}" target="_blank" rel="noopener" title="Hent ${file}"><span class="dl-ic">${HENT}</span><span class="dl-t"><span class="dl-n">${said}</span>${alone ? `<span class="dl-s">${sub}</span>` : ''}</span>${alone ? '<span class="dl-go">Hent</span>' : ''}</a>`;
   }
 
+  // Pc-programmets egne kommandoer. Et svar må ikke kunne lægge dem i et link.
+  const APP_ONLY = /^https?:\/\/(?:[^/?#]*@)?aihub-app\.invalid(?![\w-])/i;
   function renderInline(txt) {
     const alone = /^\s*(?:\*\*)?(?:\[[^\]]+\]\(\S+\)|https?:\/\/\S+)(?:\*\*)?\s*$/.test(txt);
     const keep = [];
@@ -94,11 +96,13 @@
     let out = txt.replace(/`([^`]+)`/g, (_, c) => hold(`<code>${c}</code>`));
     // ![navn](side) er et fund: hubben finder billedet på siden.
     out = out.replace(/!\[([^\]]*)\]\((https?:\/\/(?:[^\s()\x01]|\([^\s()\x01]*\))+)\)/g, (_, t, u) => {
+      if (APP_ONLY.test(u)) return t;
       const real = u.replace(/&amp;/g, '&').replace(/&#39;/g, "'"), site = u.replace(/^https?:\/\/(?:www\.)?/, '').replace(/[/?#].*$/, '');
       return hold(`<a class="goods" href="${u}" target="_blank" rel="noopener"><span class="goods-pic"><img src="/api/picture?url=${encodeURIComponent(real)}" alt="" loading="lazy"></span><span class="goods-t">${t.replace(/\x01\d+\x01/g, '') || site}</span><span class="goods-s">${site}</span></a>`);
     });
-    out = out.replace(/\[([^\]]+)\]\((https?:\/\/(?:[^\s()\x01]|\([^\s()\x01]*\))+)\)/g, (_, t, u) => hold(fileLink(u, t, alone) || `<a href="${u}" target="_blank" rel="noopener">${t}</a>`));
+    out = out.replace(/\[([^\]]+)\]\((https?:\/\/(?:[^\s()\x01]|\([^\s()\x01]*\))+)\)/g, (_, t, u) => (APP_ONLY.test(u) ? t : hold(fileLink(u, t, alone) || `<a href="${u}" target="_blank" rel="noopener">${t}</a>`)));
     out = out.replace(/https?:\/\/[^\s<\x01]+/g, (m) => {
+      if (APP_ONLY.test(m)) return m;
       const url = m.replace(/(?:&(?:quot|gt|lt|#39);|[.,;:!?)\]*])+$/, '');
       return hold(fileLink(url, '', alone) || `<a href="${url}" target="_blank" rel="noopener">${url}</a>`) + m.slice(url.length);
     });
@@ -529,7 +533,7 @@
     if (sel) {
       const picked = chatState.activeChat ? chatState.activeChat.project_id || '' : sel.value; // forsidens valg bliver stående
       sel.innerHTML = '<option value="">Uden projekt</option>' + chatState.chatProjects.map((p) =>
-        `<option value="${esc(p.id)}">${esc(p.name)}</option>`
+        `<option value="${esc(p.id)}">${esc(window.__raa(p.name))}</option>`
       ).join('');
       sel.value = chatState.chatProjects.some((p) => p.id === picked) ? picked : '';
     }
@@ -1178,7 +1182,6 @@
       try { removePending(JSON.parse(e.oldValue)); } catch {}
     }
   });
-  window.__clearOutbox = () => { for (const item of outbox()) forgetMessage(item); };
 
   // Lægger en besked tilbage i skrivefeltet foran det, der ellers er skrevet.
   function giveBack(cid, item) {
@@ -1217,7 +1220,7 @@
         if (what === 'edit') { giveBack(cid, item); $('chat-input')?.focus(); }
       }
     } catch (err) {
-      if (!/allerede sendt/.test(err.message)) alert(err.message);
+      if (!/allerede sendt/.test(err.message)) window.__ui.toast(err.message, true);
     }
     renderQueue();
     pollSoon();
@@ -1306,7 +1309,7 @@
       if (home) window.__raad.use(home, '');
       giveBack(draftKey, { prompt, attachments });
       window.__onSend?.(null);
-      alert(err.message);
+      window.__ui.toast(err.message, true);
       return;
     }
 
@@ -1333,7 +1336,7 @@
 
     // Rettes en tidligere besked, sendes den som et nyt forsøg eller i en gren.
     if (window.__actions?.editing) {
-      try { payload = await window.__actions.resend(payload); } catch (err) { giveBack(targetChatId, payload); alert(err.message); return; }
+      try { payload = await window.__actions.resend(payload); } catch (err) { giveBack(targetChatId, payload); window.__ui.toast(err.message, true); return; }
     }
 
     if (!spoken && !payload.variant && payload.chatId === targetChatId) payload.panel = fromHome ? home : window.__raad?.take(targetChatId);
@@ -1664,7 +1667,11 @@
       bar = document.createElement('div');
       bar.id = 'net-lost';
       bar.setAttribute('role', 'status');
-      bar.textContent = 'Ingen forbindelse til hubben. Prøver igen …';
+      const again = document.createElement('button');
+      again.type = 'button';
+      again.textContent = 'Prøv nu';
+      again.onclick = () => poll();
+      bar.append('Ingen forbindelse til hubben. Prøver igen … ', again);
       document.body.appendChild(bar);
     } else if (ok && bar) {
       bar.remove();
@@ -1686,13 +1693,15 @@
 
   // Fortsætter efter et svar, der blev afbrudt. Det sker kun, når man selv trykker.
   window.__continue = () => {
-    if (chatState.activeChatId && !window.__chatBusy()) window.__send({ prompt: 'Fortsæt, hvor du slap.' });
+    if (chatState.activeChatId && !window.__chatBusy()) window.__send({ prompt: window.__t('Fortsæt, hvor du slap.') });
   };
 
   async function stopMessage(targetChatId) {
     const cid = (typeof targetChatId === 'string' && targetChatId) ? targetChatId : chatState.activeChatId;
     if (cid) {
-      const done = await api(`/api/chats/${cid}/cancel`, { method: 'POST' }).catch(() => null);
+      let done;
+      // Når beskeden ikke frem, arbejder agenten stadig, og det skal kunne ses
+      try { done = await api(`/api/chats/${cid}/cancel`, { method: 'POST' }); } catch { return window.__ui.toast('Svaret blev ikke stoppet. Prøv igen.', true); }
       if (done?.cancelled) window.__spoerg?.set(cid, []);
       const ac = chatState.abortByChat[cid];
       if (ac) {
@@ -1714,7 +1723,7 @@
     if (!bar) return;
     const activeSkills = chatState.skills.filter((s) => s.enabled);
     bar.innerHTML = '<span class="muted" style="font-size:11px;">Skills:</span>' + activeSkills.map((s) => `
-      <button type="button" class="skill-chip ${chatState.selectedSkillIds.has(s.id) ? 'active' : ''}" onclick="window.__toggleChatSkill('${esc(s.id)}')" title="${esc(s.description)}">
+      <button type="button" class="skill-chip ${chatState.selectedSkillIds.has(s.id) ? 'active' : ''}" onclick="window.__toggleChatSkill('${esc(s.id)}')" title="${esc(s.builtin ? s.description : window.__raa(s.description))}">
         /${esc(s.slug)}
       </button>
     `).join('');
@@ -1742,8 +1751,8 @@
     }
     menu.innerHTML = matches.map((s) => `
       <button type="button" class="slash-item" onclick="window.__pickSlash('${esc(s.slug)}')">
-        <span><strong>/${esc(s.slug)}</strong> · ${esc(s.name)}</span>
-        <span class="muted">${esc(s.description).slice(0, 45)}</span>
+        <span><strong>/${esc(s.slug)}</strong> · ${esc(s.builtin ? s.name : window.__raa(s.name))}</span>
+        <span class="muted">${window.__raa(esc(s.builtin ? window.__t(s.description) : s.description).slice(0, 45))}</span>
       </button>
     `).join('');
     menu.classList.remove('hidden');
@@ -1764,6 +1773,8 @@
     return `${(n / (1024 * 1024)).toFixed(1)} MB`;
   }
 
+  // Kun filer fra samtalerne. En adresse i en gammel kladde kan være hvad som helst.
+  const ownFile = window.__ownFile = (url) => /^\/api\/chats\/[\w-]+\/files\/[^/]+$/.test(url || '');
   function renderAttachments() {
     const bar = $('chat-att-bar');
     if (!bar) return;
@@ -1771,7 +1782,7 @@
     dispatchEvent(new Event('aihub-filer'));
     bar.innerHTML = chatState.attachments.map((a, i) => `
       <div class="att-chip">
-        ${a.is_image && a.url ? `<img src="${esc(a.url)}" alt="${esc(a.name)}" onclick="window.__openLightbox(this.getAttribute('src'))" />` : '<span style="font-size:18px;">📄</span>'}
+        ${a.is_image && ownFile(a.url) ? `<img src="${esc(a.url)}" alt="${esc(window.__raa(a.name))}" onclick="window.__openLightbox(this.getAttribute('src'))" />` : '<span style="font-size:18px;">📄</span>'}
         <div class="att-chip-info">
           <span class="att-chip-name" title="${esc(a.name)}">${esc(a.name)}</span>
           <span class="att-chip-size">${fmtBytes(a.size)}</span>
@@ -1817,7 +1828,7 @@
       }
     } catch (err) {
       for (const w of waits) if (w.cid === up.cid) w.fail();
-      alert(`Filen kom ikke med: ${err.message}`);
+      window.__ui.toast(`Filen kom ikke med: ${err.message}`, true);
     } finally {
       uploads.delete(up);
       settled();
@@ -1939,39 +1950,18 @@
   window.__renameChat = (cid) => {
     hideCtxMenu();
     const c = chatState.chats.find((x) => x.id === cid) || (chatState.activeChatId === cid ? chatState.activeChat : null);
-    if ($('rc-id')) $('rc-id').value = cid;
-    if ($('rc-title')) $('rc-title').value = c?.title || '';
-    $('rc-error').textContent = '';
-    $('rename-chat-modal')?.classList.remove('hidden');
-    setTimeout(() => {
-      $('rc-title')?.focus();
-      $('rc-title')?.select();
-    }, 30);
+    const ui = window.__ui, title = ui.field('Nyt navn', { value: c?.title || '', autocapitalize: 'sentences' });
+    ui.form({ title: 'Omdøb samtale', fields: [title.box], submitText: 'Gem navn', submit: async () => {
+      const next = title.value.trim();
+      if (!next) throw new Error('Skriv et navn.');
+      await api(`/api/chats/${cid}`, { method: 'PATCH', body: JSON.stringify({ title: next }) })
+        .catch((err) => { throw err instanceof TypeError ? new Error('Ingen forbindelse. Prøv igen.') : err; });
+      if (chatState.activeChatId === cid && chatState.activeChat) chatState.activeChat.title = next;
+      loadChats().catch(() => {});
+    } });
+    title.focus();
+    title.select();
   };
-
-  $('rename-chat-close')?.addEventListener('click', () => $('rename-chat-modal')?.classList.add('hidden'));
-  $('rename-chat-cancel')?.addEventListener('click', () => $('rename-chat-modal')?.classList.add('hidden'));
-  $('rename-chat-form')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const cid = $('rc-id')?.value;
-    const next = ($('rc-title')?.value || '').trim();
-    if (!cid || !next) return;
-    const button = e.currentTarget.querySelector('[type="submit"]');
-    if (button.disabled) return;
-    button.disabled = true;
-    $('rc-error').textContent = '';
-    try {
-      await api(`/api/chats/${cid}`, { method: 'PATCH', body: JSON.stringify({ title: next }) });
-    } catch (err) {
-      $('rc-error').textContent = err instanceof TypeError ? 'Ingen forbindelse. Prøv igen.' : err.message;
-      return;
-    } finally { button.disabled = false; }
-    if ($('rc-id').value === cid) $('rename-chat-modal').classList.add('hidden');
-    if (chatState.activeChatId === cid && chatState.activeChat) {
-      chatState.activeChat.title = next;
-    }
-    await loadChats();
-  });
 
   window.__moveChatToProj = async (cid, projId) => {
     hideCtxMenu();
@@ -1986,27 +1976,33 @@
     await loadChats();
   };
 
+  // Nyt projekt og ret et projekt i det klassiske udseende
+  function projForm(p) {
+    const ui = window.__ui;
+    const name = ui.field('Navn', { value: p?.name || '', placeholder: 'F.eks. Smart Home', autocapitalize: 'sentences' }), sign = ui.field('Tegn', { value: p?.icon || '📁' });
+    const cwd = ui.field('Mappe', { value: p?.cwd || '/home/aihub/projects' });
+    const guide = ui.field('Faste ønsker til projektet (må gerne være tomt)', { tag: 'textarea', rows: 3, value: p?.instructions || '', autocapitalize: 'sentences' });
+    const apps = p ? null : ui.check('Opret også i Claude og ChatGPT. Jeg stoler på mappen, så Claude må læse, rette og køre ting i den.');
+    ui.form({ title: p ? 'Ret projekt' : 'Nyt projekt', fields: [name.box, sign.box, cwd.box, guide.box, ...(apps ? [apps.box] : [])], submitText: 'Gem projekt', submit: async () => {
+      if (!name.value.trim()) throw new Error('Skriv et navn.');
+      await api('/api/chat-projects', {
+        method: 'POST',
+        body: JSON.stringify({ id: p?.id || null, name: name.value.trim(), icon: sign.value.trim() || '📁', cwd: cwd.value.trim() || '/home/aihub/projects', instructions: guide.value.trim(), in_apps: Boolean(apps?.checked) }),
+      });
+      await loadChatProjects();
+    } });
+    name.focus();
+  }
   window.__editProj = (pid) => {
     hideCtxMenu();
     const p = chatState.chatProjects.find((x) => x.id === pid);
-    if (!p) return;
-    if ($('proj-modal-title')) $('proj-modal-title').textContent = 'Redigér Projekt';
-    if ($('pm-id')) $('pm-id').value = p.id;
-    $('pm-apps-row')?.classList.add('hidden');
-    if ($('pm-msg')) $('pm-msg').textContent = '';
-    if ($('pm-name')) $('pm-name').value = p.name || '';
-    if ($('pm-icon')) $('pm-icon').value = p.icon || '📁';
-    if ($('pm-cwd')) $('pm-cwd').value = p.cwd || '/home/aihub/projects';
-    if ($('pm-instr')) $('pm-instr').value = p.instructions || '';
-    $('proj-modal')?.classList.remove('hidden');
-    $('pm-name')?.focus();
+    if (p) projForm(p);
   };
 
   window.__deleteProj = async (pid) => {
     hideCtxMenu();
     const p = chatState.chatProjects.find((x) => x.id === pid);
-    if (!confirm(`Slet projektet "${p?.name || pid}"? Samtalerne i projektet flyttes til "Uden projekt" og slettes ikke.`)) return;
-    await api(`/api/chat-projects/${pid}`, { method: 'DELETE' });
+    if (!await window.__ui.ask({ title: 'Slet projektet?', text: `${p?.name || 'Projektet'} bliver slettet. Samtalerne i det bliver liggende under »Uden projekt«.`, yes: 'Slet', danger: true, submit: () => api(`/api/chat-projects/${pid}`, { method: 'DELETE' }) })) return;
     await Promise.all([loadChatProjects(), loadChats()]);
   };
 
@@ -2019,7 +2015,7 @@
       ...chatState.chatProjects.map((p) => `
         <button type="button" class="ctx-item" onclick="window.__moveChatToProj('${esc(cid)}', '${esc(p.id)}')">
           <span>${esc(p.icon || '📁')}</span>
-          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(p.name)}${curProj === p.id ? ' ✓' : ''}</span>
+          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(window.__raa(p.name))}${curProj === p.id ? ' ✓' : ''}</span>
         </button>
       `),
       `<button type="button" class="ctx-item" onclick="window.__moveChatToProj('${esc(cid)}', '')"><span>💬</span><span>Uden projekt${curProj === '' ? ' ✓' : ''}</span></button>`,
@@ -2074,18 +2070,7 @@
     }
   });
 
-  $('chat-new-proj-btn')?.addEventListener('click', () => {
-    if ($('proj-modal-title')) $('proj-modal-title').textContent = 'Nyt Projekt / Arbejdsområde';
-    if ($('pm-id')) $('pm-id').value = '';
-    $('pm-apps-row')?.classList.remove('hidden');
-    if ($('pm-apps')) $('pm-apps').checked = true;
-    if ($('pm-msg')) $('pm-msg').textContent = '';
-    if ($('pm-name')) $('pm-name').value = '';
-    if ($('pm-icon')) $('pm-icon').value = '📁';
-    if ($('pm-instr')) $('pm-instr').value = '';
-    $('proj-modal')?.classList.remove('hidden');
-    $('pm-name')?.focus();
-  });
+  $('chat-new-proj-btn')?.addEventListener('click', () => projForm());
   // Den samme samtale i hubben og i Claude-appen
   window.__loadAppSync = async () => {
     try { $('app-sync').checked = !!(await api('/api/app-sync')).claude; } catch {}
@@ -2101,31 +2086,6 @@
       $('app-sync-msg').textContent = 'Det kunne ikke gemmes. Prøv igen.';
     }
     box.disabled = false;
-  });
-  $('proj-modal-close')?.addEventListener('click', () => $('proj-modal')?.classList.add('hidden'));
-  $('proj-modal-form')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    try {
-      await api('/api/chat-projects', {
-        method: 'POST',
-        body: JSON.stringify({
-          id: $('pm-id')?.value || null,
-          name: $('pm-name').value.trim(),
-          icon: $('pm-icon').value.trim() || '📁',
-          cwd: $('pm-cwd').value.trim() || '/home/aihub/projects',
-          instructions: $('pm-instr').value.trim(),
-          in_apps: !!$('pm-apps')?.checked && !$('pm-id')?.value,
-        }),
-      });
-    } catch (err) {
-      if ($('pm-msg')) $('pm-msg').textContent = err.message || 'Projektet kunne ikke gemmes.';
-      return;
-    }
-    if ($('pm-id')) $('pm-id').value = '';
-    $('pm-name').value = '';
-    $('pm-instr').value = '';
-    $('proj-modal')?.classList.add('hidden');
-    await loadChatProjects();
   });
 
   $('chat-provider')?.addEventListener('change', () => {
@@ -2275,6 +2235,7 @@
     const unsent = (c) => chatState.queuesByChat[c.id]?.length
       || (c.id !== chatState.activeChatId && (chatState.draftsByChat[c.id]?.trim() || chatState.attachmentsByChat[c.id]?.length));
     return !$('chat-input')?.value && !chatState.draftsByChat[HOME]?.trim() && !chatState.attachments.length && !chatState.streamingChats.size && !chatState.chats.some(unsent)
+      && !uploads.size && !waits.size && !editing() && !window.__dikt?.on && !document.querySelector('.vc')
       && document.activeElement?.closest?.('.xterm') == null;
   };
 

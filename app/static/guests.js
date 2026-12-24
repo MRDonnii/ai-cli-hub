@@ -5,10 +5,13 @@
   const { el, api, row, group, note, button } = ui;
   const HOURS = [[1, '1 time'], [4, '4 timer'], [8, '8 timer'], [24, '24 timer'], [72, '3 dage'], [-1, 'Permanent']];
   const forever = (until) => until >= 4102444800;
-  const LEVELS = [['own', 'Kun egne samtaler (almindelig chat)'], ['one', 'Kun én af mine samtaler (almindelig chat)'], ['help', 'Hjælp mig (kan se og styre det hele i chatten)']];
+  const LEVELS = [['own', 'Kun egne samtaler (almindelig chat)'], ['one', 'Kun én af mine samtaler (almindelig chat)'], ['room', 'Hjælp mig, i et lukket rum'], ['help', 'Hjælp mig, med fuld adgang']];
   const LIMITS = [[0, 'Så mange, gæsten vil'], [5, '5'], [10, '10'], [25, '25'], [50, '50'], [100, '100']];
-  const may = (g) => (g.level === 'help' ? 'Hjælp mig' : g.chat ? 'Kun én samtale' : 'Kun egne samtaler');
+  const may = (g) => (g.level === 'help' ? 'Hjælp mig, med fuld adgang' : g.room ? `Hjælp mig, i et lukket rum: ${g.room}` : g.chat ? 'Kun én samtale' : 'Kun egne samtaler');
   const spent = (g) => (g.max ? `${Math.max(0, g.max - (g.used || 0))} af ${g.max} beskeder tilbage` : '');
+  const ROOM = 'Gæsten vælger Claude og kan få den til at arbejde med filer og kommandoer i en kopi af ét projekt. Dine egne filer, samtaler, logins og resten af dit netværk er lukket. Du ser selv ændringerne og henter dem ind, du vil have. Alt stopper og slettes, når adgangen slutter.';
+  const ROOM_MORE = 'Skjulte filer og filer med nøgler kommer ikke med i kopien, men kig selv efter, om der står adgangskoder andre steder i projektet. Rummet har intet net, så gæsten kan ikke hente pakker. Gæstens agent kan se, hvilke kommandoer der kører på serveren imens, så skriv ikke adgangskoder direkte i en kommando. Forbruget går fra dine abonnementer.';
+  const FULL = 'Gæsten kan se alle dine samtaler og få dine agenter til at køre kommandoer og læse alt på serveren, også dine logins. Noget, der er sat i gang, kan blive ved, efter adgangen er slut. Vælg det kun til en, du ville give nøglen til serveren.';
   const keep = (k, v) => { try { if (v === undefined) return localStorage.getItem(k) || ''; localStorage.setItem(k, v); } catch {} return ''; };
   const left = (until) => {
     if (forever(until)) return 'permanent';
@@ -123,7 +126,7 @@
     }
     function menu() {
       const sheet = ui.sheet({ title: name, body: el('div', 'u-fields',
-        group('', [row({ title: forever(now.expires) ? 'Permanent adgang' : `${left(now.expires)} tilbage`, sub: [location.hostname, now.level === 'help' ? 'Hjælp' : may(now), spent(now)].filter(Boolean).join(' · '), wrap: true })]),
+        group('', [row({ title: forever(now.expires) ? 'Permanent adgang' : `${left(now.expires)} tilbage`, sub: [location.hostname, now.level === 'help' ? 'Hjælp' : now.room ? `Claude kan arbejde i en kopi af ${now.room}` : may(now), spent(now)].filter(Boolean).join(' · '), wrap: true })]),
         forever(now.expires) ? null : now.extend ? note('Du har søgt om forlængelse og venter på svar.', 'soft') : button('Søg om forlængelse', () => { sheet.close(); extend(); }, { cls: 'lead full' }),
         button('Forlad helt', () => { sheet.close(); leave(); }, { cls: 'danger full' })) });
     }
@@ -159,12 +162,36 @@
       chip.hidden = !(ask || timed.length) || Boolean(sheet?.open);
       chip.classList.toggle('asks', Boolean(ask));
       chip.textContent = ask ? `${ask.name} ${ask.extend ? 'vil have mere tid' : 'vil låne din hub'}`
-        : `Gæst: ${timed.map((g) => `${g.name} · ${left(g.expires)}`).join(', ')}`;
+        : `Gæst: ${timed.map((g) => `${window.__raa(g.name)} · ${left(g.expires)}`).join(', ')}`;
       entry?.querySelector('.u-v')?.replaceChildren(ask ? 'Venter på svar' : active().length ? `${active().length} inde` : data.open ? 'Åben' : 'Lukket');
       // Tegn kun om, når noget har ændret sig, ellers nulstilles valgene mens man sidder med dem.
-      const now = JSON.stringify([data.open, data.saved, data.guests.map((g) => [g.id, g.status, g.extend, g.expires, g.log.length, g.max])]);
+      const now = JSON.stringify([data.open, data.saved, data.guests.map((g) => [g.id, g.status, g.extend, g.expires, g.log.length, g.max, g.level, g.room, g.left])]);
       if (sheet?.open && now !== drawn) paint();
     }
+    // Projekterne hentes først, når der er brug for dem.
+    function projects() {
+      const pick = ui.select('Hvilket projekt må gæsten arbejde i?', [['', 'Vælg et projekt']]);
+      pick.why = '';
+      pick.load = async () => {
+        pick.load = () => {};
+        try {
+          const got = await api('/api/guests/room');
+          pick.why = got.why;
+          for (const p of got.projects) pick.add(new Option(`${p.name} (${p.group})`, p.path));
+        } catch (err) { pick.why = err.message; }
+      };
+      return pick;
+    }
+    function intoRoom(g) {
+      const pick = projects();
+      pick.load();
+      ui.form({ title: 'Flyt til et lukket rum', fields: [note(ROOM, 'soft'), pick.box, note(ROOM_MORE, 'soft'), note('Det, gæsten har i gang nu, bliver stoppet.', 'soft')], submitText: 'Flyt gæsten', submit: async () => {
+        if (!pick.value) throw new Error(pick.why || 'Vælg et projekt først');
+        await api(`/api/guests/${g.id}/room`, { project: pick.value });
+        await load();
+      } });
+    }
+    const changes = (g) => () => { sheet?.close(); window.__changes?.open({ room: g.id }); };
     const act = (path, body) => async () => { await api(path, body || {}); await load(); };
 
     function asking(g) {
@@ -176,23 +203,33 @@
       hint();
       const chat = ui.select('Hvilken samtale?', (window.__chatState?.chats || []).slice(0, 60).map((c) => [c.id, c.title || 'Uden navn']));
       const most = ui.select('Hvor mange beskeder?', LIMITS, 0);
-      const warn = note('', 'soft');
-      const tell = () => { chat.box.hidden = level.value !== 'one'; warn.textContent = level.value === 'one' ? 'Gæsten kan læse alt i samtalen og skrive i den, men agenten kan ikke røre filer eller systemer for gæsten. Samtalen kan ikke længere styre din computer eller browser.' : level.value === 'help' ? 'Gæsten kan se alle dine samtaler og få dine agenter til at køre kommandoer og læse filer på serveren. Vælg kun det til en, du stoler helt på.' : 'Gæsten kan ikke se dine samtaler, filer eller indstillinger. Forbruget går fra dine abonnementer.'; };
+      const warn = note('', 'soft'), extra = note(ROOM_MORE, 'soft'), project = projects();
+      const tell = async () => {
+        const inside = level.value === 'room';
+        chat.box.hidden = level.value !== 'one';
+        project.box.hidden = extra.hidden = !inside;
+        warn.classList.toggle('bad', level.value === 'help');
+        warn.classList.toggle('soft', level.value !== 'help');
+        warn.textContent = level.value === 'one' ? 'Gæsten kan læse alt i samtalen og skrive i den, men agenten kan ikke røre filer eller systemer for gæsten. Samtalen kan ikke længere styre din computer eller browser.' : level.value === 'help' ? FULL : inside ? ROOM : 'Gæsten kan ikke se dine samtaler, filer eller indstillinger. Forbruget går fra dine abonnementer.';
+        if (!inside) return;
+        await project.load();
+        if (project.why && level.value === 'room') { warn.textContent = `${project.why}. Vælg en anden adgang.`; project.box.hidden = extra.hidden = true; }
+      };
       level.addEventListener('change', tell);
       tell();
       return group(`${g.name} vil låne din hub`, [el('div', 'g-ask',
-        note(`Kode ${g.code}. Spørg gæsten, om de ser den samme.`), hours.box, always, level.box, chat.box, most.box, warn,
+        note(`Kode ${g.code}. Spørg gæsten, om de ser den samme.`), hours.box, always, level.box, chat.box, project.box, warn, extra, most.box,
         el('div', 'g-two', button('Afvis', act(`/api/guests/${g.id}/deny`), { cls: 'danger' }),
-          button('Giv adgang', async () => { await api(`/api/guests/${g.id}/approve`, { hours: Number(hours.value), level: level.value, max: Number(most.value), ...(level.value === 'one' && { chat: chat.value }) }); await load(); }, { cls: 'lead' })))]);
+          button('Giv adgang', async () => { if (level.value === 'room' && !project.value) throw new Error(project.why || 'Vælg det projekt, gæsten må arbejde i'); await api(`/api/guests/${g.id}/approve`, { hours: Number(hours.value), level: level.value, max: Number(most.value), ...(level.value === 'one' && { chat: chat.value }), ...(level.value === 'room' && { project: project.value }) }); await load(); }, { cls: 'lead' })))]);
     }
 
     function limit(g) {
       const most = ui.select('Hvor mange beskeder må gæsten sende fra nu af?', LIMITS, g.max || 0);
-      ui.form({ title: g.name, fields: [most.box], submitText: 'Gem', submit: async () => { await api(`/api/guests/${g.id}/limit`, { max: Number(most.value) }); await load(); } });
+      ui.form({ title: window.__raa(g.name), fields: [most.box], submitText: 'Gem', submit: async () => { await api(`/api/guests/${g.id}/limit`, { max: Number(most.value) }); await load(); } });
     }
 
     function paint() {
-      drawn = JSON.stringify([data.open, data.saved, data.guests.map((g) => [g.id, g.status, g.extend, g.expires, g.log.length, g.max])]);
+      drawn = JSON.stringify([data.open, data.saved, data.guests.map((g) => [g.id, g.status, g.extend, g.expires, g.log.length, g.max, g.level, g.room, g.left])]);
       const address = ui.field('Den andens adresse', { value: keep('aihub_gaest_til'), placeholder: 'fx hub.eksempel.dk', inputMode: 'url' });
       const label = ui.field('Kald den', { value: keep('aihub_gaest_navn'), placeholder: 'fx Bror', maxLength: 16, autocapitalize: 'words' });
       const said = note('', 'bad');
@@ -218,26 +255,28 @@
         location.assign(url.href);
       };
       const past = data.guests.filter((g) => g.status === 'ended' || g.status === 'denied').slice(0, 5);
-      const log = (g) => () => ui.sheet({ title: g.name, body: el('div', 'u-fields', ...(g.log.length ? [...g.log].reverse().map(([at, text]) => note(`${ui.clock(at * 1000)} · ${text}`, 'soft')) : [note('Intet endnu', 'soft')])) });
+      const log = (g) => () => ui.sheet({ title: window.__raa(g.name), body: el('div', 'u-fields', ...(g.log.length ? [...g.log].reverse().map(([at, text]) => note(`${ui.clock(at * 1000)} · ${text}`, 'soft')) : [note('Intet endnu', 'soft')])) });
       sheet.body.replaceChildren(el('div', 'u-fields',
         ...data.guests.filter((g) => g.status === 'pending').map(asking),
         ...active().map((g) => group(`${g.name} er gæst`, [
           row({ title: forever(g.expires) ? 'Permanent adgang' : `${left(g.expires)} tilbage`, sub: may(g) + (g.chat ? `: ${g.chat_title || 'slettet'}` : '') }),
           row({ title: 'Beskeder', value: spent(g) || 'Ingen grænse', arrow: true, run: () => limit(g) }),
+          g.level === 'help' && row({ title: 'Flyt til et lukket rum', sub: 'Gæsten har fuld adgang og beholder den, til du ændrer det. Der er nu en mere sikker mulighed.', wrap: true, arrow: true, run: () => intoRoom(g) }),
+          g.room && row({ icon: 'file', title: 'Gæstens ændringer', arrow: true, run: changes(g) }),
           g.extend && el('div', 'g-ask', note(g.extend === -1 ? 'Vil have permanent adgang' : `Vil have ${g.extend === 1 ? '1 time' : `${g.extend} timer`} mere`), el('div', 'g-two',
             button('Nej', act(`/api/guests/${g.id}/extend`, { hours: 0 }), { cls: 'danger' }),
             button('Ja, forlæng', act(`/api/guests/${g.id}/extend`, { hours: g.extend }), { cls: 'lead' }))),
           row({ icon: 'file', title: 'Hvad er der sket?', run: log(g) }),
-          row({ title: 'Smid ud', danger: true, run: act(`/api/guests/${g.id}/end`) }),
+          row({ title: 'Smid ud', sub: g.room ? 'Rummet slettes. Ændringerne gemmes i 30 dage' : '', danger: true, run: act(`/api/guests/${g.id}/end`) }),
         ].filter(Boolean))),
         group('Lån din hub ud', [row({ title: 'Tag imod forespørgsler', on: data.open, onToggle: act('/api/guests/settings', { open: !data.open }) })],
           data.open ? `Den anden skal skrive din hubs adresse ind og bede om adgang. Du siger ja eller nej hver gang.` : 'Lukket: ingen kan bede om adgang.'),
         ...((data.saved || []).length ? [group('Gemte forbindelser', data.saved.flatMap((c) => [
-          row({ title: c.name, sub: new URL(c.url).host, arrow: true, run: () => { address.value = c.url; label.value = c.name; return visit(); } }),
+          row({ title: window.__raa(c.name), sub: new URL(c.url).host, arrow: true, run: () => { address.value = c.url; label.value = c.name; return visit(); } }),
           row({ title: `Fjern ${c.name}`, quiet: true, run: async () => { await save(c.url, c.name, true); paint(); } }),
         ]))] : []),
         group('Besøg en anden hub', [el('div', 'g-ask', address.box, label.box, button('Forbind', visit, { cls: 'lead full' }), said)], 'Du kommer over på den andens side og beder om lov. Øverst kan du skifte frem og tilbage mellem jeres hubbe.'),
-        ...(past.length ? [group('Tidligere gæster', past.map((g) => row({ title: g.name, value: g.status === 'denied' ? 'Afvist' : 'Slut', run: log(g) })))] : []),
+        ...(past.length ? [group('Tidligere gæster', past.flatMap((g) => [row({ title: window.__raa(g.name), value: g.status === 'denied' ? 'Afvist' : 'Slut', run: log(g) }), g.left && row({ icon: 'file', title: `Ændringer fra ${window.__raa(g.name)}`, arrow: true, run: changes(g) })].filter(Boolean)))] : []),
       ));
     }
 

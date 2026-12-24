@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import ipaddress
 import json
 import os
+import secrets
 import socket
 import time
 from html.parser import HTMLParser
@@ -58,14 +60,16 @@ async def _get(client: httpx.AsyncClient, url: str) -> tuple[str, str, bytes]:
             if resp.status_code != 200:
                 raise Nothing(f"HTTP {resp.status_code}")
             kind, got = resp.headers.get("content-type", "").split(";")[0].strip().lower(), bytearray()
-            most = MAX_IMAGE if kind.startswith("image/") else MAX_PAGE
+            image = kind.startswith("image/")
             async for part in resp.aiter_bytes():
                 got += part
+                image = image or bool(kind_of(bytes(got[:16])))  # nogle sider siger ikke, at det er et billede
+                most = MAX_IMAGE if image else MAX_PAGE
                 if len(got) > most:
-                    if kind.startswith("image/"):
+                    if image:
                         raise Nothing("billedet er for stort")
                     break
-            return url, kind, bytes(got[:most])
+            return url, kind, bytes(got[:MAX_IMAGE if image else MAX_PAGE])
     raise Nothing("for mange omveje")
 
 
@@ -135,12 +139,15 @@ def kind_of(data: bytes) -> str:
 
 def _keep(file: Path, data: bytes) -> None:
     STORE.mkdir(parents=True, exist_ok=True)
-    part = file.with_suffix(".ny")
+    part = file.with_suffix(f".{secrets.token_hex(4)}.ny")
     part.write_bytes(data)
     part.replace(file)
-    files = sorted(((f.stat().st_mtime, f.stat().st_size, f) for f in STORE.glob("*.pic")), reverse=True)
+    files = []
+    for f in STORE.glob("*.pic"):
+        with contextlib.suppress(FileNotFoundError):  # et andet billede ryddede op imens
+            files.append((f.stat().st_mtime, f.stat().st_size, f))
     used = 0
-    for _, size, old in files:
+    for _, size, old in sorted(files, reverse=True):
         used += size
         if used > ROOM:
             old.unlink(missing_ok=True)

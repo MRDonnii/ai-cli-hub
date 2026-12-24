@@ -45,6 +45,8 @@
   /* I en samtale står menuknappen øverst til venstre, hvor tilbageknappen var. Samtalen forlades med fanerne nedenfor. */
   .shell[data-mb="chat"] .chat-controls { padding-left:68px; }
   .shell[data-mb="chat"] .chat-controls > .mb-back { visibility:hidden; }
+  /* Smalle telefoner: den skjulte tilbageknap holder pladsen under menuknappen, så titlen får resten */
+  @media (max-width:380px) { .shell[data-mb="chat"] .chat-controls { padding-left:12px; } }
   .shell .topbar { height:var(--top-h); padding:var(--sat) 12px 0; }
   .shell .topbar-title { font-size:18px; }
   .shell .view:not(.view-chat):not(#view-terminal) { padding-bottom:calc(var(--pad) + 16px); }
@@ -213,6 +215,7 @@
   .shell.kbd .mb-sheet-body { padding-bottom:14px; }
   .mb-sheet.fit .mb-sheet-body { touch-action:none; }
   .mb-group { margin-bottom:18px; }
+  .mb-say { margin:-10px 4px 18px; font-size:13px; color:var(--muted); }
   .mb-sheet-body > :last-child { margin-bottom:0; }
   .mb-sort-row { display:flex; margin:0 0 4px; }
   .mb-sort { display:inline-flex; align-items:center; gap:4px; min-height:44px; margin:-6px 0; padding:0 8px 0 12px; border:0; border-radius:10px; background:none; color:var(--muted); font-size:13px; font-weight:500; }

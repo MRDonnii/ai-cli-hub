@@ -44,13 +44,14 @@ class CompanionClient:
         self.pending: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self.chat = ""  # den samtale, der styrer eller spørger
         self.grant = ""  # hemmelig for alle andre end hubben og programmet, og kun sat efter et ja
+        self.asking = ""  # det samme, mens der ventes på svaret
         self.state = "idle"
         self.since = 0
         self.last = 0.0
         self.guard: asyncio.Task[None] | None = None
 
     def release(self) -> None:
-        self.chat = self.grant = ""
+        self.chat = self.grant = self.asking = ""
         self.state, self.since = "idle", 0
         if self.guard and self.guard is not asyncio.current_task():
             self.guard.cancel()
@@ -167,19 +168,24 @@ async def ask(chat: str, title: str, name: str, still: Callable[[], Any]) -> dic
     if client.chat:
         raise Refused("busy", f"{client.name} bruges af en anden samtale lige nu")
     grant = secrets.token_hex(24)
-    client.chat, client.state, client.since = chat, "asking", int(time.time())
+    client.chat, client.asking, client.state, client.since = chat, grant, "asking", int(time.time())
     try:
         info = await _send(client, "ask", {"title": title[:120], "wait_s": ASK_S}, ASK_S + 8, chat, grant)
         if client.id not in _CLIENTS:
             raise Refused("gone", f"Forbindelsen til {client.name} er væk")
+        if client.asking != grant:  # brugeren trykkede stop i hubben, mens der blev spurgt. Et ja bagefter gælder ikke
+            _later(_send(client, "stop", {}, 5, chat, grant))
+            raise Refused("ended", "Styringen er stoppet")
     except BaseException as exc:
-        client.release()
+        if client.asking == grant:  # ellers er pladsen måske allerede en andens
+            client.release()
         if isinstance(exc, Refused):
             if exc.code == "denied":
                 _refused[chat] = time.time()
         else:  # agenten blev afbrudt, mens den ventede, så spørgsmålet skal væk igen
             _later(_send(client, "stop", {}, 5, chat, grant))
         raise
+    client.asking = ""
     client.grant, client.state, client.since, client.last = grant, "active", int(time.time()), time.time()
     client.guard = asyncio.create_task(_guard(client, grant, still))
     return {"name": client.name, "platform": client.platform, "screens": info.get("screens") or 1}

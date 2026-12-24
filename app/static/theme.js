@@ -26,9 +26,32 @@
   const panel = [...view.querySelectorAll('.panel')].find((p) => p.querySelector('h2')?.textContent === 'Udseende');
   if (!panel) return;
   panel.querySelector('.panel-head').after(fliser);
+  // Tekstens størrelse. Prøven herunder viser den med det samme
+  if (window.aihubTekst) {
+    const linje = (cls, tekst) => Object.assign(document.createElement('p'), { className: cls, textContent: tekst });
+    const valg = document.createElement('div'), prove = linje('tekst-prove', 'Sådan ser teksten ud i dine samtaler.');
+    valg.className = 'btn-row tekst-valg';
+    valg.setAttribute('role', 'group');
+    valg.setAttribute('aria-label', 'Tekst i samtaler');
+    const knapper = [['lille', 'Lille'], ['normal', 'Normal'], ['stor', 'Stor'], ['storst', 'Størst']].map(([id, navn]) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = navn;
+      b.addEventListener('click', () => { window.aihubTekst.set(id); mal(); });
+      return [id, b];
+    });
+    const mal = () => knapper.forEach(([id, b]) => {
+      const paa = window.aihubTekst.get() === id;
+      b.className = `btn btn-sm ${paa ? 'btn-primary' : 'btn-ghost'}`;
+      b.setAttribute('aria-pressed', String(paa));
+    });
+    mal();
+    valg.append(...knapper.map(([, b]) => b));
+    fliser.after(linje('muted', 'Tekst i samtaler'), valg, prove);
+  }
   // Rækken under fliserne (Nyt/Klassisk) får sin egen lille overskrift
   const om = document.createElement('p');
   om.className = 'muted';
   om.textContent = 'Opbygning';
-  fliser.after(om);
+  (panel.querySelector('.tekst-prove') || fliser).after(om);
 })();

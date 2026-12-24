@@ -100,7 +100,7 @@
       try { data = await api('/api/away'); } catch (err) { body.replaceChildren(ui.note(err.message)); return; }
       const row = (c, gone) => {
         const act = (run) => async () => { try { await run(); await window.__reloadChats(); } catch (err) { ui.toast(err.message, true); } await draw(); };
-        const title = c.title && c.title !== 'Ny opgave' ? c.title : 'Ny samtale';
+        const title = c.title && c.title !== 'Ny opgave' ? window.__raa(c.title) : 'Ny samtale';
         const main = button('ar-open', '', () => { me.close(); openChat(c.id); });
         main.append(el('span', 'ar-title', title), el('small', '', gone ? left(c.deleted) : `Arkiveret ${day(c.archived)}`));
         main.disabled = gone; // en slettet samtale hentes frem, før den kan åbnes

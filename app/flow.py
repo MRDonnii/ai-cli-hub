@@ -52,6 +52,7 @@ def kind_of(name: str) -> str:
 
 def step(name: str, given: Any = None) -> dict[str, Any]:
     """Ét arbejdstrin med en tekst, man kan læse."""
+    name = name.removeprefix("mcp__rum__")  # værktøjerne i en gæsts lukkede rum er de samme som de almindelige
     d = dict(given) if isinstance(given, dict) else {}
     for key in list(d):  # Gemini skriver navnene med stort
         d.setdefault({"Path": "path", "Pattern": "pattern", "Description": "description", "SearchPath": "path"}.get(key, key), d[key])
@@ -251,6 +252,14 @@ def _more_changed(have: dict[str, Any] | None, step_id: str, new: list[dict[str,
         both = {n: None if old[n] is None or f[n] is None else old[n] + f[n] for n in ("a", "d")} if old else {}
         files[f["p"]] = {**f, "k": old["k"] if old else f["k"], **both}
     return {"src": [*((have or {}).get("src") or ()), step_id], "files": list(files.values())}
+
+
+def join_changed(*many: dict[str, Any]) -> dict[str, Any]:
+    """Ændringerne fra flere afsnit af det samme svar."""
+    out: dict[str, Any] = {}
+    for one in many:
+        out = {"files": _more_changed(out, "", one.get("files") or [])["files"], "src": [*(out.get("src") or ()), *(one.get("src") or ())]}
+    return out
 
 
 def fold(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:

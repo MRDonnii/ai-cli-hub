@@ -73,6 +73,9 @@ input[type="radio"], input[type="range"], progress { accent-color:var(--accent-s
 .tema-flise:active .tema-billede { transform:scale(.97); }
 .tema-flise[aria-pressed="true"] { color:var(--text); }
 .tema-flise[aria-pressed="true"] .tema-billede { outline-color:var(--focus); }
+.btn-row.tekst-valg { flex-wrap:nowrap; max-width:420px; }
+.shell .tekst-valg .btn, .tekst-valg .btn { flex:1 1 auto; padding-inline:6px; }
+.tekst-prove { margin:10px 0 18px; font-size:calc(16px * var(--tekst, 1)); line-height:1.6; color:var(--text); }
 .tema-billede svg { display:block; width:100%; height:100%; }
 .tema-billede svg + svg { position:absolute; inset:0; clip-path:inset(0 0 0 50%); }
 .tema-billede::after { content:""; position:absolute; inset:0; border-radius:inherit; box-shadow:inset 0 0 0 1px var(--border-2); }

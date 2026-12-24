@@ -40,6 +40,7 @@
     machines: '<rect x="4" y="4.500" width="16" height="6.500" rx="1.800"/><rect x="4" y="13" width="16" height="6.500" rx="1.800"/><path d="M7.500 7.800h.1M7.500 16.300h.1"/>',
     search: '<circle cx="11" cy="11" r="6.500"/><path d="m20 20-4.200-4.200"/>',
     plus: '<path d="M12 5.500v13M5.500 12h13"/>',
+    copy: '<rect x="8.500" y="8.500" width="11" height="11" rx="2"/><path d="M15.500 8.500v-2a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/>',
     send: '<path d="M12 19V5.500M6 11.200 12 5.200l6 6"/>',
     shield: '<path d="M12 3.800 18.500 6v5.500c0 4-2.600 7-6.500 8.700-3.900-1.700-6.500-4.700-6.500-8.700V6z"/>',
     pin: '<path d="M9 4h6l-.8 5.500 2.800 3.500H7l2.800-3.500zM12 13v7"/>',
@@ -99,7 +100,7 @@
   const draftOf = (c) => (c.id === state.activeChatId ? '' : window.__husk?.draftOf(c) || '');
   const atWork = (c) => busy(c) || c.behind > 0; // svaret er færdigt, men hjælperne arbejder videre
   const listed = () => state.chats.filter((c) => c.message_count || busy(c) || c.queued || draftOf(c));
-  const titleOf = (c) => (c.title && c.title !== 'Ny opgave' ? c.title : 'Ny samtale');
+  const titleOf = (c) => (c.title && c.title !== 'Ny opgave' ? window.__raa(c.title) : 'Ny samtale');
   function ago(sec) {
     const min = Math.floor((Date.now() / 1000 - sec) / 60);
     if (min < 1) return 'nu';
@@ -111,7 +112,7 @@
     return then.toLocaleDateString('da-DK', days < 7 ? { weekday: 'long' } : { day: 'numeric', month: 'short' });
   }
   const newsOf = (c) => { const w = window.__since?.word(c) || 'nyt svar'; return w[0].toUpperCase() + w.slice(1); };
-  const statusOf = (c) => (c.ask ? 'Venter på dit svar' : busy(c) ? 'Svarer' : c.behind ? 'Arbejder i baggrunden' : fresh(c) ? newsOf(c) : draftOf(c) ? `Kladde: ${draftOf(c)}` : ago(c.updated_at));
+  const statusOf = (c) => (c.ask ? 'Venter på dit svar' : busy(c) ? 'Svarer' : c.behind ? 'Arbejder i baggrunden' : fresh(c) ? newsOf(c) : draftOf(c) ? `Kladde: ${window.__raa(draftOf(c))}` : ago(c.updated_at));
   const chatItem = (c) => ({ icon: kindOf(c), text: titleOf(c), sub: statusOf(c), dot: fresh(c), live: busy(c) || c.behind > 0, run: () => openChat(c.id) });
 
   // --- Lag: alt, der kan lukkes med tilbage-stryg. Browserens historik følger antallet af åbne lag. ---
@@ -310,7 +311,7 @@
       homeProj.replaceChildren();
       if (proj) {
         const off = button('', 'Uden projekt', 'close', () => { setProject(''); });
-        homeProj.append(svg('projects'), el('span', '', proj.name), off);
+        homeProj.append(svg('projects'), el('span', '', window.__raa(proj.name)), off);
       }
     }
     // Én rolig linje: det, der er sket siden sidst, det, der svares på nu, et nyt svar, eller det, man sidst var i gang med.
@@ -503,7 +504,7 @@
   }
   function setProject(pid) {
     const made = state.chatProjects.find((p) => p.id === pid), sel = $('chat-project-sel');
-    if (made && ![...sel.options].some((o) => o.value === pid)) sel.add(new Option(made.name, pid)); // lige oprettet
+    if (made && ![...sel.options].some((o) => o.value === pid)) sel.add(new Option(window.__raa(made.name), pid)); // lige oprettet
     setSelect('chat-project-sel', pid);
     // Uden en oprettet samtale følger mappen projektet her. Ellers gør chat.js det.
     const folder = made?.cwd;
@@ -673,6 +674,7 @@
     [...content.children].forEach((n) => fit.observe(n));
     let entering = [move(scrim, [{ opacity: 0 }, { opacity: 1 }], 240), move(node, [{ transform: 'translateY(100%)' }, { transform: 'none' }], 340)];
     entering[1]?.finished.then(() => { entering.forEach((a) => a.cancel()); entering = []; }, () => {});
+    const giveBack = window.__ui.trap(node);
     node.focus({ preventScroll: true });
     let open = true;
     const release = overlay((instant) => close(instant));
@@ -682,6 +684,7 @@
       release();
       fit.disconnect();
       scrim.style.pointerEvents = node.style.pointerEvents = 'none';
+      giveBack();
       onClose?.();
       const gone = () => { scrim.remove(); node.remove(); };
       if (instant) { gone(); return; }
@@ -768,7 +771,7 @@
     const me = sheet({
       title: chat ? 'Flyt til projekt' : 'Projekt',
       body: group('', ...[{ id: '', name: 'Uden projekt' }, ...projectsByUse()].map((p) => row({
-        icon: p.id ? 'projects' : 'chat', color: p.id && colorOf(p), text: p.name, check: p.id === now,
+        icon: p.id ? 'projects' : 'chat', color: p.id && colorOf(p), text: window.__raa(p.name), check: p.id === now,
         run: () => {
           me.close();
           if (chat && chat.id !== state.activeChatId) window.__moveChatToProj(chat.id, p.id);
@@ -785,7 +788,7 @@
       title: 'Skills',
       body: list.length ? group('', ...list.map((s) => {
         const b = row({
-          icon: 'skills', text: s.name || s.slug, check: state.selectedSkillIds.has(s.id),
+          icon: 'skills', text: s.builtin ? s.name : window.__raa(s.name) || s.slug, check: state.selectedSkillIds.has(s.id),
           run: () => {
             window.__toggleChatSkill(s.id);
             const on = state.selectedSkillIds.has(s.id);
@@ -793,7 +796,7 @@
             b.setAttribute('aria-pressed', String(on));
           },
         });
-        if (s.description) b.querySelector('.mb-row-t').append(el('small', '', s.description));
+        if (s.description) b.querySelector('.mb-row-t').append(el('small', '', s.builtin ? s.description : window.__raa(s.description)));
         return b;
       })) : el('p', 'mb-hint', 'Der er ingen skills endnu.'),
     });
@@ -817,6 +820,8 @@
       title: titleOf(c),
       body: group('', row({ icon: 'chat', text: 'Åbn', run: () => { me.close(); openChat(c.id); } }), row({ icon: 'edit', text: 'Omdøb', run: () => { me.close(); window.__renameChat(c.id); } }),
         row({ icon: 'projects', text: 'Flyt til projekt', run: () => { me.close(); projectPicker(c); } }),
+        row({ icon: 'pin', text: c.pinned ? 'Frigør' : 'Fastgør', run: () => { me.close(); window.__pages.pin(c.id, !c.pinned); } }),
+        row({ icon: 'copy', text: 'Kopiér samtalen', run: () => { me.close(); window.__pages.copy(c); } }),
         row({ icon: 'save', text: 'Hent samtalen', run: () => { me.close(); window.__away.save(c.id); } }),
         row({ icon: 'archive', text: 'Arkivér', run: () => { me.close(); window.__away.archive(c).then(paintSide); } }),
         row({ icon: 'trash', text: 'Slet samtalen', danger: true, run: () => { me.close(); window.__away.remove(c).then(paintSide); } })),
@@ -837,10 +842,10 @@
     chipGauge.hidden = e.disabled || n < 2;
     const part = n > 1 ? e.selectedIndex / (n - 1) : 0;
     const key = `${n}:${e.selectedIndex}`;
+    chipBtn.setAttribute('aria-label', `Model: ${chipName.textContent}${chipGauge.hidden ? '' : `, indsats ${effortName(e.value).toLowerCase()}`}`);
     if (chipGauge.dataset.key === key) return;
     chipGauge.dataset.key = key;
     chipGauge.innerHTML = `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.200" stroke-linecap="round"><path d="M6.300 17.700a8 8 0 1 1 11.400 0" pathLength="100" opacity=".28"/><path d="M6.300 17.700a8 8 0 1 1 11.400 0" pathLength="100" stroke-dasharray="${Math.max(1, part * 100)} 200"/><path d="M12 12V7.500" style="transform:rotate(${-135 + part * 270}deg);transform-origin:12px 12px"/></svg>`;
-    chipBtn.setAttribute('aria-label', `Model: ${chipName.textContent}${chipGauge.hidden ? '' : `, indsats ${effortName(e.value).toLowerCase()}`}`);
   }
 
   function effortSlider() {
@@ -945,6 +950,7 @@
             effortSlider(),
             ...ultracodeRow(again),
             group('', !chat && pickRow('shield', 'Tilladelser', 'chat-mode', again), pickRow('projects', 'Projekt', 'chat-project-sel', again), !chat && pickRow('folder', 'Mappe', 'chat-cwd', again)),
+            !chat && window.__modeNote() && el('p', 'mb-say', window.__modeNote()),
           ].filter(Boolean));
           content.scrollTop = y;
           // Rækken begynder ved venstre kant. Kun når den valgte ellers ville være skåret af, rulles den hen til kanten.
@@ -972,7 +978,7 @@
     chat: ['Ny samtale', () => newChat({ surface: 'chat' })],
     projects: ['Nyt projekt', () => { go('projects'); newProject(); }],
     code: ['Ny opgave', () => newChat({ surface: 'agent' })],
-    artifacts: ['Ny visning', () => newChat({ surface: 'agent', text: 'Lav en side, der viser ' })],
+    artifacts: ['Ny visning', () => newChat({ surface: 'agent', text: window.__t('Lav en side, der viser ') })],
   };
   let recentViews = [];
   let loadingViews = null;
@@ -984,7 +990,7 @@
     if (window.__pages?.openProject) { go('projects'); window.__pages.openProject(id); return; }
     const p = state.chatProjects.find((x) => x.id === id);
     const me = sheet({
-      title: p.name,
+      title: window.__raa(p.name),
       body: group('', ...listed().filter((c) => c.project_id === id).slice(0, 12).map((c) => row({ ...chatItem(c), run: () => { me.close(); openChat(c.id); } })), row({ icon: 'plus', text: 'Ny opgave i projektet', run: () => { me.close(); newChat({ project: id }); } })),
     });
   }
@@ -997,10 +1003,10 @@
     if (name === 'projects') {
       return projectsByUse().slice(0, 4).map((p) => {
         const mine = listed().filter((c) => c.project_id === p.id);
-        return { icon: 'projects', text: p.name, dot: mine.some(fresh), live: mine.some(atWork), run: () => openProject(p.id) };
+        return { icon: 'projects', text: window.__raa(p.name), dot: mine.some(fresh), live: mine.some(atWork), run: () => openProject(p.id) };
       });
     }
-    if (name === 'artifacts') return recentViews.slice(0, 4).map((it) => ({ icon: it.kind === 'image' ? 'photos' : 'file', text: it.name || it.title || it.chat_title, run: () => openView(it) }));
+    if (name === 'artifacts') return recentViews.slice(0, 4).map((it) => ({ icon: it.kind === 'image' ? 'photos' : 'file', text: window.__raa(it.name || it.title || it.chat_title), run: () => openView(it) }));
     return listed().filter((c) => kindOf(c) === name).slice(0, 4).map((c) => ({ ...chatItem(c), sub: '' }));
   }
   function holdCard(name) {
@@ -1181,9 +1187,9 @@
     sideList.replaceChildren(
       sortHead(),
       ...(all.length ? [] : [el('p', 'mb-hint', 'Her er ingen samtaler endnu.')]),
-      ...groups.map((g) => el('div', 'mb-group', g.id ? row({ icon: 'projects', color: colorOf(g), text: g.name, run: () => { closeSide(); openProject(g.id); } }) : el('h3', '', g.name), el('div', 'mb-under', ...g.chats.slice(0, 3).map(sideChat)))),
+      ...groups.map((g) => el('div', 'mb-group', g.id ? row({ icon: 'projects', color: colorOf(g), text: window.__raa(g.name), run: () => { closeSide(); openProject(g.id); } }) : el('h3', '', g.name), el('div', 'mb-under', ...g.chats.slice(0, 3).map(sideChat)))),
       el('div', 'mb-group', ...(by === 'projekt' ? [] : show.map(sideChat)), by !== 'projekt' && !sideAll && all.length > 5 && row({ text: 'Vis flere', quiet: true, run: () => { sideAll = true; paintSide(); } }), row({ icon: 'archive', text: 'Arkiverede', quiet: true, run: () => { closeSide(); window.__away.open(); } })),
-      el('div', 'mb-group', el('h3', '', 'Projekter'), ...projectsByUse().slice(0, 4).map((p) => row({ icon: 'projects', color: colorOf(p), text: p.name, run: () => { closeSide(); openProject(p.id); } })), projects.length > 4 && row({ text: 'Vis alle', quiet: true, run: () => { closeSide(); go('projects'); } })),
+      el('div', 'mb-group', el('h3', '', 'Projekter'), ...projectsByUse().slice(0, 4).map((p) => row({ icon: 'projects', color: colorOf(p), text: window.__raa(p.name), run: () => { closeSide(); openProject(p.id); } })), projects.length > 4 && row({ text: 'Vis alle', quiet: true, run: () => { closeSide(); go('projects'); } })),
       el('div', 'mb-group', el('h3', '', 'Sider'), workRow(), guestRow(), ...PAGES.map(pageRow), row({ icon: 'exit', text: 'Log ud', run: () => { closeSide(true); $('logout-btn').click(); } })),
     );
   }
@@ -1203,7 +1209,7 @@
     none.hidden = Boolean(chats.length || projects.length || sites.length);
     sideList.replaceChildren(...[
       chats.length && el('div', 'mb-group', el('h3', '', 'Samtaler'), ...chats.map(sideChat)),
-      projects.length && el('div', 'mb-group', el('h3', '', 'Projekter'), ...projects.map((p) => row({ icon: 'projects', color: colorOf(p), text: p.name, run: () => { closeSide(); openProject(p.id); } }))),
+      projects.length && el('div', 'mb-group', el('h3', '', 'Projekter'), ...projects.map((p) => row({ icon: 'projects', color: colorOf(p), text: window.__raa(p.name), run: () => { closeSide(); openProject(p.id); } }))),
       sites.length && el('div', 'mb-group', el('h3', '', 'Sider'), ...sites.map(pageRow)),
       inside, none,
     ].filter(Boolean));
@@ -1218,7 +1224,7 @@
       const extra = chats.filter((c) => !ids.has(c.id));
       if (titleGroup) titleGroup.remove();
       inside.append(el('h3', '', 'Samtaler'), ...d.results.map((r) => {
-        const b = row({ icon: kindOf(r), text: r.title, run: async () => {
+        const b = row({ icon: kindOf(r), text: window.__raa(r.title), run: async () => {
           if (await openChat(r.id) && r.snippet) window.__find.jump(r);
         } });
         b.querySelector('.mb-row-t').insertAdjacentHTML('beforeend', window.__hitSnippet(r));

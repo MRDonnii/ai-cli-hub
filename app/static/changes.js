@@ -186,8 +186,8 @@
   let view = null;
   let notes = 0; // bemærkninger lagt i skrivefeltet, siden visningen blev åbnet
 
-  function open({ chat = window.__getActiveChatId?.() || '', m = '', cwd = '', file = '', mode = 'svar' } = {}) {
-    if (view) { view.show({ chat, m, cwd, file, mode }); return; }
+  function open({ chat = window.__getActiveChatId?.() || '', m = '', cwd = '', file = '', mode = 'svar', room = '' } = {}) { // room: en gæst, der har arbejdet i en kopi (gaesterum.py)
+    if (view) { view.show({ chat, m, cwd, file, mode, room }); return; }
     const side = wide.matches;
     const back = document.activeElement;
     const d = h('dialog', `chg${side ? ' side' : ''}`);
@@ -237,7 +237,7 @@
       nav.hidden = true;
       paintModes();
       try {
-        const got = project() ? await api('/api/changes/project', { cwd: src.cwd || info.cwd }) : await api('/api/changes/answer', { chat: src.chat, m: src.m });
+        const got = src.room ? await api(`/api/guests/${src.room}/files`) : project() ? await api('/api/changes/project', { cwd: src.cwd || info.cwd }) : await api('/api/changes/answer', { chat: src.chat, m: src.m });
         if (mine !== turn) return;
         info = { ...info, more: 0, commands: false, ...got };
       } catch (err) {
@@ -249,11 +249,12 @@
       const total = sums(info.files);
       head.textContent = files.length ? many(files.length + info.more) : 'Ændringer';
       sub.innerHTML = counts(total);
-      const note = project() ? (info.repo ? '' : 'Mappen er ikke et git-projekt, så hubben kan ikke se, hvad der er ændret i den.')
+      const note = src.room ? 'Det her er gæstens kopi. Dit projekt ændres først, når du henter en fil ind.' : project() ? (info.repo ? '' : 'Mappen er ikke et git-projekt, så hubben kan ikke se, hvad der er ændret i den.')
         : info.commands ? (info.repo ? 'Har agenten ændret filer med en kommando, står de kun under Hele projektet.' : 'Har agenten ændret filer med en kommando, vises de ikke her.') : '';
-      scroll.replaceChildren(...files.map((f) => f.el),
-        ...(files.length ? [] : [say(project() && !info.repo ? note : project() ? 'Alt i projektet er gemt. Der er ingen nye ændringer.' : src.m === 'alle' ? 'Der er ikke ændret nogen filer i samtalen.' : 'Svaret har ikke ændret nogen filer.')]),
-        ...(info.more ? [say(`${nr(info.more)} ${info.more === 1 ? 'fil' : 'filer'} mere vises ikke her.`)] : []), ...(note && files.length ? [say(note)] : []));
+      const ready = src.room ? files.filter((f) => f.undo === 'ja') : [];
+      scroll.replaceChildren(...(ready.length > 1 ? [button('chg-btn', 'Hent alle ind', null, () => fetchAll(ready), true)] : []), ...files.map((f) => f.el),
+        ...(files.length ? [] : [say(src.room ? 'Der er ingen ændringer at hente.' : project() && !info.repo ? note : project() ? 'Alt i projektet er gemt. Der er ingen nye ændringer.' : info.commands ? 'Agenten har brugt kommandoer, så hubben ved ikke, om de har ændret filer.' : src.m === 'alle' ? 'Der er ikke ændret nogen filer i samtalen.' : 'Svaret har ikke ændret nogen filer.')]),
+        ...(info.more ? [say(`${nr(info.more)} ${info.more === 1 ? 'fil' : 'filer'} mere vises ikke her.`)] : []), ...(note && (files.length || info.commands) ? [say(note)] : []));
       nav.hidden = files.length < 2;
       const aim = files.find((f) => f.p === src.file);
       const small = files.length <= 6 && (total ? total.a + total.d : 0) <= 400;
@@ -262,6 +263,14 @@
       src.file = '';
     }
     const say = (text) => h('p', 'chg-say', text);
+    // Gæstens filer: én hentes ind ad gangen, og kun som den ser ud her.
+    const fetchIn = (f) => api(`/api/guests/${src.room}/files/fetch`, null, { path: f.rel, mark: f.data.mark });
+    async function fetchAll(list) {
+      let failed = 0;
+      for (const f of list) try { if (!f.data) await f.load(); if (f.data?.undo === 'ja') await fetchIn(f); } catch { failed += 1; }
+      await show({});
+      toast(failed ? `${many(failed).replace(' ændret', '')} kunne ikke hentes ind` : 'Filerne er hentet ind i dit projekt');
+    }
     function paintModes() {
       const both = info.repo && src.m;
       modes.hidden = !both;
@@ -305,7 +314,7 @@
       async function load() {
         body.replaceChildren(h('div', 'chg-wait'));
         try {
-          me.data = project() ? await api('/api/changes/project/file', { cwd: info.cwd, path: f.p }) : await api('/api/changes/answer/file', { chat: src.chat, m: src.m, path: f.p });
+          me.data = src.room ? await api(`/api/guests/${src.room}/files/one`, { path: f.rel }) : project() ? await api('/api/changes/project/file', { cwd: info.cwd, path: f.p }) : await api('/api/changes/answer/file', { chat: src.chat, m: src.m, path: f.p });
           draw();
           // Først nu er filen høj nok til, at man kan stå ved dens navn.
           if (aimed === files.indexOf(me)) scroll.scrollTop = el.offsetTop;
@@ -318,6 +327,14 @@
         const code = h('div', 'chg-code'), end = h('div', 'chg-end');
         const top = [];
         if (undo === 'gjort') top.push(h('p', 'chg-say done', reason));
+        if (src.room && undo === 'nej' && !why) top.push(say(reason));
+        if (src.room && undo === 'ja') {
+          const get = button('chg-btn go', f.k === 'delete' ? 'Slet filen i dit projekt' : 'Hent filen ind', null, async () => {
+            get.disabled = true;
+            try { await fetchIn(me); toast(f.k === 'delete' ? 'Filen er slettet i dit projekt' : 'Filen er hentet ind i dit projekt'); show({}); } catch (err) { toast(err.message); load(); }
+          }, true);
+          top.push(get);
+        }
         if (me.data.from) top.push(say(`Filen hed før ${me.data.from.split('/').pop()}.`));
         if (why) top.push(say(why));
         else if (f.k === 'write') top.push(say('Hele filen, som agenten skrev den. Hubben ved ikke, hvad der stod i den før.'));
@@ -352,7 +369,7 @@
       const { data } = f;
       const list = h('div', 'chg-menu', item('Kopiér stien', 'sti', () => copy(f.p, 'Stien er kopieret')),
         data?.text != null ? item('Kopiér filen', 'kopi', () => copy(data.text, 'Filen er kopieret')) : null,
-        !project() && src.m !== 'alle' && data?.undo && data.undo !== 'gjort' ? item('Fortryd ændringen i denne fil', 'fortryd', () => ask(f), data.undo === 'nej' ? data.reason : '', data.undo === 'nej') : null);
+        !project() && !src.room && src.m !== 'alle' && data?.undo && data.undo !== 'gjort' ? item('Fortryd ændringen i denne fil', 'fortryd', () => ask(f), data.undo === 'nej' ? data.reason : '', data.undo === 'nej') : null);
       Object.assign(list, { from: at, at: scroll.scrollTop });
       box.append(list);
       const a = at.getBoundingClientRect(), b = box.getBoundingClientRect();
@@ -413,6 +430,7 @@
     // --- Markér linjer og skriv en bemærkning ---
     const rowsOf = (f) => [...f.body.querySelectorAll('.chg-r')];
     function select(next) {
+      if (next && src.room) return; // bemærkninger hører til en samtale, og her er der ingen
       sel?.rows.forEach((r) => r.classList.remove('on', 'first', 'end'));
       const had = Boolean(sel);
       sel = next;
@@ -542,7 +560,7 @@
       if (!calm.matches) box.animate([{ transform: innerWidth > 820 ? 'translateX(100%)' : 'translateY(100%)' }, { transform: 'none' }], { duration: 280, easing: EASE });
     }
     d.focus({ preventScroll: true });
-    show({ chat, m, cwd, file, mode });
+    show({ chat, m, cwd, file, mode, room });
   }
 
   document.getElementById('chat-messages').addEventListener('click', (e) => {

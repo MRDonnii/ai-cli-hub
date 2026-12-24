@@ -85,6 +85,7 @@ EXCLUDED_TOP: frozenset[str] = frozenset({
     "chatgpt-chat.md",
     "backup.json",
     "agent-bevis",
+    "gaesterum",
 })
 EXCLUDED_PREFIXES = ("gemini-chat", ".ts-", ".agent-bevis")
 EXCLUDED_SUFFIXES = (".lock", ".tmp", ".ny", ".kladde", ".pid", ".sock", ".broken", ".bak")
@@ -141,6 +142,7 @@ KNOWN_DIRS: frozenset[str] = frozenset({
 
 _ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 _SAFE_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,159}$")
+_CHANGE_RE = re.compile(r"\d{6}-[0-9a-f]{12}\.json\.gz")  # som changes._file
 _SECRET_SUB_RE = re.compile(r"^[a-zA-Z0-9._-]{1,120}$")
 _TOKEN_RE = re.compile(r"^[0-9a-f]{32}$")
 
@@ -252,12 +254,7 @@ def _is_allowed_restore_file(parts: tuple[str, ...], allow_secrets: bool) -> boo
     if top == "container-icons":
         return len(parts) == 2 and bool(_SAFE_NAME_RE.fullmatch(parts[1])) and ".." not in parts[1]
     if top == "changes":
-        return (
-            len(parts) == 3
-            and bool(_ID_RE.fullmatch(parts[1]))
-            and bool(_SAFE_NAME_RE.fullmatch(parts[2]))
-            and ".." not in parts[2]
-        )
+        return len(parts) == 2 and bool(_CHANGE_RE.fullmatch(parts[1]))
     if allow_secrets and top == "machine-secrets":
         return len(parts) == 2 and bool(_SECRET_SUB_RE.fullmatch(parts[1])) and ".." not in parts[1]
     if allow_secrets and top == ".tailscale_state":
@@ -866,7 +863,7 @@ def inspect_archive(path: Path, password: str) -> dict[str, Any]:
                 if incoming.get("id") and str(incoming.get("id")) != cid:
                     raise BadArchiveError("En samtale i filen har et forkert navn.")
                 chats_total += 1
-                if chat_manager.is_running(cid):
+                if chat_manager.is_busy(cid):
                     will_skip_running_chats += 1
                 else:
                     local_path = DATA_DIR / "chats" / f"{cid}.json"
@@ -1188,11 +1185,11 @@ def restore_archive(path: Path, password: str, restore_secrets: bool = False) ->
                     if not isinstance(incoming, dict) or (incoming.get("id") and str(incoming.get("id")) != cid):
                         continue
                     # Kører der et svar, røres samtalen aldrig.
-                    if chat_manager.is_running(cid):
+                    if chat_manager.is_busy(cid):
                         skipped_running_chats += 1
                         continue
                     with chat_manager.CHAT_LOCK:
-                        if chat_manager.is_running(cid):
+                        if chat_manager.is_busy(cid):
                             skipped_running_chats += 1
                             continue
                         if not target.exists():
@@ -1210,7 +1207,7 @@ def restore_archive(path: Path, password: str, restore_secrets: bool = False) ->
 
                 if parts[0] == "uploads":
                     # Upload til en samtale, der kører lige nu, røres heller ikke.
-                    if parts[1] != "fra-appen" and chat_manager.is_running(parts[1]):
+                    if parts[1] != "fra-appen" and chat_manager.is_busy(parts[1]):
                         continue
                     if not target.exists():
                         _atomic_write(target, raw, secret=False)
@@ -1225,7 +1222,8 @@ def restore_archive(path: Path, password: str, restore_secrets: bool = False) ->
                     continue
 
                 if not target.exists():
-                    _atomic_write(target, raw, secret=False)
+                    # Gemte ændringer rummer indholdet af brugerens filer, så kun hubben må læse dem.
+                    _atomic_write(target, raw, secret=parts[0] == "changes")
                     added_files += 1
                     if rel == "skills.json":
                         skills_changed = True

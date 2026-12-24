@@ -23,6 +23,7 @@ from urllib.parse import quote
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel, Field
 
 from app.login_guard import guarded
@@ -79,7 +80,7 @@ from app.chat_manager import (
     update_chat_settings,
     upsert_chat_project,
 )
-from app import account_names, accounts, advisor, app_projects, backup, branch, browser_link, changes, chat_manager, claude_live, downloads, filer, gallery, guests, handover, links, listen, machines_api, media, ollama_manager, pictures, prefs, push, putaway, raad, rooms_api, search, since, speech, spoerg, styring, tailscale_manager, vms, waiting, welcome, working
+from app import account_names, accounts, advisor, app_projects, backup, branch, browser_link, changes, chat_manager, claude_live, downloads, filer, gallery, guests, handover, links, listen, machines_api, media, ollama_manager, pictures, prefs, push, putaway, raad, rooms_api, search, since, speech, spoerg, sprog, styring, tailscale_manager, vms, waiting, welcome, working
 from app.companion_manager import (
     close_logged_out,
     handle_companion_message,
@@ -156,6 +157,12 @@ HOME = str(Path.home())
 def _page(text: str) -> str:
     """Siderne er skrevet med standardmappen. Har hubben en anden hjemmemappe, bruges den."""
     return text.replace("/home/aihub", HOME)
+
+
+def _html(name: str, cache: str = "no-store") -> Response:
+    return Response(content=sprog.page((STATIC_DIR / name).read_text(encoding="utf-8")), media_type="text/html; charset=utf-8", headers={"Cache-Control": cache})
+
+
 BOOT_TIME = time.time()
 
 
@@ -175,6 +182,7 @@ def prepare() -> None:
 
 async def start_background(first: bool = True) -> None:
     """Alt det, kun den aktive udgave må gøre. `first`: containeren er lige startet."""
+    sprog.begin()  # først her: under en opdatering skriver den gamle udgave stadig i de samme indstillinger
     # Agenternes start kan vare flere sekunder, så resten venter ikke på den.
     agents = asyncio.create_task(asyncio.to_thread(boot_autostart_services))
     accounts.remember()
@@ -251,7 +259,8 @@ async def _no_stale_static_cache(request: Request, call_next):
     response = await call_next(request)
     p = request.url.path
     if p == "/" or (p.startswith("/static/") and not p.startswith("/static/vendor/")):
-        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+        # Oversættelserne hentes, før siden tegnes. Browseren må beholde dem og nøjes med at spørge, om de er ændret.
+        response.headers["Cache-Control"] = "no-cache" if p == "/static/en.json" else "no-cache, no-store, must-revalidate"
     return response
 
 
@@ -463,19 +472,19 @@ class HubUpdateBody(BaseModel):
 
 @app.get("/")
 async def index():
-    return Response(content=_page((STATIC_DIR / "index.html").read_text(encoding="utf-8")), media_type="text/html; charset=utf-8")
+    return Response(content=sprog.page(_page((STATIC_DIR / "index.html").read_text(encoding="utf-8"))), media_type="text/html; charset=utf-8")
 
 
 @app.get("/hurtig", include_in_schema=False)
 async def quick_page():
     """Den lille spørgelinje, som computer-appen åbner fra sit ikon. Siden rummer ingen data og viser selv, om man er logget ind."""
-    return FileResponse(STATIC_DIR / "hurtig.html", headers={"Cache-Control": "no-store"})
+    return _html("hurtig.html")
 
 
 @app.get("/bakke", include_in_schema=False)
 async def tray_page():
     """Den lille rude, som computer-appen viser ved højreklik på sit ikon. Heller ikke den rummer data."""
-    return FileResponse(STATIC_DIR / "bakke.html", headers={"Cache-Control": "no-store"})
+    return _html("bakke.html")
 
 
 @app.get("/api/health")
@@ -490,7 +499,7 @@ def auth_me(request: Request):
     guest = guests.current(request)
     if guest:
         return {"authenticated": True, "username": guest["name"], "via_tailscale": False,
-                "guest": {k: guest.get(k) for k in ("level", "expires", "extend", "chat")}}
+                "guest": {k: guest.get(k) for k in ("id", "level", "expires", "extend", "chat")} | {"room": (guest.get("room") or {}).get("name", "")}}
     problem = auth_problem()  # er login-filen ødelagt, skal siden sige det i stedet for bare at bede om en kode
     try:
         user = get_current_user(request)
@@ -586,6 +595,26 @@ class _SizeGate:
 
 
 app.add_middleware(_SizeGate)
+
+
+# Svar pakkes med gzip (en stor samtale fylder ca. 2 MB rå og ca. 0,4 MB pakket). Live-streams, push-venten,
+# websocket og backup-downloads springes over, så de ikke bliver holdt tilbage af komprimeringen.
+_NO_GZIP = ("/stream", "/api/push/wait", "/ws", "/api/backup/download")
+
+
+class _Gzip:
+    def __init__(self, app):
+        self.app = app
+        self.gz = GZipMiddleware(app, minimum_size=1024)
+
+    async def __call__(self, scope, receive, send):
+        path = scope.get("path", "")
+        if scope["type"] == "http" and not any(x in path for x in _NO_GZIP):
+            return await self.gz(scope, receive, send)
+        return await self.app(scope, receive, send)
+
+
+app.add_middleware(_Gzip)  # yderst, så alt, også svar fra gæster og omdirigeringer, bliver pakket
 
 
 @app.exception_handler(filer.FilFejl)
@@ -1290,7 +1319,7 @@ async def api_history_import_recent(body: HistoryBulkBody, _user: str = Depends(
 async def download_page(platform_name: str):
     if platform_name not in downloads.PLATFORMS:
         raise HTTPException(status_code=404, detail="Ukendt system")
-    return FileResponse(STATIC_DIR / "download.html", headers={"Cache-Control": "no-cache"})
+    return _html("download.html", "no-cache")
 
 
 @app.get("/api/downloads/{platform_name}/status")
@@ -1419,7 +1448,7 @@ async def api_git_commit(body: GitCommitBody, _user: str = Depends(get_current_u
 
 @app.get("/api/mcp")
 async def api_mcp_list(_user: str = Depends(get_current_user)):
-    return {"servers": list_mcp_servers()}
+    return {"servers": await asyncio.to_thread(list_mcp_servers)}
 
 
 @app.post("/api/mcp/{server_id:path}/test")
@@ -1493,7 +1522,7 @@ async def api_chat_export(chat_id: str, _user: str = Depends(get_current_user)):
 @app.get("/api/files/list")
 async def api_files_list(cwd: str, subpath: str = "", _user: str = Depends(get_current_user)):
     try:
-        return list_directory_entries(cwd, subpath)
+        return await asyncio.to_thread(list_directory_entries, cwd, subpath)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -1501,7 +1530,7 @@ async def api_files_list(cwd: str, subpath: str = "", _user: str = Depends(get_c
 @app.get("/api/files/read")
 async def api_files_read(cwd: str, path: str, _user: str = Depends(get_current_user)):
     try:
-        return read_project_file(cwd, path)
+        return await asyncio.to_thread(read_project_file, cwd, path)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 

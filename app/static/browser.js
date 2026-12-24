@@ -18,10 +18,10 @@
     ui.setValue('browser', d.browsers.length ? String(d.browsers.length) : 'Ingen');
     const line = (b) => {
       const c = b.control, old = b.online && b.version && b.version !== d.extension;
-      return row({ dot: c ? 'work' : b.online ? 'ok' : 'off', title: b.name, sub: c?.state === 'asking' ? 'En agent spørger om lov' : c ? 'En agent bruger den lige nu' : old ? 'Der er en nyere udgave af udvidelsen' : b.online ? 'Åben nu' : ago(b.seen), run: () => open(b) });
+      return row({ dot: c ? 'work' : b.online ? 'ok' : 'off', title: window.__raa(b.name), sub: c?.state === 'asking' ? 'En agent spørger om lov' : c ? 'En agent bruger den lige nu' : old ? 'Der er en nyere udgave af udvidelsen' : b.online ? 'Åben nu' : ago(b.seen), run: () => open(b) });
     };
     ui.draw(box, d, () => [
-      ...(d.waiting.length ? [group('Vil gerne forbindes', d.waiting.map((w) => row({ dot: 'ask', title: w.name, sub: `Tallet er ${w.code}`, value: 'Svar', run: () => answer(w) })))] : []),
+      ...(d.waiting.length ? [group('Vil gerne forbindes', d.waiting.map((w) => row({ dot: 'ask', title: window.__raa(w.name), sub: `Tallet er ${w.code}`, value: 'Svar', run: () => answer(w) })))] : []),
       group('', [...d.browsers.map(line), row({ icon: 'save', title: 'Hent udvidelsen', sub: 'Til Chrome, Edge og Brave på computeren', href: '/api/browsers/extension.zip' }), row({ icon: 'info', title: 'Sådan lægger du den ind', run: guide })],
         'Med udvidelsen har du dine samtaler ved siden af den side, du er på. En agent kan først se eller styre browseren, når du siger ja i selve browseren.'),
       about('Hvad agenten må', 'Agenten spørger i browseren ved nye sider, og før den sender, sletter eller køber noget. Har du valgt »Spørg ikke mere«, spørger den kun før et endeligt køb eller en betaling, f.eks. når knappen hedder Køb nu, Betal eller Gennemfør ordre. Alt andet gør den selv.'),
@@ -31,7 +31,7 @@
   function open(b) {
     const c = b.control;
     const sheet = ui.sheet({
-      title: b.name, body: el('div', '', note(c ? (c.state === 'asking' ? 'En agent spørger om lov i browseren.' : 'En agent bruger browseren lige nu.') : b.online ? 'Browseren er åben og forbundet.' : `${ago(b.seen)}.`),
+      title: window.__raa(b.name), body: el('div', '', note(c ? (c.state === 'asking' ? 'En agent spørger om lov i browseren.' : 'En agent bruger browseren lige nu.') : b.online ? 'Browseren er åben og forbundet.' : `${ago(b.seen)}.`),
         ui.list(...[c && row({ icon: 'chat', title: 'Gå til samtalen', run: () => { sheet.close(); window.__openWhenReady?.(c.chat); } }),
           c && row({ icon: 'stop', title: 'Stop agenten', arrow: false, run: async () => { await api(`/api/browsers/${b.id}/stop`, {}); sheet.close(); await load(); } }),
           row({ icon: 'clock', title: 'Det har agenten gjort', sub: 'Tid, side og handling', run: () => { sheet.close(); history_(b).catch((e) => ui.toast(e.message, true)); } }),

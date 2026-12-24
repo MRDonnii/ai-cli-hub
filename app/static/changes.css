@@ -85,6 +85,7 @@ button.chg-gap:active { background:var(--active); }
 @keyframes chg-spin { to { transform:rotate(360deg); } }
 @keyframes chg-late { to { opacity:1; } }
 
+.chg-scroll > .chg-btn:first-child { margin-top:16px; }
 .chg-btn { min-height:44px; padding:0 18px; border:1px solid var(--border-2); border-radius:999px; background:none; font-size:15px !important; transition:transform .12s; }
 .chg-btn:active { transform:scale(.97); }
 .chg-btn.go { border-color:transparent; background:var(--primary); color:var(--on-primary); }

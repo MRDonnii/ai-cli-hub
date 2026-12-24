@@ -70,7 +70,7 @@
     return hours < 1 ? 'Lige tændt' : `Tændt i ${Math.round(hours)} ${Math.round(hours) === 1 ? 'time' : 'timer'}`;
   }
   const address = (m) => (m.kind === 'local' ? 'Serveren, hubben kører på' : m.kind === 'unraid' ? m.url.replace(/^https?:\/\//, '') : `${m.ssh}${m.port && m.port !== 22 ? `:${m.port}` : ''}`);
-  const machineRow = (m) => row({ dot: m.online ? 'ok' : 'off', title: m.name, sub: [OS[m.os], m.online ? uptime(m.uptime_hours) : 'Kan ikke nås'].filter(Boolean).join(' · '), run: () => openMachine(m.id), key: `m ${m.id}` });
+  const machineRow = (m) => row({ dot: m.online ? 'ok' : 'off', title: window.__raa(m.name), sub: [OS[m.os], m.online ? uptime(m.uptime_hours) : 'Kan ikke nås'].filter(Boolean).join(' · '), run: () => openMachine(m.id), key: `m ${m.id}` });
 
   function openMachine(id) {
     liveSheet(machine(id).name, () => machine(id), (me) => {
@@ -101,7 +101,7 @@
     await window.__openTerminalSession(data.session.id);
   }
   function askAgent(m) {
-    const text = `På maskinen ${m.name}: `;
+    const text = window.__t(`På maskinen ${m.name}: `);
     if (window.__mobile) return window.__mobile.newChat({ surface: 'agent', text });
     document.querySelector('.nav-item[data-view="chat"]').click();
     window.__closeChat?.();
@@ -251,7 +251,7 @@
           ].filter(Boolean)),
           !S.local.available && localHelp(),
         ] : n === 2 ? [kind === 'unraid' ? url.box : host.box, name.box]
-          : kind === 'unraid' ? [old && url.box, key.box, fold('Flere valg', text.box)] : [old && host.box, user.box, pass.box, folded, extra]),
+          : kind === 'unraid' ? [!old && note(`Nøglen sendes til ${url.value.trim()}.`, 'soft'), old && url.box, key.box, fold('Flere valg', text.box)] : [!old && note(`Koden bruges på ${host.value.trim()}.`, 'soft'), old && host.box, user.box, pass.box, folded, extra]),
       ].filter(Boolean));
       f.ok.hidden = n === 1;
       back.hidden = n === 1 || !!old;
@@ -259,6 +259,9 @@
       if (n > 1) (n === 2 ? (kind === 'unraid' ? url : host) : kind === 'unraid' ? key : old ? pass : user).focus();
     }
     f.body.addEventListener('input', () => { if (store || trusted) reset(); });
+    // En kode eller nøgle, der er skrevet til én maskine, må ikke følge med til en anden
+    host.addEventListener('change', () => { pass.value = ''; });
+    url.addEventListener('change', () => { key.value = ''; });
     show(step);
   }
 
@@ -310,7 +313,7 @@
 
   function vmRow(v) {
     const [kind] = vmState(v);
-    const r = row({ dot: kind, title: v.title || v.name, sub: vmText(v), bar: kind === 'work' && progressBar(vmProgress(v)), run: () => openVm(vmId(v)), key: `v ${vmId(v)}` });
+    const r = row({ dot: kind, title: window.__raa(v.title || v.name), sub: vmText(v), bar: kind === 'work' && progressBar(vmProgress(v)), run: () => openVm(vmId(v)), key: `v ${vmId(v)}` });
     r.dataset.vm = vmId(v);
     return r;
   }
@@ -381,13 +384,13 @@
   // --- Den faste Windows og Linux: ét tryk, og hubben vælger server og størrelse ---
   const loadOffer = async () => { S.offer = await api('/api/test-setup'); };
   // `done` kaldes, når den er bestilt. Bruges også af velkomsten.
-  const install = (x, done) => ask({
+  const install = (x, done, may = Boolean(S.offer?.needs_ok)) => ask({ // may: det, der står i vinduet, og ikke det, der gælder bagefter
     title: `Installer ${x.name}?`, yes: 'Installer',
     text: `Så kan du og dine agenter prøve ting af i en rigtig ${x.family === 'windows' ? 'Windows' : 'Linux'}. Den fylder ${x.size} og er klar om ${x.time}. Den tænder kun, når den skal bruges, og slukker selv igen.`,
-    more: S.offer?.needs_ok ? [note('Dine agenter får samtidig lov til at styre Docker og køre kommandoer på den server, hubben kører på.', 'soft')] : [],
+    more: may ? [note('Dine agenter får samtidig lov til at styre Docker og køre kommandoer på den server, hubben kører på.', 'soft')] : [],
     submit: async (f) => {
       f.say('Gør klar …', 'work');
-      await api('/api/test-setup', { family: x.family, use_local: Boolean(S.offer?.needs_ok) });
+      await api('/api/test-setup', { family: x.family, use_local: may });
       await loadOffer().catch(() => {});
       toast(`${x.name} bliver installeret. Du kan følge med under Maskiner.`);
       done?.();
@@ -777,7 +780,7 @@
     };
     const paint = () => all && ui.draw(list, [find, all], () => {
       const shown = all.filter((c) => !find || `${c.name} ${c.image} ${c.text || ''}`.toLowerCase().includes(find));
-      return shown.length ? ui.list(...shown.map((c) => row({ lead: picture(c), title: c.name, sub: c.text ? `${c.state === 'running' ? '' : 'Stoppet · '}${c.text}` : c.status, wrap: true, key: `c ${c.name}`, run: () => openContainer(id, c, load) }))) : ui.empty('box', find ? 'Ingen containere passer på det, du har skrevet.' : 'Der er ingen containere på maskinen.');
+      return shown.length ? ui.list(...shown.map((c) => row({ lead: picture(c), title: window.__raa(c.name), sub: c.text ? `${c.state === 'running' ? '' : 'Stoppet · '}${c.text}` : c.status, wrap: true, key: `c ${c.name}`, run: () => openContainer(id, c, load) }))) : ui.empty('box', find ? 'Ingen containere passer på det, du har skrevet.' : 'Der er ingen containere på maskinen.');
     });
     ui.sheet({ title: `Containere på ${machine(id).name}`, body: el('div', '', ui.search('Søg i containere', (q) => { find = q; paint(); }), msg, list) });
     load().catch((e) => { msg.textContent = e.message; });
@@ -787,7 +790,7 @@
     const base = `/api/machines/${enc(id)}/containers/${enc(c.name)}`, on = c.state === 'running';
     const run = async (action) => { await api(`${base}/action`, { action }); me.close(); await reload(); };
     const sure = (action, yes, text) => () => ask({ title: `${yes} ${c.name}?`, text, yes, submit: async (f) => { f.say('Øjeblik …', 'work'); await run(action); } });
-    const me = ui.sheet({ title: c.name, body: el('div', '', el('div', 'cont-top', picture(c, true), el('div', '', c.text && note(c.text), note(`${c.status} · ${c.image}`, 'soft'))), group('', [
+    const me = ui.sheet({ title: window.__raa(c.name), body: el('div', '', el('div', 'cont-top', picture(c, true), el('div', '', c.text && note(c.text), note(`${c.status} · ${c.image}`, 'soft'))), group('', [
       row({ icon: 'log', title: 'Se, hvad den har skrevet', run: async () => ui.showLog(c.name, (await api(`${base}/logs?tail=300`)).logs) }),
       on && machine(id)?.kind !== 'unraid' && row({ icon: 'terminal', title: 'Terminal', run: async () => { await openTerminal(`/api/machines/${enc(id)}/terminal`, { container: c.name }); me.close(); } }),
       row({ icon: 'look', title: 'Ikon og beskrivelse', run: () => { me.close(); editLook(id, c, reload); } }),

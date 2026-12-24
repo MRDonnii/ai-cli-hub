@@ -25,7 +25,7 @@ BASH = {"label": "Bash Shell", "cmd": "exec bash -l", "color": "#94a3b8"}
 def _preset(account_id: str) -> dict[str, str]:
     fam = accounts.family(account_id)
     label = {"claude": "Claude", "codex": "Codex (GPT)", "agy": "Antigravity (agy)"}[fam]
-    return {"label": account_names.full(label, account_id), "cmd": accounts.shell(account_id, f"exec {fam}"), "color": accounts.color(account_id)}
+    return {"label": account_names.full(label, account_id), "cmd": accounts.shell(account_id, fam), "color": accounts.color(account_id)}
 
 
 def presets() -> dict[str, dict[str, str]]:
@@ -47,14 +47,15 @@ def _save_meta(meta: dict[str, dict[str, Any]]) -> None:
         filer.write(META_FILE, meta)
 
 
-def _tmux_list_raw() -> dict[str, dict[str, Any]]:
+def _tmux_list_raw() -> dict[str, dict[str, Any]] | None:
+    """None, når tmux ikke kunne svare. Det er ikke det samme som, at der ingen terminaler er."""
     proc = subprocess.run(
         ["tmux", "list-sessions", "-F", "#{session_name}\t#{session_created}\t#{session_attached}\t#{pane_current_path}"],
         capture_output=True,
         text=True,
     )
     if proc.returncode != 0:
-        return {}
+        return {} if re.search(r"no server running|No such file|no sessions", proc.stderr) else None
     result: dict[str, dict[str, Any]] = {}
     for line in proc.stdout.splitlines():
         parts = line.split("\t")
@@ -72,6 +73,8 @@ def _tmux_list_raw() -> dict[str, dict[str, Any]]:
 def list_sessions() -> list[dict[str, Any]]:
     with _META:
         active = _tmux_list_raw()
+        if active is None:  # navnene på terminalerne må ikke blive slettet, fordi tmux fejler et øjeblik
+            return []
         meta = _load_meta()
         # Ryd døde sessioner fra metadata
         cleaned = {k: v for k, v in meta.items() if k in active}
@@ -117,7 +120,7 @@ def create_session(
     preset_info = preset_of(preset)
     shell_cmd = custom_cmd if custom_cmd else preset_info["cmd"]
     # Hold shell åben hvis CLI afslutter, så brugeren ser evt. fejl/resultat
-    wrapped = "bash -lc " + shlex.quote(f'{shell_cmd}; echo; echo "[Session afsluttet — tryk Enter for shell eller luk fanen]"; exec bash -l')
+    wrapped = "bash -lc " + shlex.quote(f'{shell_cmd}\necho; echo "[Session afsluttet — tryk Enter for shell eller luk fanen]"; exec bash -l')
 
     proc = subprocess.run(
         ["tmux", "new-session", "-d", "-s", tmux_name, "-c", str(target_dir), wrapped],

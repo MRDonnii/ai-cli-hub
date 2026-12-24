@@ -1,6 +1,7 @@
 """Navne og projekter hentet fra Claude, GPT (Codex) og Google (Antigravity), så hubben viser det samme som de andre apps."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -121,12 +122,11 @@ def codex_threads(base: Path) -> dict[str, dict[str, Any]]:
     dbs = sorted(base.glob("state_*.sqlite"), key=lambda p: p.stat().st_mtime, reverse=True)
     for db in dbs:
         try:
-            con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)
-            cols = {r[1] for r in con.execute("pragma table_info(threads)")}
-            name = "name" if "name" in cols else "''"
-            for tid, nm, archived, source in con.execute(f"select id, {name}, archived, source from threads"):
-                out[str(tid)] = {"title": (nm or "").strip(), "archived": bool(archived), "source": str(source or "")}
-            con.close()
+            with contextlib.closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)) as con:
+                cols = {r[1] for r in con.execute("pragma table_info(threads)")}
+                name = "name" if "name" in cols else "''"
+                for tid, nm, archived, source in con.execute(f"select id, {name}, archived, source from threads"):
+                    out[str(tid)] = {"title": (nm or "").strip(), "archived": bool(archived), "source": str(source or "")}
         except Exception:
             continue  # fx en ny, tom database lige efter en opdatering af Codex
         if out:
@@ -198,13 +198,12 @@ def source_projects() -> list[dict[str, Any]]:
         if not dbs:
             continue
         try:
-            con = sqlite3.connect(f"file:{dbs[0]}?mode=ro", uri=True, timeout=2)
-            roots: dict[str, list[str]] = {}
-            for pid, path in con.execute("select project_id, path from project_roots order by position"):
-                roots.setdefault(str(pid), []).append(str(path))
-            for pid, name in con.execute("select id, name from projects order by position"):
-                found.append({"key": f"{tag}:{pid}", "name": str(name).strip(), "roots": roots.get(str(pid), [])})
-            con.close()
+            with contextlib.closing(sqlite3.connect(f"file:{dbs[0]}?mode=ro", uri=True, timeout=2)) as con:
+                roots: dict[str, list[str]] = {}
+                for pid, path in con.execute("select project_id, path from project_roots order by position"):
+                    roots.setdefault(str(pid), []).append(str(path))
+                for pid, name in con.execute("select id, name from projects order by position"):
+                    found.append({"key": f"{tag}:{pid}", "name": str(name).strip(), "roots": roots.get(str(pid), [])})
         except Exception:
             continue
     google: list[dict[str, Any]] = []

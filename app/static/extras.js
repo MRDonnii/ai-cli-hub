@@ -45,6 +45,7 @@
   document.body.append(find);
   const input = $('find-input');
   const list = $('find-list');
+  let fresh = true, go = false; // passer resultaterne til det, der står i feltet, og er der trykket Enter imens
   let items = [], active = 0, asked = 0, timer = 0, before = null, recent = [];
 
   // Teksten med de fundne ord fremhævet. Positionerne fra hubben tæller tegn og ikke JavaScripts halve.
@@ -84,7 +85,7 @@
   window.__hitSnippet = snippet;
   const chatItem = (c, q) => ({
     html: `<span class="find-ic">${svg(ICON.samtale)}</span><span class="find-text"><span class="find-top"><span class="find-title">${marked(c.title, c.title_marks)}</span><span class="find-when">${c.archived ? 'Arkiveret · ' : ''}${c.snippet ? '' : esc(when(c.updated_at))}</span></span>${snippet(c)}${
-      project(c.project_id) ? `<span class="find-meta">${esc(project(c.project_id))}${q && c.count > 1 ? ` · ${c.count} beskeder passer` : ''}</span>` : q && c.count > 1 ? `<span class="find-meta">${c.count} beskeder passer</span>` : ''}</span>`,
+      project(c.project_id) ? `<span class="find-meta">${esc(window.__raa(project(c.project_id)))}${q && c.count > 1 ? ` · ${c.count} beskeder passer` : ''}</span>` : q && c.count > 1 ? `<span class="find-meta">${c.count} beskeder passer</span>` : ''}</span>`,
     run: async () => { await openChat(c.id); if (q && c.snippet) window.__find.jump(c); },
   });
 
@@ -94,7 +95,9 @@
     list.innerHTML = groups.filter((g) => g[1].length).map(([head, rows]) => `<div class="find-group" role="group" aria-label="${head}"><div class="find-head-text" aria-hidden="true">${head}</div>${
       rows.map((r) => `<button type="button" class="find-item" role="option" tabindex="-1" id="find-${n}" data-n="${n++}">${r.html}</button>`).join('')}</div>`).join('')
       || `<p class="find-empty">${empty}</p>`;
+    fresh = true;
     list.scrollTop = 0;
+    list.removeAttribute('aria-busy');
     list.classList.toggle('find-home', !input.value.trim());
     select(0, false);
   }
@@ -119,6 +122,7 @@
     } catch {
       if (n === asked) show([], 'Der kunne ikke søges lige nu. Prøv igen.');
     }
+    if (n === asked && go) { go = false; run(0); }
   }
 
   async function openFind() {
@@ -126,6 +130,7 @@
     if (find.classList.contains('hidden')) before = document.activeElement;
     find.classList.remove('hidden');
     input.value = '';
+    go = false;
     recent = window.__chatState?.chats || [];
     asked += 1;
     home();
@@ -145,7 +150,7 @@
     item.run();
   }
 
-  input.addEventListener('input', () => { asked += 1; clearTimeout(timer); timer = setTimeout(look, input.value.trim() ? 120 : 0); });
+  input.addEventListener('input', () => { asked += 1; fresh = go = false; list.setAttribute('aria-busy', 'true'); clearTimeout(timer); timer = setTimeout(look, input.value.trim() ? 120 : 0); });
   list.addEventListener('click', (e) => { const b = e.target.closest('.find-item'); if (b) run(Number(b.dataset.n)); });
   list.addEventListener('pointermove', (e) => { const b = e.target.closest('.find-item'); if (b && e.pointerType === 'mouse' && Number(b.dataset.n) !== active) select(Number(b.dataset.n), false); });
   // Rulles der i listen på telefonen, skal tastaturet væk.
@@ -153,7 +158,7 @@
   find.addEventListener('click', (e) => { if (e.target === find || e.target.closest('.find-close')) closeFind(); });
   find.addEventListener('keydown', (e) => {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); select(active + (e.key === 'ArrowDown' ? 1 : -1)); }
-    else if (e.key === 'Enter' && !e.isComposing && !e.target.closest('.find-close')) { e.preventDefault(); run(active); }
+    else if (e.key === 'Enter' && !e.isComposing && !e.target.closest('.find-close')) { e.preventDefault(); if (fresh) run(active); else go = true; }
     else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeFind(); }
     else if (e.key === 'Tab') { e.preventDefault(); input.focus(); }
   });
@@ -351,7 +356,7 @@
     return true;
   }
   function openWhenReady(id, tries = 0) {
-    if (!id) return;
+    if (!id || id === 'login') return; // spørgelinjen beder bare om, at der bliver logget ind
     if (loggedIn() && window.__chatState?.chats.length) {
       closeFind(false);
       const seen = clearWindows();
@@ -361,7 +366,7 @@
   window.__openWhenReady = openWhenReady; // computer-appen åbner samtalen fra spørgelinjen
   const wanted = new URLSearchParams(location.search).get('samtale');
   if (wanted) {
-    store.set('aihub_active_chat_id', wanted);
+    if (wanted !== 'login') store.set('aihub_active_chat_id', wanted);
     history.replaceState(null, '', location.pathname);
     openWhenReady(wanted);
   }

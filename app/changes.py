@@ -790,7 +790,7 @@ def _swap(name: str, folder: int, now: bytes, before: bytes) -> None:
     with open(os.open(name, os.O_RDWR | os.O_NOFOLLOW, dir_fd=folder), "r+b", buffering=0) as old:
         try:
             if os.fstat(old.fileno()).st_nlink > 1:
-                raise PermissionError(errno.EPERM, "Filen har flere navne")
+                raise PermissionError(errno.EPERM, "Filen har flere navne")  # gribes herunder: så rettes i selve filen, og alle navnene følger med
             with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=folder), "wb") as fh:
                 fh.write(before)
                 fh.flush()
@@ -828,12 +828,16 @@ def _overwrite(fh: Any, now: bytes, before: bytes) -> None:
         raise
 
 
-def undo(path: str, entry: dict[str, Any], cwd: str, seen: str) -> None:
-    """Sætter én fil tilbage. Den læses igen, lige før den skiftes ud, så andres ændringer ikke bliver overskrevet."""
+def undo(path: str, entry: dict[str, Any], cwd: str, seen: str, exact: bool = False) -> None:
+    """Sætter én fil tilbage. Den læses igen, lige før den skiftes ud, så andres ændringer ikke bliver overskrevet.
+
+    exact: stien må ikke gå gennem en genvej."""
     state, why = undo_state(path, entry, cwd)
     if state != "ja":
         raise ValueError(why)
     edit, file = entry["edits"][0], allowed(path, cwd)
+    if exact and str(file) != path:
+        raise ValueError(CHANGED)
     if mark(edit["after"]) != seen or not file:
         raise ValueError("Det viste er ikke længere det nyeste. Luk visningen, og åbn den igen.")
     now, before = (None if edit[k] is None else edit[k].encode("utf-8") for k in ("after", "before"))

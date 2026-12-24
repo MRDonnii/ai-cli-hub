@@ -1,5 +1,8 @@
 // Fælles dele til siderne bag menuen: ikoner, rækker, grupper, ark, spørgsmål og korte beskeder.
 // Tekst sættes altid som tekst og aldrig som HTML, så navne og svar udefra ikke kan køre som kode.
+// Sproget (sprog.js): __t oversætter en tekst, og __raa om et navn holder det uden for oversættelsen. På dansk gør de ingenting.
+window.__t ||= (s) => s;
+window.__raa ||= (s) => s;
 window.__ui = (() => {
   const $ = (id) => document.getElementById(id);
   const phone = matchMedia('(max-width:820px)');
@@ -208,6 +211,23 @@ window.__ui = (() => {
     return c;
   }
 
+  // Tab bliver inde i vinduet, og bagefter er man tilbage på knappen, der åbnede det. Et <dialog> gør det selv.
+  function trap(node) {
+    const before = document.activeElement;
+    node.addEventListener('keydown', (e) => {
+      if (e.key !== 'Tab' || e.defaultPrevented) return;
+      const all = [...node.querySelectorAll('button, [href], input, select, textarea, summary, [tabindex="0"]')].filter((n) => !n.disabled && n.tabIndex >= 0 && n.getClientRects().length);
+      const now = document.activeElement, first = all[0], last = all[all.length - 1];
+      if (!first) e.preventDefault();
+      else if (e.shiftKey ? now === first || now === node : now === last) { e.preventDefault(); (e.shiftKey ? last : first).focus(); }
+    });
+    return () => {
+      const now = document.activeElement;
+      // Et skrivefelt får ikke fokus igen af sig selv, for så hopper telefonens tastatur frem
+      if (before?.isConnected && !before.matches('body, input, textarea') && (now === document.body || node.contains(now))) before.focus({ preventScroll: true });
+    };
+  }
+
   // --- Ark: på telefonen nedefra, på computeren midt på siden ---
   function sheet({ title = '', body, foot, wide, onClose } = {}) {
     const inner = el('div', 'u-sheet', body, foot && el('div', 'u-foot-bar', foot));
@@ -361,5 +381,5 @@ window.__ui = (() => {
   // Kort sti: "~" i stedet for hjemmemappen
   const place = (path) => String(path || '').replace(/^\/home\/[^/]+/, '~');
 
-  return { $, phone, calm, api, el, icon, work, button, pause, round, toggle, row, list, group, note, empty, loading, search, draw, field, select, check, sheet, form, ask, toast, when, clock, two, dayGap, shortAgent, agentName, agents, folderName, place, quota, quotaLabel, counts, stale, bar, reset, level, onView, setValue, values, head, heads };
+  return { $, phone, calm, api, el, icon, work, button, pause, round, toggle, row, list, group, note, empty, loading, search, draw, field, select, check, trap, sheet, form, ask, toast, when, clock, two, dayGap, shortAgent, agentName, agents, folderName, place, quota, quotaLabel, counts, stale, bar, reset, level, onView, setValue, values, head, heads };
 })();

@@ -69,9 +69,9 @@ def _empty(draft: dict[str, Any]) -> bool:
     return not draft.get("text", "").strip() and not draft.get("attachments")
 
 
-def _trim(drafts: dict[str, Any]) -> None:
+def _trim(drafts: dict[str, Any], keep: str = "") -> None:
     # Tomme kladder bliver liggende som "ryddet", så en enhed med en gammel kopi ikke får teksten til at genopstå.
-    newest = sorted(drafts, key=lambda k: drafts[k]["at"], reverse=True)
+    newest = sorted(drafts, key=lambda k: (k == keep, drafts[k]["at"]), reverse=True)
     full = [k for k in newest if not _empty(drafts[k])]
     cleared = [k for k in newest if _empty(drafts[k])]
     for key in full[MAX_DRAFTS:] + cleared[MAX_DRAFTS:]:
@@ -91,7 +91,7 @@ def set_draft(key: str, text: str, attachments: list[dict[str, Any]], at: int, d
         if attachments:
             draft["attachments"] = attachments
         data["drafts"][key] = draft
-        _trim(data["drafts"])
+        _trim(data["drafts"], key)  # en enhed, der har været væk længe, må ikke få at vide, at den er gemt, og så er den det ikke
         _save(data)
         return True, draft, data["rev"]
 
@@ -210,7 +210,7 @@ def _check(key: str) -> None:
 def api_prefs(_user: str = Depends(get_current_user)):
     with _LOCK:
         data = _load()
-        return {"now": _now(), "rev": data["rev"], "channel": update_channel(), "drafts": data["drafts"], "favorites": top_picks(data), "seen": data["seen"], "ultracode": data.get("ultracode", "")}
+        return {"now": _now(), "rev": data["rev"], "channel": update_channel(), "drafts": data["drafts"], "favorites": top_picks(data), "seen": data["seen"], "ultracode": data.get("ultracode", ""), "language": data.get("language", "da")}
 
 
 @router.get("/api/prefs/drafts/{chat}")
@@ -264,6 +264,23 @@ def api_channel(body: ChannelBody, _user: str = Depends(get_current_user)):
             data["channel"] = body.channel
             _save(data)
         return {"channel": body.channel}
+
+
+class LanguageBody(BaseModel):
+    value: Literal["auto", "da", "en"]
+    used: Literal["da", "en"] = "da"
+
+
+@router.put("/api/prefs/language")
+def api_language(body: LanguageBody, _user: str = Depends(get_current_user)):
+    """`used` er det, siden viser. Er valget Automatisk, er det kun browseren, der ved det."""
+    with _LOCK:
+        new = {"language": body.value, "language_used": body.used}
+        if any(_load().get(k) != v for k, v in new.items()):
+            data = _edit()
+            data.update(new)
+            _save(data)
+        return {"rev": _load()["rev"]}
 
 
 def advisor_wait() -> int:

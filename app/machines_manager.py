@@ -14,6 +14,7 @@ import json
 import os
 import posixpath
 import re
+import secrets
 import shlex
 import signal
 import subprocess
@@ -383,14 +384,18 @@ def _revoke_script(system: str) -> str:
     body = _key_body()
     if system == "windows":
         return _powershell(f"""$ErrorActionPreference = 'Stop'; $k = '{body}'
+$admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 foreach ($f in "$env:ProgramData\\ssh\\administrators_authorized_keys", "$env:USERPROFILE\\.ssh\\authorized_keys") {{
-  try {{ $old = [IO.File]::ReadAllLines($f) }} catch {{ continue }}
+  if (-not [IO.File]::Exists($f)) {{ continue }}
+  if (-not $admin -and $f -like '*administrators*') {{ continue }}
+  $old = [IO.File]::ReadAllLines($f)
   if ($old -match [regex]::Escape($k)) {{ [IO.File]::WriteAllLines($f, [string[]]@($old | Where-Object {{ -not $_.Contains($k) }})) }}
 }}
 exit 0""")
     return "sh -c " + shlex.quote(
-        f"umask 077; f=$HOME/.ssh/authorized_keys; [ -f \"$f\" ] || exit 0; grep -qF '{body}' \"$f\" || exit 0; "
-        f"grep -vF '{body}' \"$f\" > \"$f.aihub\"; [ $? -le 1 ] && cat \"$f.aihub\" > \"$f\"; r=$?; rm -f \"$f.aihub\"; exit $r")
+        f"umask 077; f=$HOME/.ssh/authorized_keys; [ -f \"$f\" ] || exit 0; grep -qF '{body}' \"$f\"; r=$?; [ $r = 1 ] && exit 0; "
+        "[ $r = 0 ] || { echo 'Filen med nøgler kan ikke læses' >&2; exit 1; }; "
+        f"grep -vF '{body}' \"$f\" > \"$f.aihub\"; [ $? -le 1 ] && cat \"$f.aihub\" > \"$f\" && ! grep -qF '{body}' \"$f\"; r=$?; rm -f \"$f.aihub\"; exit $r")
 
 
 _DETECT = (_DOCKER_PATH + "echo os=$(uname -s); echo host=$(hostname 2>/dev/null || uname -n); "
@@ -429,6 +434,26 @@ def _same_machine(a: dict[str, Any], b: dict[str, Any]) -> bool:
 def _save_machine(machine: dict[str, Any], secret: str = "") -> dict[str, Any]:
     """Gemmer en ny maskine. Findes adressen i forvejen, opdateres den i stedet for at stå der to gange."""
     same = lambda m: _same_machine(m, machine)
+    new = SECRETS_DIR / f".{secrets.token_hex(8)}.ny"
+    if secret:  # skrives først, så en fuld disk ikke koster den gamle kode
+        SECRETS_DIR.mkdir(mode=0o700, exist_ok=True)
+        with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
+            f.write(secret + "\n")
+    try:
+        machine = _put_machine(machine, same)
+    except BaseException:
+        new.unlink(missing_ok=True)
+        raise
+    path = SECRETS_DIR / machine["id"]
+    if secret:
+        new.replace(path)
+    else:
+        path.unlink(missing_ok=True)
+    sync_skills()
+    return _public(machine)
+
+
+def _put_machine(machine: dict[str, Any], same: Any) -> dict[str, Any]:
     with edit_json(MACHINES_FILE, []) as items:
         old = next((m for m in items if _valid(m) and same(m)), None)
         if old:
@@ -443,16 +468,7 @@ def _save_machine(machine: dict[str, Any], secret: str = "") -> dict[str, Any]:
             mid = next(i for i in (base if n == 1 else f"{base}-{n}" for n in range(1, len(taken) + 3)) if i not in taken)
             machine = {"id": mid, **machine}
             items.append(machine)
-        path = SECRETS_DIR / machine["id"]
-        if secret:
-            SECRETS_DIR.mkdir(mode=0o700, exist_ok=True)
-            path.unlink(missing_ok=True)
-            with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
-                f.write(secret + "\n")
-        else:
-            path.unlink(missing_ok=True)
-    sync_skills()
-    return _public(machine)
+    return machine
 
 
 def add_machine(spec: dict[str, Any]) -> dict[str, Any]:

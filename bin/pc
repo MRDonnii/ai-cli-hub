@@ -1,4 +1,5 @@
 #!/bin/sh
 # Brugerens computer, til brug for agenterne. Brugeren siger ja på computeren hver gang.
 D=${AI_HUB_RUN_DIR:-/run/ai-hub}/active; [ -f "$D/app/pc.py" ] || D=/opt/ai-cli-hub
+[ -d "$D/deps" ] && D=$D:$D/deps  # nye pakker, der fulgte med en opdatering
 PYTHONPATH=$D exec /opt/ai-cli-hub/venv/bin/python -P -m app.pc "$@"

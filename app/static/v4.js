@@ -32,34 +32,44 @@
   // ==================== 2. FIL-BROWSER & KODEFREMVISER I HØJRE SKUFFE ====================
   let curSubpath = '';
   let curViewingFile = null;
+  let shownFor = '', turn = 0;
+  const folder = () => $('chat-cwd')?.value || '/home/aihub/projects';
+  const filesOpen = () => !document.hidden && !$('git-drawer')?.classList.contains('hidden') && $('drawer-pane-files') && !$('drawer-pane-files').classList.contains('hidden');
+  setInterval(() => { if (filesOpen() && shownFor !== `${window.__getActiveChatId?.() || ''} ${folder()}`) loadFileBrowser(); }, 700);
 
   async function loadFileBrowser(subpath = '') {
-    const cwd = $('chat-cwd')?.value || '/home/aihub/projects';
-    curSubpath = subpath;
-    const box = $('fb-entries');
+    const cwd = folder(), box = $('fb-entries');
     if (!box) return;
+    // En anden samtale eller mappe: begynd forfra, så en fil fra den gamle ikke bliver stående
+    const now = `${window.__getActiveChatId?.() || ''} ${cwd}`;
+    if (now !== shownFor) { shownFor = now; subpath = ''; curViewingFile = null; $('fb-viewer-wrap').classList.add('hidden'); }
+    curSubpath = subpath;
+    const mine = ++turn;
     box.innerHTML = '<div class="muted">Henter filer …</div>';
     try {
       const res = await api(`/api/files/list?cwd=${encodeURIComponent(cwd)}&subpath=${encodeURIComponent(subpath)}`);
+      if (mine !== turn) return;
       let html = '';
       if (res.subpath) {
-        html += `<div class="git-file-row" data-rel="${esc(res.parent)}" onclick="window.__fbOpenDir(this.dataset.rel)">${ui.icon('back').outerHTML}<span>${esc(res.subpath)}</span></div>`;
+        html += `<button type="button" class="git-file-row git-mine" data-rel="${esc(res.parent)}" onclick="window.__fbOpenDir(this.dataset.rel)">${ui.icon('back').outerHTML}<span>${esc(res.subpath)}</span></button>`;
       }
       html += (res.entries || []).map((e) => e.is_dir
-        ? `<div class="git-file-row" data-rel="${esc(e.rel)}" onclick="window.__fbOpenDir(this.dataset.rel)">${ui.icon('folder').outerHTML}<span>${esc(e.name)}</span></div>`
-        : `<div class="git-file-row" data-rel="${esc(e.rel)}" onclick="window.__fbOpenFile(this.dataset.rel)">${ui.icon('file').outerHTML}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(e.name)}</span></div>`
+        ? `<button type="button" class="git-file-row git-mine" data-rel="${esc(e.rel)}" onclick="window.__fbOpenDir(this.dataset.rel)">${ui.icon('folder').outerHTML}<span data-raa>${esc(e.name)}</span></button>`
+        : `<button type="button" class="git-file-row git-mine" data-rel="${esc(e.rel)}" onclick="window.__fbOpenFile(this.dataset.rel)">${ui.icon('file').outerHTML}<span data-raa style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(e.name)}</span></button>`
       ).join('');
       box.innerHTML = html || '<div class="muted">Mappen er tom.</div>';
     } catch (err) {
+      if (mine !== turn) return;
       box.innerHTML = `<div class="error-box">${esc(err.message)}</div>`;
     }
   }
 
   window.__fbOpenDir = (sub) => loadFileBrowser(sub);
   window.__fbOpenFile = async (rel) => {
-    const cwd = $('chat-cwd')?.value || '/home/aihub/projects';
+    const cwd = folder(), was = shownFor;
     try {
       const res = await api(`/api/files/read?cwd=${encodeURIComponent(cwd)}&path=${encodeURIComponent(rel)}`);
+      if (was !== shownFor) return;
       curViewingFile = res;
       $('fb-viewer-name').textContent = res.rel;
       $('fb-viewer-pre').textContent = res.content;
@@ -73,7 +83,7 @@
     if (!curViewingFile) return;
     const inp = $('chat-input');
     if (inp) {
-      inp.value = `Læs filen \`${curViewingFile.path}\` og hjælp mig med:\n` + (inp.value || '');
+      inp.value = `${window.__t(`Læs filen \`${curViewingFile.path}\` og hjælp mig med:`)}\n` + (inp.value || '');
       inp.focus();
     }
   });

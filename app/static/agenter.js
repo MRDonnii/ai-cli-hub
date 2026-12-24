@@ -105,15 +105,15 @@
   function who(a, chat) {
     const model = modelName(a.provider || chat.provider, a.model);
     if (a.other) return [ui.agentName(a.provider), model]; // fra en anden udbyder
-    if (a.kind === 'helper') return [a.name || (a.lead ? 'Hold' : 'Hjælper'), a.lead ? 'Hold' : model];
+    if (a.kind === 'helper') return [window.__raa(a.name) || (a.lead ? 'Hold' : 'Hjælper'), a.lead ? 'Hold' : model];
     const agent = ui.agentName(a.provider);
     return a.role ? [a.role, agent] : [agent, model];
   }
-  const doing = (a) => (a.other && a.name ? `${a.name} · ${step(a)}` : step(a)); // det, den er sat til, og det, den gør lige nu
+  const doing = (a) => (a.other && a.name ? `${window.__raa(a.name)} · ${step(a)}` : step(a)); // det, den er sat til, og det, den gør lige nu
   function step(a) {
     if (a.wait) return 'Venter på sin tur';
-    if (a.lead) return [a.about, a.say].filter(Boolean).join(' · ');
-    const now = a.step ? story.now(a.step) : a.say || 'Tænker', quiet = a.at ? Date.now() / 1000 + skew - a.at : 0;
+    if (a.lead) return [window.__raa(a.about), window.__raa(a.say)].filter(Boolean).join(' · ');
+    const now = a.step ? story.now(a.step) : window.__raa(a.say) || 'Tænker', quiet = a.at ? Date.now() / 1000 + skew - a.at : 0;
     return quiet < 120 ? now : `${now} · i ${long(a.at)}`; // så man kan se, om den er i gang med noget langt
   }
   const since = (a) => (a.since ? long(a.since) : '');
@@ -145,7 +145,7 @@
     return node;
   }
   function card(chat) {
-    const title = chat.title && chat.title !== 'Ny opgave' ? chat.title : 'Ny samtale';
+    const title = chat.title && chat.title !== 'Ny opgave' ? window.__raa(chat.title) : 'Ny samtale';
     const name = el(chat.id ? 'button' : 'span', 'ag-name', title);
     if (chat.id) { name.type = 'button'; name.title = title; }
     const node = el('section', 'ag-card', el('div', 'ag-head', name, chat.stop ? stop(`Stop: ${title}`, chat) : null), el('p', 'ag-asked', ''),
@@ -169,7 +169,7 @@
     const [out, queue] = node.querySelectorAll('.ag-note');
     const asked = node.querySelector('.ag-asked');
     setText(asked, chat.asked && chat.asked !== chat.title ? `Opgaven: ${chat.asked}` : '');
-    asked.title = chat.asked || '';
+    asked.title = window.__raa(chat.asked) || '';
     const q = chat.queued, text = chat.next?.text;
     setText(out, chat.outside && chat.agents.length ? 'Kører uden for hubben og kan kun stoppes dér' : '');
     setText(queue, !q ? '' : `${chat.next?.error ? 'Kunne ikke sendes' : q === 1 ? '1 besked i kø' : `${q} beskeder i kø`}${text ? `: ${text}` : ''}`);

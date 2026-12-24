@@ -228,7 +228,7 @@
         const next = field.value.trim();
         field.replaceWith(name);
         if (!save || !next || next === c.title) return;
-        name.firstChild.textContent = next;
+        name.firstChild.textContent = window.__raa(next);
         try { await window.__pages.retitle(c.id, next); } catch { window.__pages.toast('Navnet kunne ikke gemmes'); }
         paint();
       };
@@ -262,9 +262,9 @@
     const plus = btn('sh-icon', 'Tilføj', 'ny');
     const plusMenu = el('div', '');
     const write = (text) => {
-      input.value = text;
+      input.value = window.__t(text);
       input.focus();
-      input.setSelectionRange(text.length, text.length);
+      input.setSelectionRange(input.value.length, input.value.length);
       input.dispatchEvent(new Event('input', { bubbles: true }));
     };
     const slash = btn('sh-row', 'Brug en skill', null, () => write(`/${input.value}`));
@@ -329,15 +329,15 @@
     function paint() {
       const c = live() || st.activeChat;
       const proj = st.chatProjects.find((p) => p.id === c?.project_id);
-      setText(name.firstChild, c?.title && c.title !== 'Ny opgave' ? c.title : 'Ny samtale');
+      setText(name.firstChild, c?.title && c.title !== 'Ny opgave' ? window.__raa(c.title) : 'Ny samtale');
       crumb.hidden = !proj;
       crumb.style.setProperty('--proj-color', proj?.color || 'var(--faint)');
-      setText(crumb.firstChild, proj?.name || '');
+      setText(crumb.firstChild, window.__raa(proj?.name) || '');
       setText(awayRow.firstChild, window.__away?.archived(c) ? 'Hent frem fra arkivet' : 'Arkivér');
       setText(pinRow.firstChild, live()?.pinned ? 'Frigør' : 'Fastgør');
 
       const p = selects['project-sel'], where = st.chatProjects.find((x) => x.id === p.value);
-      setText(inProject.firstChild, where?.name || 'Uden projekt');
+      setText(inProject.firstChild, window.__raa(where?.name) || 'Uden projekt');
       inProject.style.setProperty('--proj-color', where?.color || 'var(--faint)');
       place.refresh();
 
@@ -352,8 +352,8 @@
       goOn.classList.toggle('since-line', Boolean(news || (!from && fresh)));
       goOn.dataset.id = last?.id || '';
       const label = from ? `Fortsæt fra ${from.kind}` : fresh ? window.__since?.word(fresh).replace(/^./, (x) => x.toUpperCase()) : 'Fortsæt';
-      setText(goOn.lastChild, news || `${label}: ${last?.title || ''}`);
-      goOn.title = last?.title || '';
+      setText(goOn.lastChild, news || `${label}: ${window.__raa(last?.title) || ''}`);
+      goOn.title = window.__raa(last?.title) || '';
       window.__forbrug?.paint();
     }
     window.__paintShell = paint;
@@ -375,6 +375,10 @@
     plan: ['Kun plan', 'Ændrer ingenting'],
     manual: ['Spørger først', 'Du siger ja til hver ting'],
   };
+  // Kun Claude kan spørge, mens den arbejder. De andre får derfor kun lov til at læse
+  const provider = $('chat-provider'), models = $('chat-model'), modes = $('chat-mode'); // felterne er ude af siden, mens den bygges
+  const modeWords = (v) => (v === 'manual' && /^(codex|agy|ollama)/.test(provider.value) ? ['Læser kun', 'Den kan ikke spørge undervejs'] : MODES[v]);
+  window.__modeNote = () => (modes.value === 'manual' && modeWords('manual') !== MODES.manual ? 'Læser kun, for den kan ikke spørge undervejs.' : '');
   const EFFORTS = { low: 'Lav', medium: 'Mellem', high: 'Høj', xhigh: 'Ekstra', max: 'Maks', ultra: 'Ultra', persistent: 'Vedholdende' };
   const agentName = (p) => String(p.chat_name || p.name).replace(/^[^\p{L}]+/u, '').replace(/^Auto.*/, 'Auto').replace(/ \(Konto (\d+)\)/, ' $1');
   // "Smart (vælg bedste):" bliver til navn og forklaring, og "gpt-6-mini" til "GPT-6 Mini"
@@ -389,7 +393,7 @@
       label: label(o.value), on: o.selected, run: () => choose(sel, o.value),
     })), title);
     const dir = btn('sh-where sh-dir', '', 'mappe', () => pick(dir, cwd, 'Mappe, der arbejdes i', folder));
-    const permission = (v) => MODES[v]?.[0] || mode.selectedOptions[0]?.textContent || 'Tilladelser';
+    const permission = (v) => modeWords(v)?.[0] || mode.selectedOptions[0]?.textContent || 'Tilladelser';
     const allowed = btn('sh-where sh-allowed', '', null, () => {
       if (chip) chip.click();
       else pick(allowed, mode, 'Tilladelser', permission);
@@ -406,11 +410,16 @@
     phone.addEventListener('change', position);
     place.refresh = () => {
       const chat = root.classList.contains('chat-surface');
-      setText(dir.lastChild, folder(cwd.value));
-      dir.title = cwd.value;
+      setText(dir.lastChild, window.__raa(folder(cwd.value)));
+      dir.title = window.__raa(cwd.value);
       setText(allowed.firstChild, chat ? 'Chat uden adgang til filer' : permission(mode.value));
+      allowed.title = chat ? '' : window.__modeNote();
       allowed.disabled = chat && !chip;
+      const ask = chip && [...mode.options].find((o) => o.value === 'manual');
+      if (ask) setText(ask, permission('manual')); // telefonens ark viser felternes egne navne
     };
+    provider.addEventListener('change', () => place.refresh());
+    new MutationObserver(() => place.refresh()).observe(models, { childList: true });
     cwd.addEventListener('change', place.refresh);
     mode.addEventListener('change', place.refresh);
     new MutationObserver(place.refresh).observe(cwd, { childList: true });
@@ -452,11 +461,11 @@
     const ICON = Object.fromEntries(['samtale', 'kode', 'mere', 'ny', 'filter', 'chevron'].map((k) => [k, svg(k).outerHTML]));
     const iconBtn = (act, label, icon) => `<button type="button" class="sh-icon" data-do="${act}" aria-label="${label}" title="${label}">${ICON[icon]}</button>`;
     function rowHtml(c) {
-      const title = c.title && c.title !== 'Ny opgave' ? c.title : 'Ny samtale';
+      const title = c.title && c.title !== 'Ny opgave' ? window.__raa(c.title) : 'Ny samtale';
       const state = c.ask ? ['ask', 'venter på dit svar'] : busy(c) || c.behind ? ['run', 'arbejder'] : fresh(c) ? ['new', 'nyt svar'] : null;
       const draft = c.id !== st.activeChatId && window.__husk?.draftOf(c);
       return `<div class="chat-thread-item${c.id === st.activeChatId ? ' active' : ''}${state?.[0] === 'new' ? ' unread' : ''}" data-id="${esc(c.id)}" draggable="true">
-        <div role="button" tabindex="0" class="sh-link" data-do="open"${c.id === st.activeChatId ? ' aria-current="true"' : ''} title="${esc(title)}"><span class="sh-kind" title="${c.surface === 'chat' ? 'Chat' : 'Code'}">${ICON[c.surface === 'chat' ? 'samtale' : 'kode']}</span><span class="chat-thread-title">${esc(title)}</span>${draft ? `<span class="thread-draft">Kladde: ${esc(draft)}</span>` : ''}${c.ask ? '<span class="sh-ask">Venter på dit svar</span>' : ''}${state ? `<i class="sh-dot sh-dot-${state[0]}"></i><span class="sh-hidden">, ${state[1]}</span>` : ''}</div>${iconBtn('more', 'Mere', 'mere')}</div>`;
+        <div role="button" tabindex="0" class="sh-link" data-do="open"${c.id === st.activeChatId ? ' aria-current="true"' : ''} title="${esc(title)}"><span class="sh-kind" title="${c.surface === 'chat' ? 'Chat' : 'Code'}">${ICON[c.surface === 'chat' ? 'samtale' : 'kode']}</span><span class="chat-thread-title">${esc(title)}</span>${draft ? `<span class="thread-draft">Kladde: ${esc(window.__raa(draft))}</span>` : ''}${c.ask ? '<span class="sh-ask">Venter på dit svar</span>' : ''}${state ? `<i class="sh-dot sh-dot-${state[0]}"></i><span class="sh-hidden">, ${state[1]}</span>` : ''}</div>${iconBtn('more', 'Mere', 'mere')}</div>`;
     }
     const agent = () => $('chat-prov-pills').querySelector('.active:not([data-prov="all"])')?.textContent || '';
     const headHtml = () => `<div class="sh-sec sh-sec-main"><span>${window.__sort.label()}${agent() ? ` · ${esc(agent())}` : ''}</span>${iconBtn('view', 'Sortér samtaler', 'filter')}</div>`;
@@ -481,7 +490,7 @@
         if (!items.length) return '';
         const shut = st.collapsedProjects.has(g.id), all = st.expandedMoreProjects.has(g.id);
         return `<div class="proj-group${shut ? ' collapsed' : ''}" data-proj="${esc(g.id)}" style="--proj-color:${esc(g.color || 'var(--faint)')}">
-          <div class="proj-group-head"${g.id ? ' draggable="true"' : ''}><div role="button" tabindex="0" class="sh-link" data-do="fold" aria-expanded="${!shut}"><span>${esc(g.name)}</span>${shut && items.some(fresh) ? '<i class="sh-dot sh-dot-new"></i>' : ''}</div>${g.id ? iconBtn('add', `Ny samtale i ${esc(g.name)}`, 'ny') : ''}</div>
+          <div class="proj-group-head"${g.id ? ' draggable="true"' : ''}><div role="button" tabindex="0" class="sh-link" data-do="fold" aria-expanded="${!shut}"><span>${esc(g.id ? window.__raa(g.name) : g.name)}</span>${shut && items.some(fresh) ? '<i class="sh-dot sh-dot-new"></i>' : ''}</div>${g.id ? iconBtn('add', `Ny samtale i ${esc(g.name)}`, 'ny') : ''}</div>
           ${shut ? '' : `<div class="proj-group-items">${(all ? items : items.slice(0, 5)).map(rowHtml).join('')}${items.length > 5 ? `<button type="button" class="proj-more-btn" data-do="${all ? 'fewer' : 'rest'}">${all ? 'Vis færre' : `Vis ${items.length - 5} mere`}</button>` : ''}</div>`}
         </div>`;
       }).join('');
@@ -656,7 +665,7 @@
   }
 
   // --- Genveje ---
-  const COVER = '.modal:not(.hidden), .cmdk-modal:not(.hidden), dialog[open], .find:not(.hidden), .ctx-menu:not(.hidden), .sh-menu:not(.hidden), .slash-menu:not(.hidden), .pg-veil, .vw:not(.hidden), .fd-bar';
+  const COVER = '.modal:not(.hidden), .cmdk-modal:not(.hidden), dialog[open], .find:not(.hidden), .ctx-menu:not(.hidden), .sh-menu:not(.hidden), .slash-menu:not(.hidden), .pg-veil, .vw:not(.hidden), .fd-bar, .husk-scrim, .act-veil, .act-sheet, .vc, .g-over';
   function keys({ st, input, phone }) {
     const inField = (n) => Boolean(n?.closest?.('input, textarea, select, [contenteditable="true"], .xterm'));
     // Lytter først af alle, så et Esc, der lukker en menu, ikke også stopper svaret
@@ -667,7 +676,7 @@
       if (cmd && e.shiftKey && key === 'o') { e.preventDefault(); if (!covered) $('chat-new-btn').click(); return; }
       if (covered) { if (key === 'escape') $('slash-menu').classList.add('hidden'); return; }
       if (chatting && cmd && key === 'enter' && e.target === input) { e.preventDefault(); $(st.activeRuns[st.activeChatId] ? 'chat-send-now-btn' : 'chat-send-btn').click(); return; }
-      if (key === 'escape' && chatting && !e.target.closest?.('.sh-rename, .git-drawer, .sp-box') && !$('chat-stop-btn').classList.contains('hidden')) { e.preventDefault(); $('chat-stop-btn').click(); return; }
+      if (key === 'escape' && chatting && !window.__actions?.editing && !window.__dikt?.on && !e.target.closest?.('.sh-rename, .git-drawer, .sp-box, .ag-panel, [role="dialog"]') && !$('chat-stop-btn').classList.contains('hidden')) { e.preventDefault(); $('chat-stop-btn').click(); return; }
       if (cmd || e.altKey || inField(e.target)) return;
       if (e.key === '?') { e.preventDefault(); showKeys(); return; }
       // Man kan bare begynde at skrive
@@ -782,7 +791,8 @@
         modelGroup(),
         selects.effort.disabled ? '' : group('sh-seg', 'Indsats', selects.effort, values(selects.effort).map((v) => [v, EFFORTS[v] || v])),
         selects.ultracode.disabled ? '' : ultracodeRow(),
-        chat ? '' : group('sh-seg', 'Tilladelser', selects.mode, values(selects.mode).map((v) => [v, ...(MODES[v] || [v])])),
+        chat ? '' : group('sh-seg', 'Tilladelser', selects.mode, values(selects.mode).map((v) => [v, ...(modeWords(v) || [v])])),
+        !chat && window.__modeNote() ? el('p', 'sh-hint', window.__modeNote()) : '',
       );
       if (!phone.matches && !choices.classList.contains('hidden')) fit();
       const models = pick.querySelector('.sh-list');
@@ -945,7 +955,18 @@
       b.addEventListener('click', () => { store.set('aihub_look', id); location.reload(); });
       rowEl.append(b);
     }
-    panel.append(rowEl);
+    // Sproget gemmes på hubben, og siden hentes igen på det nye
+    const lang = el('div', 'btn-row');
+    for (const [id, label] of [['auto', 'Automatisk'], ['da', 'Dansk'], ['en', 'English']]) {
+      const b = el('button', 'btn btn-sm', label);
+      b.type = 'button';
+      b.dataset.sprog = id;
+      b.addEventListener('click', () => window.__sprog.set(id).then(show, (err) => window.__ui.toast(err.message, true)));
+      lang.append(b);
+    }
+    const show = () => [...lang.children].forEach((b) => { const on = b.dataset.sprog === window.__sprog?.valg; b.setAttribute('aria-pressed', String(on)); b.classList.toggle('btn-primary', on); b.classList.toggle('btn-ghost', !on); });
+    show();
+    panel.append(rowEl, el('p', 'muted look-sprog', 'Sprog'), lang);
     box.prepend(panel);
   }
 

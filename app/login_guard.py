@@ -18,7 +18,7 @@ from typing import Any
 from fastapi import HTTPException
 from fastapi.requests import HTTPConnection
 
-from app import push
+from app import push, sprog
 from app.auth import WrongPassword, known_device
 
 # Forkerte, før der ventes, den første ventetid, den længste, og hvor længe der går, før én forkert er glemt. Alt i sekunder.
@@ -100,8 +100,9 @@ def _tell(who: str) -> None:
         return
     _told = time.monotonic()
     print(f"[AI-CLI-Hub] Flere forkerte adgangskoder fra {who}", flush=True)
-    task = asyncio.create_task(push.tell("Forkert adgangskode til hubben",
-                                         f"Der er prøvet flere gange fra {who}. Er det ikke dig, så brug en lang adgangskode. Der skal ventes længere for hvert forsøg."))
+    task = asyncio.create_task(push.tell(sprog.pick("Forkert adgangskode til hubben", "Wrong password for the hub"), sprog.pick(
+        f"Der er prøvet flere gange fra {who}. Er det ikke dig, så brug en lang adgangskode. Der skal ventes længere for hvert forsøg.",
+        f"There have been several attempts from {who}. If it isn't you, use a long password. The wait gets longer with every attempt.")))
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
 

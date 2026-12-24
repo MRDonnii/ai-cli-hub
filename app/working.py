@@ -18,7 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from app import accounts, claude_live, flow, handover, resume, side, spoerg, styring
-from app.auth import get_current_user, is_direct_local
+from app.auth import get_current_user
 from app.chat_manager import _ACTIVE_RUNS, RUN_HELPERS, cancel_and_wait, is_running, list_chats, list_row, load_chat, run_line
 
 router = APIRouter()
@@ -26,6 +26,7 @@ FRESH_S = 1.0
 TAIL = 128 * 1024
 
 _lock = threading.Lock()
+_reading = threading.Lock()  # flere åbne sider spørger på samme tid
 _made: tuple[float, list[dict[str, Any]]] = (-9.0, [])
 _paths: dict[str, Path] = {}
 _tails: dict[str, tuple[int, dict[str, Any]]] = {}
@@ -199,8 +200,14 @@ def by_chat() -> dict[str, int]:
 
 
 def _full() -> list[dict[str, Any]]:
+    now = snapshot()
+    with _reading:
+        return _with_tails(now)
+
+
+def _with_tails(now: list[dict[str, Any]]) -> list[dict[str, Any]]:
     chats, here = [], set()
-    for c in snapshot():
+    for c in now:
         agents = []
         for a in c["agents"]:
             a = dict(a)
@@ -218,7 +225,7 @@ def _full() -> list[dict[str, Any]]:
 @router.post("/api/udbyder")
 async def api_side(request: Request, body: dict[str, Any]):
     # Kun agenternes egne processer. En side i en browser inde i hubben sender altid Origin med.
-    if request.headers.get("origin") or request.headers.get("sec-fetch-site") or not await asyncio.to_thread(is_direct_local, request):
+    if request.headers.get("origin") or request.headers.get("sec-fetch-site") or not await styring.from_agent(request, str(body.get("chat") or "")):
         raise HTTPException(status_code=403, detail="Kun for agenter i hubben")
     if not styring.is_from(request, str(body.get("chat") or "")):
         return {"error": styring.NOT_YOURS}

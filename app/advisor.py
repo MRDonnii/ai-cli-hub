@@ -18,7 +18,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
-from app import accounts, chat_mode, guests, prefs, waiting
+from app import accounts, chat_mode, guests, prefs, sprog, waiting
 from app.auth import get_current_user
 from app.chat_manager import CHAT_LOCK, _find_bin, _fit_effort, _provider, _resolve_agy_cli_target, get_model_catalog, load_chat, save_changes
 
@@ -46,6 +46,10 @@ Svar kun med JSON på én linje: {"pick": <nummer>, "effort": "low|medium|high|x
 - Vælg ikke en, der næsten ikke har mere tilbage.
 - effort er, hvor grundigt den skal tænke. Vælg det laveste, der er nok.
 - why er én kort sætning på dansk, højst 110 tegn, skrevet til brugeren i helt almindelige ord. Sig, hvorfor den passer bedre til opgaven. Intet præfiks foran."""
+
+
+def _system() -> str:
+    return _SYSTEM.replace("på dansk", "på engelsk") if sprog.english() else _SYSTEM
 
 
 def seconds() -> int:
@@ -143,12 +147,12 @@ def _command(provider: str, ask: str, folder: str, env: dict[str, str]) -> list[
         accounts.environ(provider, env)
         low = ["--effort", "low"] if _fit_effort(provider, small, "low") else []
         return [_find_bin("claude"), "-p", "--no-session-persistence", "--safe-mode", "--setting-sources=", "--strict-mcp-config", "--disable-slash-commands",
-                "--tools", "", "--system-prompt", _SYSTEM, "--model", small, *low, "--", ask]
+                "--tools", "", "--system-prompt", _system(), "--model", small, *low, "--", ask]
     if fam == "codex":
         accounts.environ(provider, env)
         rules = os.path.join(folder, "regler.md")
         with open(rules, "w", encoding="utf-8") as fh:
-            fh.write(_SYSTEM)
+            fh.write(_system())
         cmd = [_find_bin("codex"), "exec", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules"]
         for feature in chat_mode._CODEX_OFF:
             cmd += ["--disable", feature]
@@ -156,7 +160,7 @@ def _command(provider: str, ask: str, folder: str, env: dict[str, str]) -> list[
             cmd += ["-c", setting]
         return [*cmd, "-m", small, "--", ask]
     env["HOME"] = str(chat_mode._gemini_home(provider))
-    return [_find_bin("agy"), "-p", f"{_SYSTEM}\n\n{ask}", "--no-server", "--disable-slash-commands", "--sandbox", "--model", _resolve_agy_cli_target(small, "low", provider)[2]]
+    return [_find_bin("agy"), "-p", f"{_system()}\n\n{ask}", "--no-server", "--disable-slash-commands", "--sandbox", "--model", _resolve_agy_cli_target(small, "low", provider)[2]]
 
 
 async def _ask(provider: str, ask: str) -> str:

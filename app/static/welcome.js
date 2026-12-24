@@ -88,7 +88,7 @@
     }
   }
   function finish() {
-    delete window.__me.typed;
+    delete window.__me.change;
     api('/api/welcome', { state: 'done' }, 'PUT').catch(() => {});
     $('app-shell').inert = false;
     paintHome();
@@ -118,11 +118,11 @@
 
   function passwordStep(next, me) {
     const user = ui.field('Brugernavn', { name: 'username', autocomplete: 'username', value: me.local_username, readOnly: true });
-    const old = ui.field('Koden, du har nu', { type: 'password', name: 'current', autocomplete: 'current-password', value: me.typed || '' });
+    const old = ui.field('Koden, du har nu', { type: 'password', name: 'current', autocomplete: 'current-password' });
     const fresh = ui.field('Din nye kode', { type: 'password', name: 'new', autocomplete: 'new-password', enterKeyHint: 'go' }, 'Mindst 8 tegn.');
     // Har man lige skrevet den, skal man ikke gøre det igen. Brugernavnet står der for adgangskode-huskerens skyld.
     user.box.classList.add('wl-away');
-    old.box.hidden = Boolean(me.typed);
+    old.box.hidden = Boolean(me.change);
     const said = el('p', 'u-msg bad');
     said.setAttribute('role', 'alert');
     const save = el('button', 'u-btn lead full', 'Gem koden');
@@ -132,21 +132,22 @@
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       const wrong = (text, field) => { said.textContent = text; field.focus(); };
-      if (!old.value) return wrong('Skriv også koden, du har nu.', old);
+      if (!me.change && !old.value) return wrong('Skriv også koden, du har nu.', old);
       if (fresh.value.length < 8) return wrong('Den nye kode skal være på mindst 8 tegn.', fresh);
-      if (fresh.value === old.value) return wrong('Vælg en anden kode end den, du har nu.', fresh);
+      if (!me.change && fresh.value === old.value) return wrong('Vælg en anden kode end den, du har nu.', fresh);
       let wait = 0;
       said.textContent = '';
       save.disabled = true;
       try {
-        await api('/api/auth/password', { current_password: old.value, new_password: fresh.value });
+        if (me.change) await me.change(fresh.value); else await api('/api/auth/password', { current_password: old.value, new_password: fresh.value });
         // Alle bliver logget ud, når koden skifter. Her logges der ind igen med det samme, medmindre en proxy eller Tailscale lukker en ind.
         if (!(await api('/api/auth/me')).authenticated) await api('/api/auth/login', { username: me.local_username, password: fresh.value });
         me.first_password = false;
-        delete me.typed;
+        delete me.change;
         window.dispatchEvent(new CustomEvent('aihub-password'));
         next();
       } catch (err) {
+        delete me.change;
         old.box.hidden = false;
         wrong(err.message, fresh);
         wait = err.wait;
@@ -234,7 +235,7 @@
   }
   function write(text) {
     const input = $('chat-input');
-    input.value = text;
+    input.value = text = window.__t(text);
     input.dispatchEvent(new Event('input', { bubbles: true }));
     input.focus();
     input.setSelectionRange(text.length, text.length);

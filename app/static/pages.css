@@ -150,6 +150,7 @@
 .pg-from time::before { content:"· "; }
 .pg-cap:hover .pg-from { color:var(--text); }
 .pg-end { height:1px; }
+.pg-end:not(:empty) { height:auto; padding:20px 0; text-align:center; }
 
 /* Svævende menu */
 .pg-veil { position:fixed; inset:0; z-index:300; animation:pg-fade .18s; }

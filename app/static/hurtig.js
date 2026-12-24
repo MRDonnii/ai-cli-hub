@@ -26,6 +26,13 @@
     $('note').hidden = !words;
     $('note').classList.toggle('bad', bad);
   }
+  // Appens store vindue viser selv, at der skal logges ind
+  function noteLogin() {
+    note('Log ind i AI CLI Hub først. ', true);
+    const b = Object.assign(document.createElement('button'), { type: 'button', textContent: 'Åbn og log ind' });
+    b.onclick = () => { if (APP) tell('open/login'); else location.href = '/'; };
+    $('note').append(b);
+  }
   function theme() {
     let t = 'dark'; // samme valg som i hubben
     try { t = localStorage.getItem('aihub_tema') || t; } catch {}
@@ -108,12 +115,13 @@
       providers = (await models).providers || [];
       fillAgents();
       fillWhere();
+      plan();
       if (!sending && $('note').dataset.why === 'net') { note(); $('note').dataset.why = ''; }
       return true;
     } catch (e) {
       $('note').dataset.why = 'net';
       if (e.status !== 401) retry = setTimeout(refresh, 3000);
-      note(e.status === 401 ? 'Log ind i AI CLI Hub først. Åbn den fra ikonet.' : 'Der er ikke forbindelse til hubben lige nu', true);
+      if (e.status === 401) noteLogin(); else note('Der er ikke forbindelse til hubben lige nu', true);
       return false;
     }
   }
@@ -127,6 +135,13 @@
     return { provider: p.id, model, effort: before.effort || 'medium', mode: task.mode || 'auto', surface, ...(task.cwd && { cwd: task.cwd }) };
   }
 
+  // En ny opgave arbejder samme sted og med samme lov som den seneste. Det skal kunne ses, før den sendes
+  const MAY = { auto: 'arbejder selv', 'accept-edits': 'må rette filer', manual: 'spørger først', plan: 'lægger en plan først' };
+  function plan() {
+    const o = where.value === 'agent' && providers.length ? choices() : null;
+    $('plan').hidden = !o;
+    if (o) $('plan').textContent = `${o.cwd ? `I mappen ${o.cwd.split('/').filter(Boolean).slice(-2).join('/')}. ` : ''}Agenten ${o.mode === 'manual' && !/^(claude|auto)/.test(o.provider) ? 'læser kun, for den kan ikke spørge undervejs' : MAY[o.mode] || o.mode}.`;
+  }
   function lock(on) {
     sending = on;
     text.readOnly = on;
@@ -140,10 +155,10 @@
     let chat = '';
     try { chat = await deliver(text.value.trim()); } catch (e) {
       // Samtalen er slettet imens
-      if (e.status === 410 || e.status === 404 || (e.status === 400 && e.upload)) {
+      if (e.status === 410 || e.status === 404 || (e.status === 400 && e.upload && /slettet/.test(e.message))) {
         made = null;
         if (!fresh()) { chats = chats.filter((c) => c.id !== where.value); fillWhere(); } else note('Det blev ikke sendt. Prøv igen.', true);
-      } else note(e.status === 401 ? 'Log ind i AI CLI Hub først. Åbn den fra ikonet.' : e.status && e.message || 'Det blev ikke sendt. Prøv igen.', true);
+      } else if (e.status === 401) noteLogin(); else note(e.status && e.message || 'Det blev ikke sendt. Prøv igen.', true);
     }
     if (chat) {
       text.value = '';
@@ -186,8 +201,8 @@
   text.addEventListener('input', () => { if (!sending) { note(); if (made) made.message = id(); } fit(); });
   const composing = (e) => e.isComposing || e.keyCode === 229; // Enter eller Esc hører til skrivehjælpen
   text.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !composing(e)) { e.preventDefault(); send(); } });
-  where.addEventListener('change', () => { agent.hidden = !fresh() || agent.options.length < 2; text.focus(); });
-  agent.addEventListener('change', () => text.focus());
+  where.addEventListener('change', () => { agent.hidden = !fresh() || agent.options.length < 2; plan(); text.focus(); });
+  agent.addEventListener('change', () => { plan(); text.focus(); });
   $('pick').onclick = () => { picking = true; $('file').click(); };
   $('file').addEventListener('change', () => { picking = false; add($('file').files); $('file').value = ''; text.focus(); });
   $('file').addEventListener('cancel', () => { picking = false; text.focus(); });
