@@ -299,7 +299,21 @@ def chat_request(chat: dict[str, Any], prompt: str, model: str, effort: str, att
 
     past: list[dict[str, Any]] = []
     pictures = 2
-    for m in reversed(chat.get("messages") or []):
+    msgs = list(chat.get("messages") or [])
+    compact = chat.get("compact") if isinstance(chat.get("compact"), dict) else None
+    if compact:
+        after_id = str(compact.get("after_id") or "")
+        if after_id:
+            idx = next((i for i, m in enumerate(msgs) if m.get("id") == after_id), None)
+            msgs = msgs[idx + 1:] if idx is not None else []
+        summary = str(compact.get("summary") or "").strip()
+        if summary:
+            note = f"\n\n[OPSUMMERING AF TIDLIGERE SAMTALE — fortsæt herfra]\n{summary}"
+            system += note
+            room -= len(note)
+    for m in reversed(msgs):
+        if m.get("compact_noop"):
+            continue
         text = plain_text.said(m)
         if m.get("role") not in ("user", "assistant") or not text or text.startswith("⚠️"):
             continue

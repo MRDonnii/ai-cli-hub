@@ -228,7 +228,7 @@ class Flow:
         for part in reversed([p for i, p in enumerate(self.parts) if i >= old or p["t"] == "said"]):  # brugerens egne ord findes kun her
             if part["t"] == "text":
                 if part["text"].strip():
-                    out.append({"t": "text", "text": part["text"].strip(), **({"raw": part["raw"]} if part.get("raw") else {})})
+                    out.append({"t": "text", "text": part["text"].strip(), **({"raw": part["raw"]} if part.get("raw") else {}), **({"summary": part["summary"]} if part.get("summary") else {})})
                 continue
             if part["t"] == "said":
                 out.append(part)
