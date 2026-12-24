@@ -290,6 +290,10 @@ impl Machine for This {
                     }
                     CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput => None,
                     _ if own => None,
+                    CGEventType::LeftMouseDown | CGEventType::RightMouseDown | CGEventType::OtherMouseDown => {
+                        let at = event.location();
+                        Some(Touch::Clicked { x: at.x, y: at.y })
+                    }
                     CGEventType::KeyDown if event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE) == i64::from(KeyCode::ESCAPE) => Some(Touch::Escape),
                     _ => Some(Touch::Pressed),
                 };

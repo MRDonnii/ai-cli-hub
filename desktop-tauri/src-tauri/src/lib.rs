@@ -90,6 +90,8 @@ pub fn run() {
     #[cfg(windows)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| quick::show_main(app)));
     builder
+        // Otherwise Windows does not tell `control` about the keyboard while a window of the app is in front, and then Esc would not stop an agent.
+        .device_event_filter(tauri::DeviceEventFilter::Always)
         .plugin(update::plugin())
         .manage(update::Updates::default())
         .manage(quick::Quick::default())

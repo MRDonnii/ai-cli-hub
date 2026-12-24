@@ -87,6 +87,10 @@ impl Face for Windows {
         paint();
     }
 
+    fn is_stop(&self, x: f64, y: f64) -> bool {
+        self.0.get_webview_window(BAR).is_some_and(|bar| on_stop(&bar, x, y))
+    }
+
     fn make_way(&self, x: f64, y: f64) {
         let Some(bar) = self.0.get_webview_window(BAR) else {
             return;
@@ -293,7 +297,11 @@ fn begin(app: &AppHandle) -> bool {
             #[cfg(windows)]
             let _ = edge.remove_menu();
             let _ = edge.set_ignore_cursor_events(true);
-            let size = screen.size().to_logical::<f64>(screen.scale_factor());
+            let mut size = screen.size().to_logical::<f64>(screen.scale_factor());
+            // Windows puts the taskbar away behind a window that fills the whole screen
+            if cfg!(windows) {
+                size.height -= 1.0;
+            }
             put(&edge, screen, false, (size.width, size.height), |_| (0.0, 0.0));
             let _ = edge.show();
         }
@@ -319,7 +327,7 @@ fn follow_mouse(app: &AppHandle) {
         let mut takes = false;
         while let Some(bar) = app.get_webview_window(BAR) {
             let through = shown().is_some_and(|s| s.through_until.is_some_and(|t| t > Instant::now()));
-            let over = !through && frame(&bar).zip(quick::mouse(&app)).is_some_and(|(f, (x, y))| f.holds(x, y) && x >= f.x + f.w * (1.0 - STOP_WIDTH / BAR_SIZE.0));
+            let over = !through && quick::mouse(&app).is_some_and(|(x, y)| on_stop(&bar, x, y));
             // Also after `make_way`, which has turned it off without telling
             if over != takes || through {
                 takes = over;
@@ -328,6 +336,10 @@ fn follow_mouse(app: &AppHandle) {
             std::thread::sleep(Duration::from_millis(40));
         }
     });
+}
+
+fn on_stop(bar: &WebviewWindow, x: f64, y: f64) -> bool {
+    frame(bar).is_some_and(|f| f.holds(x, y) && x >= f.x + f.w * (1.0 - STOP_WIDTH / BAR_SIZE.0))
 }
 
 /// In the units of the mouse: points on macOS, pixels elsewhere.

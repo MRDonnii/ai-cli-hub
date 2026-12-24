@@ -22,7 +22,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, GetSystemMetrics, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, SM_CXVIRTUALSCREEN,
-    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_SHOWNORMAL, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_MOUSEMOVE, WM_QUIT, WM_SYSKEYDOWN,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_SHOWNORMAL, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN,
 };
 
 use super::core::{Button, Machine, Mouse};
@@ -314,6 +314,8 @@ unsafe extern "system" fn on_mouse(code: i32, what: WPARAM, about: LPARAM) -> LR
         let own = m.dwExtraInfo == OURS;
         if what.0 as u32 == WM_MOUSEMOVE {
             told(Touch::Moved { x: f64::from(m.pt.x), y: f64::from(m.pt.y), own });
+        } else if !own && matches!(what.0 as u32, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN) {
+            told(Touch::Clicked { x: f64::from(m.pt.x), y: f64::from(m.pt.y) });
         } else if !own {
             told(Touch::Pressed);
         }

@@ -193,6 +193,8 @@ pub fn target(text: &str) -> Result<Target, String> {
 #[derive(Clone, Copy, Debug)]
 pub enum Touch {
     Moved { x: f64, y: f64, own: bool },
+    Clicked { x: f64, y: f64 },
+    /// A key, or the wheel
     Pressed,
     Escape,
 }

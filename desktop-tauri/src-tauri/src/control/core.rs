@@ -59,6 +59,8 @@ pub trait Machine: Send + Sync {
 pub trait Face: Send + Sync {
     /// Something in `Core::view` is new
     fn changed(&self);
+    /// Whether the Stop button is here. The bar cannot be sure to hear a quick click itself.
+    fn is_stop(&self, x: f64, y: f64) -> bool;
     /// The agent is about to press here. The bar with Stop lets it through to what lies behind.
     fn make_way(&self, x: f64, y: f64);
     /// The bar and the edge are not to be in the pictures
@@ -226,12 +228,16 @@ impl Core {
 
     pub fn touched(&self, touch: Touch) {
         let now = Instant::now();
-        let stop = matches!(touch, Touch::Escape);
+        let stop = match touch {
+            Touch::Escape => true,
+            Touch::Clicked { x, y } => self.face.is_stop(x, y),
+            _ => false,
+        };
         {
             let mut s = self.inner();
             let by_hand = match touch {
                 Touch::Moved { x, y, own } => s.hand.moved(x, y, own, now),
-                Touch::Pressed | Touch::Escape => true,
+                Touch::Clicked { .. } | Touch::Pressed | Touch::Escape => true,
             };
             let Some(c) = s.control.as_mut().filter(|_| by_hand) else {
                 return;
@@ -765,6 +771,9 @@ mod tests {
     struct Nobody;
     impl Face for Nobody {
         fn changed(&self) {}
+        fn is_stop(&self, x: f64, y: f64) -> bool {
+            (x, y) == (700.0, 30.0)
+        }
         fn make_way(&self, _: f64, _: f64) {}
         fn step_aside(&self, _: bool) {}
     }
@@ -864,7 +873,7 @@ mod tests {
         let (core, seen) = started();
         ask(&core, "screenshot", json!({}));
         let tell = seen.tell.lock().unwrap().clone().unwrap();
-        tell.send(Touch::Pressed).unwrap();
+        tell.send(Touch::Clicked { x: 5.0, y: 5.0 }).unwrap();
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(core.view().state, State::Paused);
         assert_eq!(ask(&core, "click", json!({ "x": 5, "y": 5 }))["code"], "paused");
@@ -882,6 +891,14 @@ mod tests {
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(core.view().state, State::Idle);
         assert!(!seen.listening.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_click_on_stop_is_heard_whoever_got_it() {
+        let (core, seen) = started();
+        seen.tell.lock().unwrap().clone().unwrap().send(Touch::Clicked { x: 700.0, y: 30.0 }).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(core.view().state, State::Idle);
     }
 
     #[test]
