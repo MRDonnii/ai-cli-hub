@@ -361,8 +361,7 @@ fn install_now(app: &AppHandle) {
     }
 }
 
-/// Puts a waiting update in place when the app is closed. Never asks for a password here, and only
-/// tries once per version, so a machine that refuses does not get a failed install at every exit.
+/// Puts the update on, on the Mac in a way that keeps the icon in the Dock.
 fn put_on(update: &Update, bytes: &[u8]) -> tauri_plugin_updater::Result<()> {
     // If this is not allowed, the updater can ask for a password.
     #[cfg(target_os = "macos")]
@@ -381,6 +380,8 @@ fn restart(app: &AppHandle) {
     app.restart()
 }
 
+/// Puts a waiting update in place when the app is closed. Never asks for a password here, and only
+/// tries once per version, so a machine that refuses does not get a failed install at every exit.
 pub fn install_on_exit(app: &AppHandle) {
     if !crate::quick::may_install(app) {
         return;
