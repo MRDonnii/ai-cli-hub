@@ -73,11 +73,19 @@
     ['Forbrug', ICON.forbrug, () => view('usage')],
     ['Indstillinger', ICON.valg, () => view('settings')],
   ];
+  function snippet(c) {
+    if (!c.snippet) return '';
+    const at = c.message_at;
+    const day = at && when(at);
+    const clock = at && new Date(at * 1000).toLocaleTimeString('da-DK', { hour: '2-digit', minute: '2-digit' });
+    const date = !at ? 'Ukendt tidspunkt' : day === clock ? clock : `${day} ${clock}`;
+    return `<span class="find-meta">${c.role === 'user' ? 'Dig' : 'Agenten'} · ${esc(date)}</span><span class="find-snippet">${marked(c.snippet, c.marks)}</span>`;
+  }
+  window.__hitSnippet = snippet;
   const chatItem = (c, q) => ({
-    html: `<span class="find-ic">${svg(ICON.samtale)}</span><span class="find-text"><span class="find-top"><span class="find-title">${marked(c.title, c.title_marks)}</span><span class="find-when">${c.archived ? 'Arkiveret · ' : ''}${esc(when(c.updated_at))}</span></span>${
-      c.snippet ? `<span class="find-snippet">${c.role === 'user' ? 'Dig: ' : ''}${marked(c.snippet, c.marks)}</span>` : ''}${
+    html: `<span class="find-ic">${svg(ICON.samtale)}</span><span class="find-text"><span class="find-top"><span class="find-title">${marked(c.title, c.title_marks)}</span><span class="find-when">${c.archived ? 'Arkiveret · ' : ''}${c.snippet ? '' : esc(when(c.updated_at))}</span></span>${snippet(c)}${
       project(c.project_id) ? `<span class="find-meta">${esc(project(c.project_id))}${q && c.count > 1 ? ` · ${c.count} beskeder passer` : ''}</span>` : q && c.count > 1 ? `<span class="find-meta">${c.count} beskeder passer</span>` : ''}</span>`,
-    run: async () => { await openChat(c.id); if (q && c.snippet) jump(c, q); },
+    run: async () => { await openChat(c.id); if (q && c.snippet) window.__find.jump(c); },
   });
 
   function show(groups, empty) {
@@ -137,7 +145,7 @@
     item.run();
   }
 
-  input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(look, input.value.trim() ? 120 : 0); });
+  input.addEventListener('input', () => { asked += 1; clearTimeout(timer); timer = setTimeout(look, input.value.trim() ? 120 : 0); });
   list.addEventListener('click', (e) => { const b = e.target.closest('.find-item'); if (b) run(Number(b.dataset.n)); });
   list.addEventListener('pointermove', (e) => { const b = e.target.closest('.find-item'); if (b && e.pointerType === 'mouse' && Number(b.dataset.n) !== active) select(Number(b.dataset.n), false); });
   // Rulles der i listen på telefonen, skal tastaturet væk.
@@ -155,33 +163,41 @@
   $('cmdk-open-btn')?.addEventListener('click', openFind);
   window.__search = openFind;
 
-  // Ruller til den fundne besked og lader den blinke.
-  const fold = (s) => s.toLowerCase().replace(/æ/g, 'ae').replace(/ø/g, 'oe').replace(/å/g, 'aa');
-  function jump(hit, query) {
-    const msgs = window.__chatState?.activeChat?.messages || [], box = $('chat-messages');
-    let i = msgs.findIndex((m) => m.id && m.id === hit.message_id);
-    if (i < 0) i = Math.min(hit.message_index, msgs.length - 1);
-    const rowAt = (n) => msgs[n] && box.querySelector(`[data-key="${CSS.escape(window.__story.keyOf(msgs[n], n))}"]`);
-    let row = rowAt(i);
-    // Er beskeden i et forsøg, der ikke er valgt, vises spørgsmålet, det hører til.
-    if (!row && msgs[i]?.alt_of) row = rowAt(msgs.findIndex((m) => m.id === msgs[i].alt_of));
-    // Flere svar i træk vises som ét, og det har den første beskeds navn.
-    while (!row && msgs[i]?.role === 'assistant') row = rowAt(i -= 1);
-    if (!row) return;
-    const words = fold(query).split(/\s+/).filter(Boolean);
-    // Det afsnit, hvor flest af ordene står.
-    let spot = row, best = 0;
-    for (const block of row.querySelectorAll('p, li, pre, h1, h2, h3, h4, td, blockquote')) {
-      const text = fold(block.textContent), score = words.reduce((n, w) => n + (text.includes(w) ? w.length : 0), 0);
-      if (score > best) { best = score; spot = block; }
-    }
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      const top = spot.getBoundingClientRect().top - box.getBoundingClientRect().top;
-      box.scrollTop += top - Math.max(84, (box.clientHeight - spot.offsetHeight) / 3);
-      const mark = spot === row ? row.querySelector('.msg-bubble') || row : spot;
-      mark.classList.add('flash');
-      setTimeout(() => mark.classList.remove('flash'), 2000);
-    }));
+  // Klassisk har et søgefelt i selve listen. Behold også fund på mappe, model og agent.
+  if (!document.documentElement.classList.contains('shell')) {
+    const field = $('chat-search-input');
+    let pending, last = {}; // sidste svar, så fundene ikke blinker, når listen tegnes igen
+    window.__threadSearch = (box, local, provider) => {
+      const q = field.value.trim();
+      clearTimeout(pending);
+      const draw = (all, waiting) => {
+        const results = all.filter((r) => provider === 'all' || (window.__chatState.chats.find((c) => c.id === r.id)?.by || r.provider).startsWith(provider));
+        const ids = new Set(results.map((r) => r.id));
+        const rows = [...results, ...local.filter((c) => !ids.has(c.id))];
+        box.replaceChildren(...rows.map((r) => {
+          const b = document.createElement('button'), item = chatItem(r, q);
+          b.type = 'button';
+          b.className = 'find-item';
+          b.innerHTML = item.html;
+          b.onclick = item.run;
+          return b;
+        }));
+        if (!rows.length) box.textContent = waiting ? 'Søger …' : 'Ingen fund';
+      };
+      draw(last.q === q ? last.results : [], last.q !== q);
+      pending = setTimeout(async () => {
+        const { results = [] } = await api(`/api/search?q=${encodeURIComponent(q)}`).catch(() => ({}));
+        if (field.value.trim() !== q || window.__chatState.filterProvider !== provider) return;
+        last = { q, results };
+        draw(results);
+      }, 120);
+      return true;
+    };
+    const btn = document.createElement('button');
+    btn.className = 'btn btn-ghost btn-sm';
+    btn.textContent = 'Find i samtalen';
+    btn.onclick = () => window.__find.open();
+    $('chat-export-btn').before(btn);
   }
 
   // ==================== Besked, når et svar er klar ====================

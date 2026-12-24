@@ -115,8 +115,8 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD curl -fsS http://127.0.0.1:8560/api/health || exit 1
 
 # The supervisor keeps the port open and runs the hub from a slot, so a new version can take over without downtime.
-# Docker creates the folder for test machines as root, so it is handed to the hub first. Without /vms nothing happens.
-ENTRYPOINT ["/usr/bin/tini", "-s", "--", "/bin/sh", "-c", "[ ! -d /vms ] || [ -w /vms ] || sudo -n chown $(id -u):$(id -g) /vms; exec /opt/ai-cli-hub/venv/bin/python -P /opt/ai-cli-hub/supervisor.py"]
+# On Linux, Docker creates missing bind-mount folders as root. Hand each folder (not its contents) to the hub user when not writable.
+ENTRYPOINT ["/usr/bin/tini", "-s", "--", "/bin/sh", "-c", "for d in /data \"$HOME\" /mnt/ai-workspace /workspace /vms; do [ ! -d \"$d\" ] || [ -w \"$d\" ] || sudo -n chown \"$(id -u):$(id -g)\" \"$d\" 2>/dev/null || true; done; exec /opt/ai-cli-hub/venv/bin/python -P /opt/ai-cli-hub/supervisor.py"]
 
 # Ikonet på Unraids Docker-side
 LABEL net.unraid.docker.icon="https://raw.githubusercontent.com/MRDonnii/ai-cli-hub/main/app/static/icon-512.png"

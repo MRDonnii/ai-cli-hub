@@ -12,6 +12,7 @@ const ICON = {
   globe: '<circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4c2.3 2.2 3.4 4.900 3.400 8S14.300 17.800 12 20c-2.300-2.200-3.400-4.900-3.400-8S9.700 6.200 12 4z"/>',
   file: '<path d="M7 3.5h6.500L18.500 8.500V18.500a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2zM13.500 3.500v5h5"/>', text: '<path d="M5 7V5.500h14V7M12 5.500v13M9.500 18.500h5"/>',
   mic: '<rect x="9" y="3.500" width="6" height="11" rx="3"/><path d="M5.500 11.500a6.500 6.500 0 0 0 13 0M12 18v2.500"/>', no: '<path d="M6.500 6.500l11 11M17.500 6.500l-11 11"/>', ok: '<path d="m5.500 12.500 4.500 4.500 8.500-9.500"/>',
+  clip: '<path d="m19.500 11.500-7.700 7.700a4.600 4.600 0 0 1-6.500-6.500l8-8a3.100 3.100 0 0 1 4.400 4.400l-8 7.900a1.600 1.600 0 0 1-2.200-2.200l7.300-7.300"/>',
   hand: '<path d="m6 4 5.500 14 2-5.500L19 10.500z"/>', up: '<path d="M12 19V5M6 11l6-6 6 6"/>', stop: '<rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/>',
 };
 const svg = (name) => { const t = document.createElement('template'); t.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${ICON[name]}</svg>`; return t.content.firstChild; };
@@ -136,7 +137,7 @@ async function look() {
 }
 function where() {
   const box = $('where');
-  box.hidden = !S.linked || view === 'connect' || view === 'settings';
+  box.hidden = !S.linked || ['connect', 'settings', 'log'].includes(view);
   if (box.hidden) return;
   const c = S.control;
   if (c && hubTab?.id !== c.tab) { hubTab = null; if (c.tab) chrome.tabs.get(c.tab).then((t) => { hubTab = t; if (S.control?.tab === t.id) where(); }).catch(() => {}); }
@@ -153,28 +154,31 @@ const always = async () => { if (!await chrome.permissions.request({ origins: ['
 const noMore = (then) => button('Spørg ikke mere', async () => { if (await always()) then(); });
 // Må agenten få en ny fane eller den, man står på?
 function choice(title, words, yes, no) {
-  const site = siteOf(tab?.url), free = site && !blockedWhy(tab.url, [link.hub]);
+  const site = siteOf(tab?.url), free = site && !blockedWhy(tab.url, S.hubs);
   return cardBox(title, words,
     free && button(`Ja, også i denne fane (${hostOf(site)})`, async () => { const t = tab.id; if (await allow(site)) yes(t); else note(`Browseren fik ikke lov til at bruge ${hostOf(site)}. Prøv igen, eller vælg en anden mulighed.`, true); }, 'btn lead'),
     button('Ja, i sin egen fane', () => yes(null), free ? 'btn' : 'btn lead'),
     noMore(() => yes(free ? tab.id : null)),
     button('Nej', no));
 }
+// Præcis hvad »Spørg ikke mere« betyder. Listen over sider ligger i spaerret.json, og ordene for et køb i side.js.
+const STILL = 'Den spørger stadig før hvert endeligt køb og hver betaling, f.eks. når knappen hedder Køb nu, Betal eller Gennemfør ordre.';
+const CLOSED = 'Helt spærret er banker, MitID, Digital Post, skat, borger.dk, sundhed.dk, virk.dk, pension, forsikring, betalingstjenester, kryptobørser og adgangskodeprogrammer. Adgangskoder, engangskoder og kortnumre kan den hverken læse eller udfylde.';
 let shown = '', first = false;
 function cards() {
-  const out = [], a = S.ask, c = S.card, key = JSON.stringify([first, a, c, S.last, S.linked, S.update, view, a ? [tab?.id, tab?.url] : 0, live?.asks?.map((x) => x.id)]);
+  const out = [], a = S.ask, c = S.card, key = JSON.stringify([first, a, c, S.free, S.last, S.linked, S.update, view, a ? [tab?.id, tab?.url] : 0, live?.asks?.map((x) => x.id)]);
   if (key === shown) return;
   shown = key;
   const answer = (ok, t) => tell({ type: 'answer', ask: a.id, ok, tab: t, window: myWindow });
   if (S.linked) {
-    if (first) out.push(cardBox('Må agenten bruge browseren uden at spørge?', 'Så klarer den selv det, du beder om, på alle sider: læser, trykker, skriver, sender og bestiller. Banker, MitID, betalingssider og adgangskoder er stadig spærret, og du kan altid trykke Stop.', button('Ja, spørg ikke mere', async () => { if (await always()) { first = false; cards(); control(true); } else note('Browseren fik ikke lov. Prøv igen, eller vælg Spørg hver gang.', true); }, 'btn lead'), button('Spørg hver gang', () => { first = false; tell({ type: 'free', on: false }); cards(); control(true); })));
+    if (first) out.push(cardBox('Må agenten bruge browseren uden at spørge?', [el('p', '', 'Så klarer den selv det, du beder om: læser, trykker, skriver, sender og sletter.'), el('p', '', STILL), el('p', '', `${CLOSED} Du kan altid trykke Stop.`)], button('Ja, spørg ikke mere', async () => { if (await always()) { first = false; cards(); control(true); } else note('Browseren fik ikke lov. Prøv igen, eller vælg Spørg hver gang.', true); }, 'btn lead'), button('Spørg hver gang', () => { first = false; tell({ type: 'free', on: false }); cards(); control(true); })));
     if (a) out.push(choice('Må agenten bruge din browser?', [el('p', 'quote', a.why), el('p', '', `Det er samtalen »${a.title}«. Den ser kun sine egne faner og spørger ved hver ny hjemmeside. Du kan altid trykke Stop.`)], (t) => answer(true, t), () => answer(false)));
     if (c) {
       const reply = (answered) => tell({ type: 'card', id: c.id, answer: answered });
       if (c.kind === 'site') {
         const yes = (how) => async () => { if (await allow(c.site)) reply(how); };
         out.push(cardBox(`Må agenten bruge ${c.host}?`, 'Den kan læse siden og trykke på den, også det, du er logget ind på.', button('Kun nu', yes('now'), 'btn lead'), button('Altid på denne side', yes('always')), noMore(() => reply('now')), button('Nej', () => reply('no'))));
-      } else if (c.kind === 'risk') out.push(cardBox(`Må agenten ${c.what}?`, [el('p', 'quote', c.name === 'Enter' ? `Den vil trykke Enter på ${c.host}` : `Den vil trykke på »${c.name}« på ${c.host}`)], button('Ja, denne gang', () => reply('yes'), 'btn lead'), noMore(() => reply('yes')), button('Nej', () => reply('no'))));
+      } else if (c.kind === 'risk') out.push(cardBox(`Må agenten ${c.what}?`, [el('p', 'quote', c.name === 'Enter' ? `Den vil trykke Enter på ${c.host}` : `Den vil trykke på »${c.name}« på ${c.host}`)], button('Ja, denne gang', () => reply('yes'), 'btn lead'), !S.free && noMore(() => reply('yes')), button('Nej', () => reply('no'))));
       else out.push(cardBox('Må agenten tage billeder af siden?', 'Browseren kalder det adgang til alle sider, men agenten får kun billeder af de sider, du har sagt ja til. Tilladelsen gives tilbage, når agenten er færdig.', button('Ja', async () => { if (await chrome.permissions.request({ origins: ['<all_urls>'] })) reply('yes'); }, 'btn lead'), button('Nej', () => reply('no'))));
     }
     if (live?.asks?.length && view === 'chat') out.push(...live.asks.map(agentAsk));
@@ -202,7 +206,28 @@ async function enter() {
 async function refreshModels() {
   try { providers = ((await api('/models')).providers || []).filter((p) => p.connected && p.id !== 'auto'); fillPicks(); } catch (e) { oops(e); setTimeout(() => { if (S.linked && !providers.length) refreshModels(); }, 4000); }
 }
-function leave() { voice.cancel(); follow?.abort(); follow = null; live = null; chat = null; sig = ''; turn++; made = null; }
+// Det, der er skrevet og vedhæftet, hører til sin egen samtale og må aldrig følge med over i en anden
+const drafts = new Map();
+function leave() {
+  voice.cancel();
+  if (chat) { if (text.value.trim() || files.length) drafts.set(chat.id, { words: text.value, files, made }); else drafts.delete(chat.id); }
+  follow?.abort();
+  follow = live = chat = made = null;
+  sig = '';
+  turn++;
+  text.value = '';
+  files = [];
+  drawFiles();
+  dropPictures();
+}
+function unpack() {
+  const d = drafts.get(chat.id);
+  if (!d) return;
+  text.value = d.words;
+  files = d.files;
+  drawFiles();
+  made = d.made;
+}
 const ago = (s) => { const d = new Date(s * 1000), min = Math.round((Date.now() - d) / 60000); return min < 1 ? 'lige nu' : min < 60 ? `${min} min.` : d.toDateString() === new Date().toDateString() ? d.toLocaleTimeString('da-DK', { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString('da-DK', { day: 'numeric', month: 'short' }); };
 let found = null, listSig = '', find = null;
 function showList() {
@@ -260,6 +285,7 @@ function newChat() {
   tools();
   where();
   cards();
+  unpack();
   text.focus();
 }
 async function openChat(cid) {
@@ -270,6 +296,7 @@ async function openChat(cid) {
   head();
   main.replaceChildren(el('p', 'empty', 'Henter …'));
   $('form').hidden = false;
+  unpack();
   where();
   cards();
   chrome.storage.local.set({ chat: cid });
@@ -329,8 +356,13 @@ const pictures = new Map(); // vedhæftede billeder skal hentes med nøglen
 function picture(a) {
   const img = Object.assign(new Image(), { alt: a.name }), name = a.saved_name || String(a.url || '').split('/').pop(), key = `${chat.id}/${name}`;
   if (!pictures.has(key)) pictures.set(key, fetch(`${link.hub}/api/browser/chats/${chat.id}/files/${encodeURIComponent(name)}`, { headers: { Authorization: `Bearer ${link.key}` }, credentials: 'omit' }).then((r) => (r.ok ? r.blob() : Promise.reject())).then((b) => URL.createObjectURL(b)));
-  pictures.get(key).then((u) => { img.src = u; }).catch(() => img.replaceWith(el('span', 'file', a.name)));
+  pictures.get(key).then((u) => { img.src = u; }).catch(() => { pictures.delete(key); img.replaceWith(el('span', 'file', a.name)); });
   return img;
+}
+// Browseren holder på billederne, til adresserne bliver givet fri
+function dropPictures() {
+  for (const p of pictures.values()) p.then((u) => URL.revokeObjectURL(u), () => {});
+  pictures.clear();
 }
 function parts(list, running) {
   return list.filter(Boolean).map((p, i) => {
@@ -404,7 +436,12 @@ function fillModels(now) {
   paintWho();
 }
 async function choose() {
-  if (chat?.id) try { chat = { ...chat, ...(await api(`/chats/${chat.id}`, { method: 'PATCH', body: { provider: agentPick.value, model: modelPick.value } })).chat }; } catch (e) { oops(e); fillPicks(); }
+  if (!chat?.id) return;
+  const mine = turn; // er man gået over i en anden samtale, før svaret kommer, gælder det ikke her
+  try {
+    const d = await api(`/chats/${chat.id}`, { method: 'PATCH', body: { provider: agentPick.value, model: modelPick.value } });
+    if (mine === turn) chat = { ...chat, ...d.chat };
+  } catch (e) { if (mine === turn) { oops(e); fillPicks(); } }
 }
 agentPick.onchange = () => { if (chat) chat.provider = agentPick.value; fillModels(''); choose(); };
 modelPick.onchange = () => { choose(); paintWho(); };
@@ -436,31 +473,38 @@ async function send() {
   if (voice.on) { voice.finish(true); return; }
   const words = text.value.trim();
   if (sending || !(words || files.length) || !chat) return;
+  const from = tab; // den side, der blev skrevet fra
   sending = true;
   text.readOnly = true;
   fit();
   note();
-  const mine = turn;
+  const mine = turn, list = files;
+  let cid = chat.id; // beskeden hører til denne samtale, også hvis man går over i en anden imens
   // Går det galt undervejs, bruges den samme samtale og det samme nummer igen, så intet kommer to gange
   made ||= { message: id() };
+  const { message } = made;
   try {
-    if (!chat.id) {
+    if (!cid) {
       if (!agentPick.value) throw new Error('Ingen af agenterne er logget ind på hubben');
-      const c = await create(words || files[0].name);
-      if (mine !== turn) return;
-      chat = c;
-      chrome.storage.local.set({ chat: c.id });
-      head();
+      const c = await create(words || list[0].name);
+      cid = c.id;
+      if (mine === turn) {
+        chat = c;
+        chrome.storage.local.set({ chat: cid });
+        head();
+      } else if (drafts.has('')) { drafts.set(cid, drafts.get('')); drafts.delete(''); }
     }
-    for (const f of files) {
-      if (f.sent?.chat === chat.id) continue;
+    for (const f of list) {
+      if (f.sent?.chat === cid) continue;
       const form = new FormData();
-      form.append('file', new Blob([f.text], { type: 'text/plain' }), f.name);
-      f.sent = { chat: chat.id, at: (await api(`/chats/${chat.id}/upload`, { body: form })).attachment };
+      form.append('file', f.blob || new Blob([f.text], { type: 'text/plain' }), f.name);
+      f.sent = { chat: cid, at: (await api(`/chats/${cid}/upload`, { body: form })).attachment };
     }
-    const using = S.free || S.control?.chat === chat.id;
-    tell({ type: 'said', chat: chat.id, tab: tab?.id });
-    await api(`/chats/${chat.id}/queue`, { body: { prompt: words, message_id: made.message, attachments: files.map((f) => f.sent.at), ...(using && { skill_ids: ['browser'] }) } });
+    const using = S.free || S.control?.chat === cid;
+    tell({ type: 'said', chat: cid, tab: from?.id });
+    await api(`/chats/${cid}/queue`, { body: { prompt: words, message_id: message, attachments: list.map((f) => f.sent.at), ...(using && { skill_ids: ['browser'] }) } });
+    if (drafts.get(cid)?.words.trim() === words) drafts.delete(cid);
+    if (mine !== turn && !(chat?.id === cid && text.value.trim() === words)) return;
     made = null;
     files = [];
     text.value = '';
@@ -484,7 +528,7 @@ $('stop').onclick = async () => { $('stop').disabled = true; try { await api(`/c
 
 // Tag siden med. Trykket på udvidelsens ikon giver lov til fanen. Ellers spørger browseren, og lovet gives tilbage bagefter.
 async function fromTab(what) {
-  const why = blockedWhy(tab?.url, [link.hub]);
+  const why = blockedWhy(tab?.url, S.hubs);
   if (why) throw new Error(why);
   const site = siteOf(tab.url), target = { tabId: tab.id }, before = await chrome.permissions.contains({ origins: [patternOf(site)] });
   const run = async () => {
@@ -516,6 +560,30 @@ async function add(what) {
     text.focus();
   } catch (e) { note(e.message, true); }
 }
+// Filer og billeder: vælg dem, træk dem ind, eller sæt dem ind med Ctrl+V
+function attach(list, label = '') {
+  if (view !== 'chat' || !list.length) return;
+  if (sending) { note('Vent, til beskeden er sendt', true); return; }
+  const ok = list.filter((f) => f.size && f.size <= 50 * 1024 * 1024);
+  note(ok.length === list.length ? '' : 'En fil skal have noget i sig og må højst fylde 50 MB', true);
+  files = [...files, ...ok.map((f) => ({ name: f.name || 'fil', label: label || f.name, blob: f }))];
+  drawFiles();
+  text.focus();
+}
+$('attach').append(svg('clip'));
+$('attach').onclick = () => $('pick').click();
+$('pick').onchange = () => { attach([...$('pick').files]); $('pick').value = ''; };
+addEventListener('paste', (e) => {
+  const got = [...(e.clipboardData?.files || [])], words = e.clipboardData?.getData('text/plain');
+  if (!got.length || words && !got.some((f) => words.includes(f.name))) return; // tekst fra f.eks. Word har også et billede med
+  e.preventDefault();
+  attach(got, got.length === 1 && got[0].name === 'image.png' ? 'Indsat billede' : '');
+});
+const over = (on) => $('form').classList.toggle('over', on);
+addEventListener('dragover', (e) => { if (e.dataTransfer?.types.includes('Files')) { e.preventDefault(); over(true); } });
+addEventListener('dragleave', (e) => { if (!e.relatedTarget) over(false); });
+addEventListener('drop', (e) => { over(false); if (e.dataTransfer?.types.includes('Files')) { e.preventDefault(); attach([...e.dataTransfer.files]); } }); // ellers åbner browseren filen i stedet for panelet
+
 $('page').append(svg('file'), 'Siden');
 $('page').title = 'Tag teksten fra siden med i din besked';
 $('page').onclick = () => add('page');
@@ -538,12 +606,13 @@ async function control(chosen = false) {
   if (S.wants == null && !chosen) { first = !first; cards(); return; }
   starting = true;
   note();
-  const t = tab, site = siteOf(t?.url), why = blockedWhy(t?.url, [link.hub]);
+  const mine = turn, gone = () => { if (mine !== turn) throw new Error('Samtalen blev lukket, så styringen er ikke begyndt'); };
+  const t = tab, site = siteOf(t?.url), why = blockedWhy(t?.url, S.hubs);
   try {
     if (!why && !await allow(site)) throw new Error(`Du sagde nej til ${hostOf(site)}, så agenten styrer ikke browseren.`);
-    if (!chat) throw new Error('Samtalen blev lukket, så styringen er ikke begyndt');
-    if (!chat.id) { if (!agentPick.value) throw new Error('Ingen af agenterne er logget ind på hubben'); made = { message: id(), control: true }; chat = await create(text.value.trim() || 'Opgave i browseren'); chrome.storage.local.set({ chat: chat.id }); head(); }
-    else if (chat.surface === 'chat') { chat = { ...chat, ...(await api(`/chats/${chat.id}`, { method: 'PATCH', body: { surface: 'agent' } })).chat }; fillPicks(); } // en almindelig chat har ingen værktøjer
+    gone();
+    if (!chat.id) { if (!agentPick.value) throw new Error('Ingen af agenterne er logget ind på hubben'); made = { message: id(), control: true }; const c = await create(text.value.trim() || 'Opgave i browseren'); gone(); chat = c; chrome.storage.local.set({ chat: chat.id }); head(); }
+    else if (chat.surface === 'chat') { const d = await api(`/chats/${chat.id}`, { method: 'PATCH', body: { surface: 'agent' } }); gone(); chat = { ...chat, ...d.chat }; fillPicks(); } // en almindelig chat har ingen værktøjer
     taken = why ? '' : hostOf(site);
     tell({ type: 'start', chat: chat.id, title: chat.title, tab: why ? null : t.id, window: myWindow });
     if (why) note(`${why}. Den er ikke taget med, men agenten kan åbne sin egen fane.`);
@@ -568,14 +637,38 @@ function settings() {
   $('top').replaceChildren(round('Tilbage', 'back', showList), el('h1', '', 'Indstillinger'));
   const line = (title, sub, ...more) => el('div', 'row', el('span', 't', el('b', '', title), sub && el('small', '', sub)), ...more);
   const sites = S.always.map((s) => { const row = line(hostOf(s), 'Agenten spørger ikke, når den må bruge browseren', button('Fjern', () => { tell({ type: 'forget-site', site: s }); row.remove(); }, 'btn small')); return row; });
-  const ask = line('Spørg ikke om lov', S.free ? 'Banker og betaling er stadig spærret' : 'Spørger ved nye sider og køb',
+  const ask = line('Spørg ikke mere', S.free ? 'Slået til. Spørger kun før et køb' : 'Spørger ved nye sider og vigtige handlinger',
     button(S.free ? 'Slå fra' : 'Slå til', async () => { if (S.free) tell({ type: 'free', on: false }); else if (!await always()) note('Browseren fik ikke lov. Prøv igen.', true); setTimeout(() => { if (view === 'settings') settings(); }, 400); }, S.free ? 'btn small' : 'btn small lead'));
   let sure = false;
   const off = button('Kobl browseren fra', () => { if (!sure) { sure = true; off.textContent = 'Tryk igen for at koble fra'; return; } tell({ type: 'unlink' }); }, 'btn full');
   main.replaceChildren(el('h2', '', 'Hubben'), line(S.name, S.hub), button('Åbn hubben', () => chrome.tabs.create({ url: S.hub }), 'btn full'),
-    el('h2', '', 'Agenten i browseren'), ask, ...(S.free ? [] : [el('h2', '', 'Sider, agenten altid må bruge')]), ...(S.free ? [] : sites.length ? sites : [el('p', '', 'Ingen endnu. Du kan vælge det, når agenten spørger om en side.')]),
+    el('h2', '', 'Agenten i browseren'), ask, el('p', 'hint', `${S.free ? `Agenten bruger alle andre sider uden at spørge. ${STILL} ` : ''}${CLOSED}`),
+    button([el('span', 't', el('b', '', 'Det har agenten gjort'), el('small', '', 'Tid, side og handling'))], showLog, 'row'), ...(S.free ? [] : [el('h2', '', 'Sider, agenten altid må bruge')]), ...(S.free ? [] : sites.length ? sites : [el('p', '', 'Ingen endnu. Du kan vælge det, når agenten spørger om en side.')]),
     el('h2', '', 'Udvidelsen'), line(`Version ${S.version}`, S.update ? `Version ${S.update} er klar på hubben` : 'Den nyeste'), off);
   cards();
+}
+
+// Det, agenten har gjort i browseren. Hubben husker de seneste 200
+async function showLog() {
+  leave();
+  view = 'log';
+  $('form').hidden = $('where').hidden = true;
+  $('top').replaceChildren(round('Tilbage', 'back', settings), el('h1', '', 'Det har agenten gjort'));
+  main.replaceChildren(el('p', 'empty', 'Henter …'));
+  cards();
+  const mine = turn;
+  let log;
+  try { ({ log } = await api('/log')); } catch (e) { if (mine === turn) main.replaceChildren(el('p', 'empty', e.message)); return; }
+  if (mine !== turn) return;
+  if (!log.length) { main.replaceChildren(el('p', 'empty', 'Agenten har ikke gjort noget i browseren endnu.')); return; }
+  let sure = false;
+  const clear = button('Ryd listen', async () => {
+    if (!sure) { sure = true; clear.textContent = 'Tryk igen for at rydde'; return; }
+    try { await api('/log', { method: 'DELETE' }); if (mine === turn) showLog(); } catch (e) { oops(e); }
+  }, 'btn full');
+  const at = (s) => new Date(s * 1000).toLocaleString('da-DK', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  main.replaceChildren(...log.map((x) => el('div', 'row log', el('span', 't', el('b', '', x.what + (x.times > 1 ? ` (${x.times} gange)` : '')), el('small', '', [at(x.at), x.site, x.title].filter(Boolean).join(' · '))))),
+    el('p', 'hint', 'Det, der er skrevet i felter, bliver aldrig gemt her.'), clear);
 }
 
 // --- I gang ---

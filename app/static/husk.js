@@ -115,6 +115,7 @@
     pushing = true;
     try {
       for (const [key, d] of Object.entries(drafts)) {
+        if (!loggedIn()) return;
         if (!d.dirty) continue;
         const res = await api(`/api/prefs/drafts/${key}`, { text: d.text, attachments: d.att || [], at: d.at, device }).catch((err) => {
           if (err.status !== 413) throw err;
@@ -182,9 +183,11 @@
     }
     if (retryAt && Date.now() > retryAt) push();
   }, 500);
+  window.addEventListener('aihub-login', push);
   window.addEventListener('online', () => { push(); pull(); });
   // Lukkes siden, inden teksten er sendt op, sendes den med det samme.
   const flush = () => {
+    if (!loggedIn()) return;
     capture();
     for (const [key, d] of Object.entries(drafts)) {
       if (d.dirty) api(`/api/prefs/drafts/${key}`, { text: d.text, attachments: d.att || [], at: d.at, device }, { keepalive: true }).catch(() => {});
@@ -213,6 +216,7 @@
       const data = await api('/api/prefs');
       learnClock(data.now);
       rev = data.rev;
+      window.__updateChannel?.(data.channel);
       picks = data.favorites;
       seen = data.seen;
       window.__takeUltracode?.(data.ultracode);

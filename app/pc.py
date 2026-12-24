@@ -50,7 +50,7 @@ def call(action: str, **args: Any) -> dict[str, Any]:
         raise Fail("pc virker kun for en agent, der arbejder i en samtale i AI CLI Hub")
     url = f"http://127.0.0.1:{os.environ.get('AI_HUB_PORT', '8560')}/api/styring/pc"
     body = json.dumps({"chat": chat, "action": action, "args": args}).encode()
-    ask = urllib.request.Request(url, body, {"Content-Type": "application/json"})
+    ask = urllib.request.Request(url, body, {"Content-Type": "application/json", "X-AI-Hub-Proof": os.environ.get("AI_HUB_PROOF", "")})
     try:
         # Uden om en eventuel proxy, som ville få kaldet til at ligne et udefra
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(ask, timeout=420) as r:

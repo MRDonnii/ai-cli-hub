@@ -280,7 +280,7 @@
       const failed = warnings(answer).length > 1;
       const more = last.interrupted && newest && !queue?.length && !resume ? '<button type="button" data-continue>Fortsæt</button>' : '';
       const foot = going ? '' : `<div class="msg-foot">${spark(false)}${copy ? `<button type="button" class="ic" data-copy aria-label="Kopiér svaret" title="Kopiér svaret">${COPY}</button>` : ''}${acts?.foot({ answer, newest, failed }) || ''}${more}<span>${esc(facts)}</span></div>${acts?.verdict(last.id) || ''}`;
-      out.push({ key, cls: `assistant${serif(last)}`, copy, msg: last, question, current, html: `${changed ? headHtml(by) : ''}<div class="msg-bubble">${think}${body}${strip}${going ? '' : window.__changes?.line(turn) || ''}</div>${acts?.pager(last.alts) || ''}${foot}` });
+      out.push({ key, cls: `assistant${serif(last)}`, copy, msg: last, turn, question, current, html: `${changed ? headHtml(by) : ''}<div class="msg-bubble">${think}${body}${strip}${going ? '' : window.__changes?.line(turn) || ''}</div>${acts?.pager(last.alts) || ''}${foot}` });
       shown = by.model || !shown ? by : { ...by, model: shown.model };
       i = end;
     }
@@ -295,8 +295,8 @@
         if (offer) out.push(offer);
         continue;
       }
-      const acts = `<div class="q-foot">${q.error ? `<span class="q-bad">Blev ikke sendt: ${esc(q.error)}</span>` : `<span>${q.now ? 'Sendes nu' : q.panel ? 'I kø til alle' : q.given && run ? 'Sendt. Claude læser den om lidt' : 'I kø'}</span>`}`
-        + `${(q.now && !q.error) || q.pending ? '' : `<button type="button" data-q="now"><svg class="q-play" aria-hidden="true" viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><path d="M7 4.5v15l12-7.500z"/></svg>${q.error ? 'Prøv igen' : q.given && run ? 'Stop og send nu' : 'Send nu'}</button><button type="button" data-q="edit">Ret</button><button type="button" data-q="drop">Fjern</button>`}</div>`;
+      const acts = `<div class="q-foot">${q.error ? `<span class="q-bad">Blev ikke sendt: ${esc(q.error)}</span>` : `<span>${q.pending ? 'Venter på forbindelse' : q.now ? 'Sendes nu' : q.panel ? 'I kø til alle' : q.given && run ? 'Sendt. Claude læser den om lidt' : 'I kø'}</span>`}`
+        + `${q.pending ? '<button type="button" data-q="remove">Fjern</button>' : q.now && !q.error ? '' : `<button type="button" data-q="now"><svg class="q-play" aria-hidden="true" viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><path d="M7 4.5v15l12-7.500z"/></svg>${q.error ? 'Prøv igen' : q.given && run ? 'Stop og send nu' : 'Send nu'}</button><button type="button" data-q="edit">Ret</button><button type="button" data-q="drop">Fjern</button>`}</div>`;
       out.push({ key: `u${q.id}`, cls: 'user queued', q: q.id, html: userHtml({ content: q.prompt, attachments: q.attachments }, acts) });
     }
     // Det nyeste svar har sine knapper fremme.

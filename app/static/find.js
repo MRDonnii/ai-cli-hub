@@ -12,11 +12,11 @@
   // Store og små bogstaver er ens. Længden må ikke ændre sig, for pladserne bruges i teksten.
   const fold = (s) => [...s].map((c) => { const l = c.toLowerCase(); return l.length === c.length ? l : c; }).join('').replace(/\u00a0|\n/g, ' ');
 
-  function scan() {
-    const q = fold(input.value);
+  function scan(scope = box, value = input.value) {
+    const q = fold(value);
     if (!q.trim()) return [];
     const blocks = new Map();
-    const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+    const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
     for (let n = walker.nextNode(); n; n = walker.nextNode()) {
       const p = n.parentElement;
       if (!n.data || p.closest(SKIP)) continue;
@@ -65,8 +65,15 @@
 
   // Folder det ud, som træffet ligger gemt i, og ruller det midt på skærmen.
   function show() {
-    let range = found[at];
-    if (!range) return;
+    if (!found[at]) return;
+    reveal(found[at], box, () => {
+      found = scan();
+      return found[at = Math.min(at, found.length - 1)];
+    });
+    paint();
+  }
+
+  function reveal(range, box, rescan) {
     const el = range.startContainer.parentElement;
     let opened = false;
     for (let d = el.closest('details'); d; d = d.parentElement.closest('details')) if (!d.open) { d.open = true; opened = true; }
@@ -80,7 +87,7 @@
       const more = long.querySelector('.more-text');
       if (more) { more.click(); opened = true; }
     }
-    if (opened) { found = scan(); range = found[at = Math.min(at, found.length - 1)]; if (!range) return paint(); }
+    if (opened && !(range = rescan())) return;
     window.__story?.letGo(); // et svar, der skrives, må ikke trække siden ned igen
     // Felter, der selv kan rulles (kode, arbejdstrin), rulles først.
     for (let n = range.startContainer.parentElement; n && n !== box; n = n.parentElement) {
@@ -91,10 +98,44 @@
     const r = range.getBoundingClientRect(), view = box.getBoundingClientRect();
     const bottom = Math.min(view.bottom, (window.visualViewport?.height || innerHeight)); // over tastaturet
     box.scrollTop += r.top + r.height / 2 - (view.top + bottom) / 2;
-    paint();
+  }
+
+  // Et svar kan være slået sammen med nabosvar eller være et andet forsøg på samme spørgsmål.
+  const contains = (row, msg) => (row?.turn || [row?.msg]).some((m) => m === msg || (msg.id && m?.id === msg.id));
+  function jump(hit) {
+    if (hit.id !== S.activeChatId) return;
+    const all = S.activeChat.messages, list = $('chat-messages');
+    const i = hit.message_id ? all.findIndex((m) => m.id === hit.message_id) : hit.message_index;
+    const msg = all[i];
+    if (!msg) return;
+    const locate = () => [...list.children].find((r) => contains(r.__row, msg));
+    if (!locate()) {
+      const of = msg.alt_of || all.slice(0, i + 1).findLast((m) => m.role === 'user' && !m.alt_of)?.id;
+      if (of && all.some((m) => m.alt_of === of)) window.__actions?.choose(of, msg.alt || '');
+      window.__showOlder(msg);
+    }
+    // Vent til siden og telefonens menu har fået deres størrelse.
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (hit.id !== S.activeChatId) return;
+      const row = locate();
+      if (!row) return;
+      const [a, b] = hit.marks?.[0] || [];
+      const word = b ? Array.from(hit.snippet).slice(a, b).join('') : '';
+      const first = () => scan(row, word)[0];
+      const range = first();
+      if (range) reveal(range, list, first);
+      else {
+        window.__story.letGo();
+        list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top - list.clientHeight / 3;
+      }
+      const mark = range?.startContainer.parentElement?.closest('p, li, pre, td, .msg-bubble') || row.querySelector('.msg-bubble') || row;
+      mark.classList.add('flash');
+      setTimeout(() => mark.classList.remove('flash'), 2000);
+    }));
   }
 
   function search() {
+    if (input.value.trim() && box.querySelector('.older-btn')) window.__showOlder();
     found = scan();
     // Begynd med det nederste træf, man kan se, eller det nærmeste ovenover.
     const bottom = box.getBoundingClientRect().bottom;
@@ -193,9 +234,17 @@
   }
 
   window.addEventListener('keydown', (e) => {
-    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f' && openable() && !document.querySelector('dialog[open]')) { e.preventDefault(); open(); }
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f' && openable() && !document.querySelector('dialog[open], .find:not(.hidden)')) {
+      if (bar) { close(); return; } // Andet tryk går til browserens egen søgning.
+      e.preventDefault();
+      open();
+    }
     else if (e.key === 'Escape' && bar) { e.preventDefault(); e.stopPropagation(); close(); }
   }, true);
 
-  window.__find = { open, close };
+  async function inChat(id) {
+    if (S.activeChatId !== id) await window.__openChat(id);
+    if (S.activeChatId === id) open();
+  }
+  window.__find = { open, close, jump, contains, inChat };
 })();

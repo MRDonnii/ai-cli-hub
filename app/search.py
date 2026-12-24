@@ -5,14 +5,15 @@ import asyncio
 import json
 import re
 import threading
+from bisect import bisect_right
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 
-from app import chat_manager
+from app import chat_manager, guests
 from app.auth import get_current_user
-from app.plain_text import clean, with_said
+from app.plain_text import clean
 
 LIMIT = 30
 AROUND = 40  # tegn før fundet i uddraget
@@ -57,9 +58,13 @@ def _read(path: Path) -> dict[str, Any]:
     chat = json.loads(path.read_text(encoding="utf-8"))
     messages = []
     for i, m in enumerate(chat.get("messages") or []):
-        text = " ".join(_MARKS.sub("", clean(with_said(m))).split())
-        if text:
-            messages.append((i, str(m.get("id") or ""), m.get("role", ""), text, fold(text)))
+        # Indskud under et svar er brugerens egne ord og har deres eget tidspunkt.
+        parts = m.get("parts") or []
+        for part in parts if any(p.get("t") == "said" for p in parts) else (m,):
+            text = " ".join(_MARKS.sub("", clean(str(part.get("content") or part.get("text") or ""))).split())
+            if text:
+                role = "user" if part.get("t") == "said" else m.get("role", "")
+                messages.append((i, str(m.get("id") or ""), role, text, fold(text), part.get("at") or m.get("created_at")))
     title = str(chat.get("title") or "Ny opgave")
     return {
         "id": chat["id"], "title": title, "folded": fold(title), "messages": messages, "hidden": bool(chat.get("sync_hidden")),
@@ -88,11 +93,14 @@ def refresh() -> list[dict[str, Any]]:
         return [chat for _, chat in _index.values() if not chat["hidden"] or chat["deleted"]]
 
 
-def search(query: str) -> list[dict[str, Any]]:
+def search(query: str, request: Request | None = None) -> list[dict[str, Any]]:
     words = fold(query[:200]).split()[:8]
     if not words:
         return []
-    hits = [c for c in refresh() if not c["deleted"] and all(w in c["text"] for w in words)]
+    chats = refresh()
+    if request is not None:
+        chats = guests.may_see(request, chats)
+    hits = [c for c in chats if not c["deleted"] and all(w in c["text"] for w in words)]
     # Først dem, hvor alle ord står i titlen, og ellers de nyeste.
     hits.sort(key=lambda c: (all(w in c["folded"] for w in words), c["updated_at"]), reverse=True)
     out = []
@@ -102,12 +110,17 @@ def search(query: str) -> list[dict[str, Any]]:
         item |= {"archived": bool(c["archived"]), "title_marks": _ranges(c["title"], words), "count": len(found)}
         if found:
             # Beskeden med flest af ordene, og ellers den nyeste.
-            i, mid, role, text, _ = max(found, key=lambda m: (sum(w in m[4] for w in words), m[0]))
-            start = max(0, _ranges(text, words)[0][0] - AROUND)
+            i, mid, role, text, folded, at = max(found, key=lambda m: (sum(w in m[4] for w in words), m[0]))
+            pos = min(folded.index(w) for w in words if w in folded)
+            # Fx ø bliver til to tegn. Find kun starten, og beregn markeringer i selve uddraget.
+            if len(folded) != len(text):
+                pos = bisect_right(range(pos + 1), pos, key=lambda n: len(fold(text[:n]))) - 1
+            start = max(0, pos - AROUND)
             if start:
-                start = text.rfind(" ", 0, start) + 1
-            snippet = ("… " if start else "") + text[start:start + LENGTH] + (" …" if start + LENGTH < len(text) else "")
-            item |= {"message_id": mid, "message_index": i, "role": role, "snippet": snippet, "marks": _ranges(snippet, words)}
+                start = max(start, text.find(" ", start, pos) + 1)  # helst fra et helt ord
+            end = start + max(LENGTH, AROUND + max(map(len, words)))
+            snippet = ("… " if start else "") + text[start:end] + (" …" if end < len(text) else "")
+            item |= {"message_id": mid, "message_index": i, "message_at": at, "role": role, "snippet": snippet, "marks": _ranges(snippet, words)}
         out.append(item)
     return out
 
@@ -116,5 +129,5 @@ router = APIRouter()
 
 
 @router.get("/api/search")
-async def api_search(q: str = "", _user: str = Depends(get_current_user)):
-    return {"results": await asyncio.to_thread(search, q)}
+async def api_search(request: Request, q: str = "", _user: str = Depends(get_current_user)):
+    return {"results": await asyncio.to_thread(search, q, request)}

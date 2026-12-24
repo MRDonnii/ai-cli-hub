@@ -26,8 +26,10 @@ _leaving = False
 _old = ""
 _client: httpx.AsyncClient | None = None
 _elsewhere: dict[str, dict[str, Any]] = {}  # samtaler, den gamle udgave stadig svarer i
+_proofs = True  # kender den gamle udgave agenternes bevis (styring.py)
 _behind: dict[str, int] = {}  # samtaler, hvor noget stadig arbejder i baggrunden hos den gamle, og hvor mange opgaver
-_CHAT = re.compile(r"^/api/chats/([^/]+)(/.*)?$")
+GUEST = "x-aihub-guest"  # på den private socket: gæsten bag kaldet. Kun hubben selv sætter den
+_CHAT = re.compile(r"^/api/(?:browser/)?chats/([^/]+)(/.*)?$")
 
 
 def is_active() -> bool:
@@ -60,6 +62,11 @@ def resting() -> bool:
 
 def runs_elsewhere() -> dict[str, dict[str, Any]]:
     return _elsewhere
+
+
+def without_proof(chat_id: str) -> bool:
+    """En agent, som en udgave fra før beviset satte i gang, må arbejde færdig uden. Kun så længe den udgave selv siger, at den er i gang."""
+    return bool(_client) and not _proofs and (chat_id in _elsewhere or chat_id in _behind)
 
 
 def behind_elsewhere() -> dict[str, int]:
@@ -102,13 +109,14 @@ def still_running() -> str:
 
 async def refresh() -> bool | None:
     """Spørger den gamle, hvilke svar den er i gang med. False, når den er lukket. None, når den ikke svarer lige nu."""
-    global _elsewhere, _behind, _client, _old
+    global _elsewhere, _behind, _client, _old, _proofs
     if not _client:
         return False
     try:
         res = await _client.get("/_handover/runs", timeout=5)
         got = res.json()
         _elsewhere, _behind = {r["chat_id"]: r for r in got["runs"]}, got.get("behind") or {}
+        _proofs = bool(got.get("proofs"))
         return True
     except httpx.ConnectError:
         _elsewhere, _behind, _client, _old = {}, {}, None, ""
@@ -132,13 +140,13 @@ async def watch() -> None:
         await asyncio.sleep(1)
 
 
-async def send(chat_id: str, body: dict[str, Any]) -> AsyncGenerator[str, None]:
+async def send(chat_id: str, body: dict[str, Any], guest: str = "") -> AsyncGenerator[str, None]:
     """Sender en besked fra køen til den gamle udgave, der har samtalens agenter i gang. Giver ikke noget, når den er lukket."""
     await refresh()  # er agenterne lige blevet færdige, svarer denne udgave selv om lidt
     if not _client or chat_id not in _behind or chat_id in _elsewhere:
         return
     try:
-        async with _client.stream("POST", f"/api/chats/{quote(chat_id)}/message", json=body) as res:
+        async with _client.stream("POST", f"/api/chats/{quote(chat_id)}/message", json=body, headers={GUEST: guest} if guest else None) as res:
             if res.status_code != 200:
                 return
             async for line in res.aiter_lines():
@@ -181,7 +189,11 @@ class Relay:
     async def _allowed(scope: dict[str, Any]) -> bool:
         from fastapi import HTTPException, Request
 
-        from app.auth import get_current_user
+        from app.auth import get_current_user, page_allowed
+        if not page_allowed(scope):
+            return False
+        if scope["path"].startswith("/api/browser/"):  # udvidelsen har sin egen nøgle, som også følger med videre
+            from app.browser_link import _browser as get_current_user
         try:
             await asyncio.to_thread(get_current_user, Request(scope))
             return True
@@ -208,7 +220,9 @@ class Relay:
     async def _forward(self, scope: dict[str, Any], body: bytes, receive: Any, send: Any) -> None:
         if not _client:  # lukkede, mens beskeden blev læst
             raise httpx.ConnectError("den gamle udgave er lukket")
-        keep = [(k, v) for k, v in scope["headers"] if k in (b"content-type", b"accept")]
+        keep = [(k, v) for k, v in scope["headers"] if k in (b"content-type", b"accept") or k == b"authorization" and scope["path"].startswith("/api/browser/")]
+        if guest := scope.get("aihub_guest"):  # gæstefilteret har allerede tjekket kaldet og skåret det til
+            keep.append((GUEST.encode(), guest["id"].encode()))
         url = quote(scope["path"], safe="/%:@") + (f"?{scope['query_string'].decode('latin-1')}" if scope.get("query_string") else "")
         req = _client.build_request(scope["method"], url, headers=keep, content=body)
         res = await _client.send(req, stream=True)
@@ -251,11 +265,15 @@ class Private:
 
             first = working()  # et svar kan blive færdigt imens. Samtalen må ikke se ledig ud, når dens agenter fortsætter
             runs = await asyncio.to_thread(get_active_runs_summary, False)
-            data = json.dumps({"runs": runs, "behind": {**first, **working()}}).encode()
+            data = json.dumps({"runs": runs, "behind": {**first, **working()}, "proofs": True}).encode()
             await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"application/json")]})
             await send({"type": "http.response.body", "body": data})
             return
-        await self.app({**scope, RELAY_FLAG: True}, receive, send)
+        scope = {**scope, RELAY_FLAG: True}
+        if gid := dict(scope.get("headers") or ()).get(GUEST.encode(), b"").decode():
+            from app import guests
+            scope[guests.SCOPE_KEY] = guests.known(gid)
+        await self.app(scope, receive, send)
 
 
 # --- Vagten ---

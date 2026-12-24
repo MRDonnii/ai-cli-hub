@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 
 from app import machines_manager as mm
 from app import container_looks, handover, test_setup, vms
-from app.auth import _own_page, get_current_user, get_ws_user
+from app.auth import get_current_user, get_ws_user, open_line
 from app.session_manager import create_session
 
 router = APIRouter()
@@ -279,20 +279,21 @@ async def api_vm_type(mid: str, name: str, body: TypeBody, _user: str = Depends(
 async def ws_vm(websocket: WebSocket, mid: str, name: str, idle: int = 0):
     """`idle`: sekunder, siden nogen rørte skærmen. En skærm, der forbinder igen af sig selv, starter ikke forfra."""
     """Skærmen: rå VNC mellem siden og testmaskinens container."""
-    if not await asyncio.to_thread(get_ws_user, websocket) or not _own_page(websocket.headers):
-        await websocket.close(code=4401)
-        return
-    try:
-        cmd = await asyncio.to_thread(vms.relay_command, mid, name, 5900)
-        use = await asyncio.to_thread(vms.Use, mid, name, idle > vms.FORGOTTEN)
-    except (KeyError, ValueError, RuntimeError, OSError):
-        await websocket.close(code=4404)
-        return
-    with use:
-        await _screen(websocket, cmd, use, max(0, idle))
+    with open_line(websocket) as gone:
+        if not await asyncio.to_thread(get_ws_user, websocket):
+            await websocket.close(code=4401)
+            return
+        try:
+            cmd = await asyncio.to_thread(vms.relay_command, mid, name, 5900)
+            use = await asyncio.to_thread(vms.Use, mid, name, idle > vms.FORGOTTEN)
+        except (KeyError, ValueError, RuntimeError, OSError):
+            await websocket.close(code=4404)
+            return
+        with use:
+            await _screen(websocket, cmd, use, max(0, idle), gone)
 
 
-async def _screen(websocket: WebSocket, cmd: list[str], use: vms.Use, idle: int) -> None:
+async def _screen(websocket: WebSocket, cmd: list[str], use: vms.Use, idle: int, gone: asyncio.Event) -> None:
     await websocket.accept(subprotocol="binary" if "binary" in websocket.scope.get("subprotocols", []) else None)
     proc = await asyncio.create_subprocess_exec(*cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                                                 stderr=asyncio.subprocess.DEVNULL, start_new_session=True)
@@ -323,7 +324,7 @@ async def _screen(websocket: WebSocket, cmd: list[str], use: vms.Use, idle: int)
                 proc.stdin.write(message["bytes"])
                 await proc.stdin.drain()
 
-    tasks = [asyncio.create_task(job()) for job in (to_browser, from_browser, forget)]
+    tasks = [asyncio.create_task(job()) for job in (to_browser, from_browser, forget, gone.wait)]
     try:
         await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     finally:
@@ -336,6 +337,6 @@ async def _screen(websocket: WebSocket, cmd: list[str], use: vms.Use, idle: int)
         except asyncio.TimeoutError:
             await asyncio.to_thread(mm.kill_session, proc.pid)
         try:
-            await websocket.close(code=1011, reason="Skærmen svarer ikke")
+            await websocket.close(code=4401 if gone.is_set() else 1011, reason="Der er logget ud" if gone.is_set() else "Skærmen svarer ikke")
         except RuntimeError:
             pass  # siden er allerede lukket

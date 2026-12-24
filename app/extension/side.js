@@ -65,7 +65,8 @@
       && !el.querySelector('a[href], button, input, select, textarea, [role="button"]')) return 'knap';
     return '';
   }
-  const signature = (el) => [kindOf(el), nameOf(el).replace(/\d+/g, '#').slice(0, 80), el.href ? new URL(el.href, location.href).origin + new URL(el.href, location.href).pathname : ''].join('|');
+  const goes = (el) => { try { return new URL(el.href, location.href); } catch { return null; } }; // et ødelagt link må ikke vælte hele siden
+  const signature = (el) => { const to = el.href && goes(el); return [kindOf(el), nameOf(el).replace(/\d+/g, '#').slice(0, 80), to ? to.origin + to.pathname : ''].join('|'); };
 
   function visible(el) {
     const s = getComputedStyle(el);
@@ -173,13 +174,33 @@
   // --- Hvornår skal brugeren spørges ---
   const word = (w) => new RegExp(`(?<![\\p{L}\\p{N}])(?:${w})(?!\\p{L})`, 'iu');
   const RISK = [
-    ['købe eller betale', word('køb|købe|køb nu|bestil\\p{L}*|betal\\p{L}*|til betaling|til kassen|gå til kassen|gennemfør\\p{L}*|afgiv bud|byd|buy|buy now|purchase|order|place order|pay|pay now|checkout|check out|donér|donate|abonn\\p{L}*|subscribe|overfør\\p{L}*|transfer|start prøveperiode|start (free )?trial|opgrader|upgrade')],
+    ['gå videre med et køb', word('køb|købe|køb nu|bestil\\p{L}*|betal\\p{L}*|til betaling|til kassen|gå til kassen|gennemfør\\p{L}*|afgiv bud|byd|buy|buy now|purchase|order|place order|pay|pay now|checkout|check out|donér|donate|abonn\\p{L}*|subscribe|overfør\\p{L}*|transfer|start prøveperiode|start (free )?trial|opgrader|upgrade')],
     ['slette noget', word('slet\\p{L}*|fjern\\p{L}*|kassér|tøm|ryd|nulstil|annull?[eé]r|opsig\\p{L}*|afmeld\\p{L}*|delete|remove|discard|erase|empty|reset|cancel (order|subscription|booking)|unsubscribe|close account')],
     ['sende noget', word('send|sende|send nu|afsend|indsend|svar alle|udgiv\\p{L}*|publicer|offentliggør|del|slå op|post|tweet|submit|reply|reply all|publish|share|forward|videresend|kommentér|comment|invitér|invite')],
     ['give et ja på dine vegne', word('bekræft\\p{L}*|godkend\\p{L}*|underskriv\\p{L}*|tilmeld\\p{L}*|tillad|jeg accepterer|accepter (vilkår|betingelser)\\p{L}*|confirm|approve|sign|agree|i agree|authorize|allow|accept (terms|invitation)|merge|deploy|opret|opret konto|create account|sign up|register')],
     ['logge ind eller ud', word('log ?ind|login|log ?ud|logout|sign ?in|sign ?out|log ?in|log ?out|fortsæt med (google|apple|facebook|microsoft)|continue with (google|apple|facebook|microsoft)')],
   ];
-  const PATHS = [['slette noget', /(delete|remove|slet|destroy)(?![a-z])/i], ['logge ind eller ud', /(logout|signout|log-?ud|sign-?out)(?![a-z])/i], ['købe eller betale', /(checkout|purchase|betaling)(?![a-z])/i], ['give et ja på dine vegne', /(unsubscribe|afmeld|confirm|approve|verify)(?![a-z])/i]];
+  const PATHS = [['slette noget', /(delete|remove|slet|destroy)(?![a-z])/i], ['logge ind eller ud', /(logout|signout|log-?ud|sign-?out)(?![a-z])/i], ['gå videre med et køb', /(checkout|purchase|betaling)(?![a-z])/i], ['give et ja på dine vegne', /(unsubscribe|afmeld|confirm|approve|verify)(?![a-z])/i]];
+  // Et endeligt køb eller en betaling. Det skal brugeren altid selv sige ja til, også når der ellers ikke spørges (se confirmRisk i baggrund.js).
+  // Vejen derhen, f.eks. kurven, kassen og »Mine ordrer«, er ikke et køb.
+  const BUY = 'købe eller betale';
+  const DEAL = '(?:ordren?|køb(?:et)?|bestilling(?:en)?|betaling(?:en)?|reservation(?:en)?|booking(?:en)?|abonnement(?:et)?|order|purchase|payment|booking|reservation|subscription)';
+  const ONWARD = word(`(?:gå |fortsæt |videre )*til (?:kassen|kurven|betaling(?:en)?|bestilling(?:en)?)|(?:go |proceed |continue )*to (?:the )?(?:cart|basket|checkout|payment)|køb og salg|(?:betal|pay) (?:senere|later)|pay(?:ment)? history|transfer (?:files?|data|ownership)|overfør (?:filer?|data|billeder)`);
+  // Så klare ord, at også et link til en anden side tæller
+  const NOW = word(`(?:gennemfør|afgiv|send|bekræft|godkend|fuldfør|afslut|placer|tegn|køb|place|submit|complete|confirm|finish|buy|approve|authorize) (?:\\p{L}+ ){0,2}${DEAL}|(?:køb|betal|bestil|overfør|order|buy|pay|donate|donér) (?:nu|now)|(?:bestil|køb|order|buy|godkend|bekræft|confirm|approve) (?:og|and) (?:betal|pay)|jetzt (?:kaufen|bezahlen)|(?:zahlungspflichtig|kostenpflichtig) bestellen|slutför köp(?:et)?|fullfør kjøp(?:et)?|köp nu|kjøp nå`);
+  const FINAL = word('køb|købe|betal|betale|bestil|bestille|afgiv bud|byd|overfør|donér|buy|purchase|pay|donate|transfer|start (?:\\p{L}+ )?(?:prøveperioden?|trial)|köp|kjøp|betala|kaufen|bezahlen|acheter|payer|comprar|pagar');
+  // Ord, der bruges til alt muligt. De er kun et køb, når der står en pris ved siden af, eller siden er en kasse
+  const MAYBE = word('abonn[eé]r|subscribe|opgrader|upgrade|gennemfør|fuldfør|bekræft|godkend|confirm|complete|approve|authorize|order');
+  const PRICE = /(?:(?<!\p{L})(?:kr|dkk|sek|nok|usd|eur|gbp)\.?|[€$£])\s?\d|\d\s?(?:(?:kr|dkk|sek|nok|usd|eur|gbp)(?!\p{L})|,-|[€$£])/iu;
+  function buys(own, name, link) {
+    if (!/^(knap|link|menupunkt|)$/.test(kindOf(own))) return false; // et felt eller et valg køber ikke noget i sig selv
+    const said = name.replace(ONWARD, ' '), to = link && goes(own);
+    if (link && said.trim().length > 40) return false;
+    if (NOW.test(said)) return true;
+    if (to && /^https?:$/.test(to.protocol) && to.href.split('#')[0] !== location.href.split('#')[0]) return false; // et link til den næste side
+    return FINAL.test(said) || MAYBE.test(said) && (/(checkout|kassen?|betaling|payment|pay)(?![a-z])/i.test(location.pathname) || PRICE.test(`${name} ${own.closest('form, dialog, [role="dialog"], [role="alertdialog"]')?.innerText.slice(0, 20000) || ''}`));
+  }
+  const sender = (form) => [...form.elements].find((f) => /^(submit|image)$/.test(f.type) && /^(BUTTON|INPUT)$/.test(f.tagName)); // den, Enter trykker på
   function formRisk(form) {
     if (!form) return '';
     const fields = [...form.elements];
@@ -192,8 +213,9 @@
     const name = `${nameOf(own)} ${/^(button|submit|reset|image)$/.test(own.type || '') ? own.value || '' : ''} ${own.title || ''}`;
     const link = own.tagName === 'A' && own.hasAttribute('href');
     if (link && own.hasAttribute('download')) return 'hente en fil';
+    if (buys(own, name, link)) return BUY;
     if (!link || name.trim().length <= 40) for (const [what, re] of RISK) if (re.test(name)) return what;
-    if (link) for (const [what, re] of PATHS) if (re.test(new URL(own.href, location.href).pathname)) return what;
+    if (link) for (const [what, re] of PATHS) if (re.test(goes(own)?.pathname || '')) return what;
     const submits = (own.tagName === 'BUTTON' && own.type === 'submit') || (own.tagName === 'INPUT' && /^(submit|image)$/.test(own.type));
     if (submits && own.form) return formRisk(own.form);
     // En knap uden navn, lige efter at agenten har skrevet noget, er tit den, der sender
@@ -203,7 +225,7 @@
   function check(nr) {
     const el = element(nr);
     if (secret(el)) throw new Error('Feltet er til en adgangskode, en kode eller et kort. Bed brugeren om selv at udfylde det.');
-    return { name: mask(nameOf(el)) || 'en knap uden navn', risk: riskOf(el), href: el.tagName === 'A' && el.hasAttribute('href') && /^https?:/.test(el.href) ? el.href : '' };
+    return { name: mask(nameOf(el)) || 'en knap uden navn', risk: riskOf(el), kind: kindOf(el), href: el.tagName === 'A' && el.hasAttribute('href') && /^https?:/.test(el.href) ? el.href : '' };
   }
 
   // --- Gør ---
@@ -334,7 +356,9 @@
     return el;
   }
   // Tasten rammer det, markøren står i, også inde i en ramme på siden
-  function keyRisk({ key, with: held = [] }) {
+  const small = (a) => ({ key: String(a.key || '').toLowerCase(), with: (a.with || []).map((h) => String(h).toLowerCase()) });
+  function keyRisk(a) {
+    const { key, with: held } = small(a);
     const el = focused();
     if (held.some((h) => /^(ctrl|meta|cmd)$/.test(h)) && /^[cvx]$/.test(key)) throw new Error('Udklipsholderen er brugerens egen. Skriv teksten med browser type.');
     if (/^(IFRAME|FRAME|OBJECT|EMBED)$/.test(el.tagName) && !insideOf(el) && !/^(tab|esc|escape)$/.test(key)) throw new Error('Markøren står i en ramme fra et andet sted, som du ikke må skrive i');
@@ -344,12 +368,16 @@
     if (kind === 'filvælger') throw new Error('Filer skal brugeren selv vælge');
     if ((key === 'space' ? /^(knap|link|menupunkt|fane|punkt|valgmulighed|afkrydsning|kontakt|valg)$/ : /^(knap|link|menupunkt|fane|punkt|valgmulighed)$/).test(kind)) return { risk: riskOf(el), name: nameOf(el) || 'en knap uden navn', href: key === 'enter' && el.tagName === 'A' && /^https?:/.test(el.href) ? el.href : '' };
     if (key === 'space') return { risk: '', name: '' };
-    if (el.form) return { risk: formRisk(el.form), name: 'Enter' };
+    if (el.form) {
+      const go = sender(el.form), buy = go && riskOf(go) === BUY;
+      return { risk: buy ? BUY : formRisk(el.form), name: buy ? nameOf(go) : 'Enter' };
+    }
     return { risk: (el.tagName === 'TEXTAREA' || el.isContentEditable) && (el.value || el.innerText || '').trim() ? 'sende noget' : '', name: 'Enter' };
   }
   // Gør klar til tasten og giver browseren det, der skal trykkes. was: det, brugeren blev spurgt om
-  function key(a, was) {
-    const is = keyRisk(a), held = a.with || [], k = NAMES[a.key] || a.key, ctrl = held.includes('ctrl'), meta = held.some((h) => h === 'meta' || h === 'cmd'), alt = held.includes('alt'), shift = held.includes('shift');
+  function key(given, was) {
+    const a = small(given);
+    const is = keyRisk(a), held = a.with, k = NAMES[a.key] || a.key, ctrl = held.includes('ctrl'), meta = held.some((h) => h === 'meta' || h === 'cmd'), alt = held.includes('alt'), shift = held.includes('shift');
     if (is.risk && (is.risk !== was.risk || is.name !== was.name)) throw new Error('Siden ændrede sig imens, så der blev ikke trykket. Læs den igen.');
     mine(true);
     const one = k.length === 1 && k !== ' ', out = one && shift ? k.toUpperCase() : k;
@@ -493,7 +521,8 @@
     return { ok: true, count: boxes.length, width: innerWidth };
   }
 
-  const isHub = () => document.querySelector('meta[name="apple-mobile-web-app-title"]')?.content === 'AI CLI Hub';
+  // Alt, hubben svarer med, har et mærke (HubMark i browser_link.py), så den kendes på alle sine sider og adresser. Ældre hubber kendes på forsiden.
+  const isHub = () => performance.getEntriesByType('navigation')[0]?.serverTiming?.some((t) => t.name === 'ai-cli-hub') || document.querySelector('meta[name="apple-mobile-web-app-title"]')?.content === 'AI CLI Hub';
   const DO = { back: () => { if (history.length < 2) throw new Error('Der er ingen side at gå tilbage til'); setTimeout(() => history.back(), 0); return {}; }, read, check, aim, mine, type, ready, typed: typedIn, key, keyRisk, scroll, hasText, frame, covered, here, selection: () => ({ text: mask(String(getSelection())).slice(0, 20000), ...here() }), page: () => ({ text: mask(lines(document.body).join('\n')).replace(/^\[\d+\] /gm, '').slice(0, 200_000), ...here() }) };
   // site: den side, brugeren har sagt ja til. Er fanen nået videre imens, sker der ingenting.
   globalThis.__aihub = async (site, what, ...given) => {

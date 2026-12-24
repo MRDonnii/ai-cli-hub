@@ -3,7 +3,7 @@
 (() => {
   const APP = window.__AIHUB_APP, $ = (id) => document.getElementById(id);
   const main = document.querySelector('main'), box = $('box'), menu = $('menu');
-  const KEY = 'aihub_bakke', CHANNEL = 'beta', RELOAD = 'reload'; // samme udgaver, som siden Opdateringer begynder med
+  const KEY = 'aihub_bakke', RELOAD = 'reload';
   const PROGRAM = { claude: 'Claude', codex: 'ChatGPT', agy: 'Gemini' };
   const ICON = {
     edit: '<path d="m4.5 19.5 1-4L16 5l3 3L8.5 18.5z"/>',
@@ -243,7 +243,7 @@
     try { localStorage.setItem(KEY, JSON.stringify(usage)); } catch {}
   });
   const getWork = part('work', () => '/api/working', (d) => { work = d; });
-  const getHub = part('hub', () => `/api/hub/update?refresh=${force}&channel=${CHANNEL}`, seenHub);
+  const getHub = part('hub', () => `/api/hub/update?refresh=${force}`, seenHub);
   const askClis = part('clis', () => `/api/clis?refresh=${force}`, (d) => { clis = d.clis || []; });
   async function getClis() {
     await askClis();
@@ -281,7 +281,7 @@
   // Hubben kan være opdateret et andet sted fra, siden linjen blev tegnet. Serveren siger ikke nej til at gøre det igen.
   async function stillNew() {
     try {
-      if (seenHub(await api(`/api/hub/update?refresh=false&channel=${CHANNEL}`))) return false;
+      if (seenHub(await api(`/api/hub/update?refresh=false`))) return false;
     } catch (e) { cannot(e); return false; }
     return !hubBusy() && hub.update_available && !hub.fetch_error;
   }
@@ -301,7 +301,7 @@
   async function sendHub(policy) {
     question = '';
     try {
-      const res = await api('/api/hub/update', { source: 'auto', channel: CHANNEL, restart_policy: policy });
+      const res = await api('/api/hub/update', { source: 'auto', channel: hub.channel, restart_policy: policy });
       Object.assign(hub, { job: res.job, active_agents: res.active_agents || [] });
       if (res.blocked) question = 'agents'; else follow();
     } catch (e) { cannot(e); }

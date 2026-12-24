@@ -16,6 +16,7 @@ import signal
 import socket
 import subprocess
 import tempfile
+import threading
 import time
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
@@ -371,6 +372,8 @@ def start(name: str) -> None:
                                     env={"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/tmp", "LANG": "C.UTF-8", "LD_PRELOAD": str(GUARD),
                                          **({"TZ": os.environ["TZ"]} if os.environ.get("TZ") else {})})
         info = {"pid": proc.pid, "started": _born(proc.pid)}
+        # Nogen skal tage imod den, når den slukkes. Ellers bliver den stående som en død proces i hubben.
+        threading.Thread(target=proc.wait, daemon=True).start()
         _write_info(name, info)
         try:  # mangler serveren hukommelse, er det testmaskinen, der må gå, og ikke hubben
             Path(f"/proc/{proc.pid}/oom_score_adj").write_text("800")

@@ -10,7 +10,7 @@ from typing import Any
 from app import claude_live, handover, raad, resume
 from app.chat_manager import CHAT_LOCK, active_here, cancel_and_wait, is_running, list_chats, load_chat, save_changes, slip_in
 
-FIELDS = ("prompt", "provider", "model", "effort", "mode", "surface", "cwd", "skill_ids", "attachments", "spoken", "pick", "panel")
+FIELDS = ("prompt", "provider", "model", "effort", "mode", "surface", "cwd", "skill_ids", "attachments", "spoken", "pick", "panel", "variant", "guest")
 MAX = 50
 _sending: dict[str, asyncio.Task[None]] = {}  # på vej til agenten. Når svaret er i gang, er samtalen her ikke mere
 _tasks: set[asyncio.Task[None]] = set()
@@ -105,7 +105,8 @@ async def send_now(chat_id: str, message_id: str) -> bool:
         chat = load_chat(chat_id) or {}
         if busy_in_app(chat, await asyncio.to_thread(claude_live.working_elsewhere)):
             # En Claude, hubben ikke selv har startet, kan den ikke stoppe. Beskeden bliver stående og sendes bagefter.
-            save_changes(chat_id, {"queue": [{**q, "now": False} for q in chat.get("queue") or []]})
+            with CHAT_LOCK:  # læses igen: der kan være kommet en besked til, mens der blev ventet
+                save_changes(chat_id, {"queue": [{**q, "now": False} for q in (load_chat(chat_id) or {}).get("queue") or []]})
             raise RuntimeError("Svaret kører i Claude-appen eller en terminal og kan kun stoppes dér. Beskeden sendes, når det er færdigt.")
     _wake.set()
     return True
@@ -123,7 +124,7 @@ async def _send(chat_id: str, item: dict[str, Any]) -> None:
     started = False
     refused = ""
     if there := chat_id in handover.behind():  # agenterne er hos den gamle udgave, så det er den, der skal svare
-        chunks = handover.send(chat_id, {"prompt": item["prompt"], "message_id": item["id"], **{k: item[k] for k in FIELDS if item.get(k) is not None}})
+        chunks = handover.send(chat_id, {"prompt": item["prompt"], "message_id": item["id"], **{k: item[k] for k in FIELDS if item.get(k) is not None}}, item.get("guest") or "")
     else:
         chunks = raad.turn(chat_id, item["prompt"], message_id=item["id"], from_queue=True, **{k: item.get(k) for k in FIELDS if k != "prompt"})
     async for chunk in chunks:

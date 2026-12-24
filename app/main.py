@@ -25,8 +25,19 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Stre
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from app.login_guard import guarded
 from app.auth import (
+    KNOWN_COOKIE,
+    OwnPageOnly,
+    WrongPassword,
+    auth_problem,
+    close_lines,
+    devices,
     first_password,
+    known_device,
+    new_known,
+    open_line,
+    revoke_devices,
     local_username,
     is_direct_local,
     tailscale_login,
@@ -68,7 +79,7 @@ from app.chat_manager import (
     update_chat_settings,
     upsert_chat_project,
 )
-from app import account_names, accounts, advisor, app_projects, branch, browser_link, changes, chat_manager, claude_live, downloads, gallery, guests, handover, listen, machines_api, media, ollama_manager, pictures, prefs, push, putaway, raad, rooms_api, search, since, speech, spoerg, styring, tailscale_manager, vms, waiting, welcome, working
+from app import account_names, accounts, advisor, app_projects, backup, branch, browser_link, changes, chat_manager, claude_live, downloads, filer, gallery, guests, handover, links, listen, machines_api, media, ollama_manager, pictures, prefs, push, putaway, raad, rooms_api, search, since, speech, spoerg, styring, tailscale_manager, vms, waiting, welcome, working
 from app.companion_manager import (
     close_logged_out,
     handle_companion_message,
@@ -229,6 +240,8 @@ async def lifespan(_app: FastAPI):
     task.cancel()
     await stop_everything()
 
+
+UPLOAD_MB, VOICE_MB = 50, 25
 
 app = FastAPI(title="AI CLI Hub", version=APP_VERSION, lifespan=lifespan)
 
@@ -477,14 +490,15 @@ def auth_me(request: Request):
     guest = guests.current(request)
     if guest:
         return {"authenticated": True, "username": guest["name"], "via_tailscale": False,
-                "guest": {k: guest[k] for k in ("level", "expires", "extend")}}
+                "guest": {k: guest.get(k) for k in ("level", "expires", "extend", "chat")}}
+    problem = auth_problem()  # er login-filen ødelagt, skal siden sige det i stedet for bare at bede om en kode
     try:
         user = get_current_user(request)
         ts_login = tailscale_login(request)
         return {"authenticated": True, "username": user, "via_tailscale": bool(ts_login), "tailscale_login": ts_login,
-                "local_username": local_username(), "first_password": first_password(), **welcome.status()}
+                "local_username": user if problem else local_username(), "first_password": not problem and first_password(), **welcome.status()}
     except HTTPException:
-        return {"authenticated": False, "username": None, "via_tailscale": False}
+        return {"authenticated": False, "username": None, "via_tailscale": False, **({"problem": problem} if problem else {})}
 
 
 app.include_router(tailscale_manager.router)
@@ -495,6 +509,7 @@ app.include_router(listen.router)
 app.include_router(pictures.router)
 app.include_router(search.router)
 app.include_router(prefs.router)
+app.include_router(links.router)
 app.include_router(welcome.router)
 app.include_router(branch.router)
 app.include_router(since.router)
@@ -503,41 +518,141 @@ app.include_router(working.router)
 app.include_router(spoerg.router)
 app.include_router(guests.router)
 app.add_middleware(guests.GuestGate)
+app.add_middleware(OwnPageOnly)  # gælder alt, også gæster
+app.add_middleware(browser_link.HubMark)  # yderst, så også gæsternes svar får mærket
+
+
+def _give_cookie(request: Request, response: Response, name: str, value: str, age: int) -> None:
+    is_https = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
+    response.set_cookie(key=name, value=value, max_age=age, httponly=True, samesite="lax", secure=is_https, path="/")
+
+
+def _remember_browser(request: Request, response: Response) -> None:
+    """Browseren har været logget ind, så den har sin egen grænse for forkerte adgangskoder. Se login_guard.py."""
+    value = request.cookies[KNOWN_COOKIE] if known_device(request) else new_known()
+    _give_cookie(request, response, KNOWN_COOKIE, value, 400 * 86400)
+
+
+async def _close_logged_out() -> None:
+    """Terminaler, skærme og computere, hvis login ikke gælder mere."""
+    close_lines()
+    await close_logged_out()
+
+
+def _check_login(username: str, password: str) -> None:
+    if not verify_credentials(username, password):
+        raise WrongPassword(status_code=401, detail="Brugernavnet eller adgangskoden passer ikke. Prøv igen.")
+
+
+class _SizeGate:
+    """Stopper en for stor fil, mens den er på vej ind. Ellers ville den blive hentet helt, før størrelsen kunne ses."""
+    ROOM = 1024 * 1024  # det, browseren selv lægger om filen
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        path = scope.get("path", "")
+        most = 0
+        if scope["type"] == "http" and scope["method"] == "POST":
+            most = VOICE_MB if path in ("/api/voice/transcribe", "/api/browser/voice") else UPLOAD_MB if re.fullmatch(r"/api/chats/[^/]+/upload", path) else 0
+        if not most:
+            return await self.app(scope, receive, send)
+        limit = most * 1024 * 1024 + self.ROOM
+        no = JSONResponse({"detail": f"Filen er større end {most} MB"}, status_code=413)
+        said = dict(scope["headers"]).get(b"content-length", b"")
+        if said.isdigit() and int(said) > limit:
+            return await no(scope, receive, send)
+        got, over = 0, False
+
+        async def counted() -> dict[str, Any]:
+            nonlocal got, over
+            part = await receive()
+            got += len(part.get("body") or b"")
+            over = over or got > limit
+            return {"type": "http.disconnect"} if over else part
+
+        async def answer(message: dict[str, Any]) -> None:
+            if not over:  # ellers kommer hubbens eget svar i stedet
+                await send(message)
+
+        try:
+            await self.app(scope, counted, answer)
+        except Exception:
+            if not over:
+                raise
+        if over:
+            await no(scope, receive, send)
+
+
+app.add_middleware(_SizeGate)
+
+
+@app.exception_handler(filer.FilFejl)
+async def _broken_file(_request: Request, exc: filer.FilFejl):
+    return JSONResponse({"detail": str(exc)}, status_code=503)
+
+
+@app.get("/api/filer")
+def api_filer(_user: str = Depends(get_current_user)):
+    """De filer med hubbens egne valg og lister, der er ødelagt, så siden kan sige det."""
+    return {"broken": filer.broken()}
+
+
+@app.post("/api/filer/{name}/forfra")
+def api_filer_restart(name: str, _user: str = Depends(get_current_user)):
+    try:
+        filer.restart(name)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    return {"broken": filer.broken()}
 
 
 @app.post("/api/auth/login")
 async def auth_login(body: LoginBody, request: Request, response: Response):
-    if not verify_credentials(body.username, body.password):
-        raise HTTPException(status_code=401, detail="Brugernavnet eller adgangskoden passer ikke. Prøv igen.")
-    token = create_session(body.username.strip())
-    is_https = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
-    response.set_cookie(
-        key=SESSION_COOKIE,
-        value=token,
-        max_age=SESSION_TTL,
-        httponly=True,
-        samesite="lax",
-        secure=is_https,
-        path="/",
-    )
+    await guarded(request, _check_login, body.username, body.password)
+    before = request.cookies.get(SESSION_COOKIE)
+    token = await asyncio.to_thread(create_session, body.username.strip(), request.headers.get("user-agent", ""))
+    if await asyncio.to_thread(revoke_session, before):  # ellers stod browseren to gange på listen over enheder
+        await _close_logged_out()
+    _give_cookie(request, response, SESSION_COOKIE, token, SESSION_TTL)
+    _remember_browser(request, response)
     return {"ok": True, "username": body.username.strip()}
 
 
 @app.post("/api/auth/logout")
 async def auth_logout(request: Request, response: Response):
-    revoke_session(request.cookies.get(SESSION_COOKIE))
-    await close_logged_out()
-    await browser_link.logged_out()
+    # Uden et gyldigt login er der intet at logge ud af, og så må kaldet ikke stoppe noget hos andre.
+    if await asyncio.to_thread(revoke_session, request.cookies.get(SESSION_COOKIE)):
+        _remember_browser(request, response)
+        await _close_logged_out()
+        await browser_link.logged_out()
     response.delete_cookie(SESSION_COOKIE, path="/")
     return {"ok": True}
 
 
 @app.post("/api/auth/password")
-async def auth_change_password(body: PasswordBody, _user: str = Depends(get_current_user)):
-    change_password(body.current_password, body.new_password, body.new_username)
-    await close_logged_out()
+async def auth_change_password(body: PasswordBody, request: Request, response: Response, user: str = Depends(get_current_user)):
+    inside = hashlib.sha256((request.cookies.get(SESSION_COOKIE) or user).encode()).hexdigest()
+    await guarded(request, change_password, body.current_password, body.new_password, body.new_username, inside=inside)
+    _remember_browser(request, response)
+    await _close_logged_out()
     await browser_link.logged_out(everything=True)
     return {"ok": True}
+
+
+@app.get("/api/auth/devices")
+def auth_devices(request: Request, _user: str = Depends(get_current_user)):
+    return {"devices": devices(request.cookies.get(SESSION_COOKIE))}
+
+
+@app.delete("/api/auth/devices")
+@app.delete("/api/auth/devices/{device}")
+async def auth_device_out(request: Request, device: str = "", _user: str = Depends(get_current_user)):
+    """Logger én enhed ud, eller alle andre end den, der spørger."""
+    n = await asyncio.to_thread(revoke_devices, request.cookies.get(SESSION_COOKIE), device)
+    await _close_logged_out()
+    return {"ok": True, "count": n}
 
 
 @app.post("/api/auth/oauth-callback")
@@ -547,16 +662,7 @@ async def auth_oauth_callback(body: OAuthCallbackBody, _user: str = Depends(get_
 
 # --- System ---
 
-def _tcp_check(host: str, port: int, timeout: float = 0.8) -> bool:
-    try:
-        with socket.create_connection((host, port), timeout=timeout):
-            return True
-    except Exception:
-        return False
-
-
-@app.get("/api/system")
-def system_info(_user: str = Depends(get_current_user)):
+def _system_stats() -> dict[str, Any]:
     vm = psutil.virtual_memory()
     disk = psutil.disk_usage(HOME)
     cpu_pct = psutil.cpu_percent(interval=0.1)
@@ -574,14 +680,18 @@ def system_info(_user: str = Depends(get_current_user)):
         "disk_free_gb": round(disk.free / (1024**3), 1),
         "disk_percent": round(disk.percent, 1),
         "uptime_s": int(time.time() - BOOT_TIME),
-        "connectivity": {
-            "anthropic_api": _tcp_check("api.anthropic.com", 443),
-            "openai_api": _tcp_check("api.openai.com", 443),
-            "github": _tcp_check("github.com", 443),
-            "npmjs": _tcp_check("registry.npmjs.org", 443),
-        },
+        "connectivity": {},
         "presets": presets(),
     }
+
+
+@app.get("/api/system")
+async def system_info(request: Request, _user: str = Depends(get_current_user)):
+    if guests.current(request):
+        raise HTTPException(status_code=403, detail="Kun hubbens ejer")
+    stats, checked = await asyncio.gather(asyncio.to_thread(_system_stats), links.check_all())
+    stats["links"] = checked
+    return stats
 
 
 # --- CLIs & Updates ---
@@ -616,10 +726,10 @@ async def api_cli_update_all(_user: str = Depends(get_current_user)):
 @app.get("/api/hub/update")
 async def api_hub_update_check(
     refresh: bool = False,
-    channel: str = "beta",
+    channel: str | None = None,
     _user: str = Depends(get_current_user),
 ):
-    return await asyncio.to_thread(check_hub_update, refresh, channel)
+    return await asyncio.to_thread(check_hub_update, refresh, channel or prefs.update_channel())
 
 
 @app.post("/api/hub/update")
@@ -731,9 +841,9 @@ async def api_account_remove(account_id: str, _user: str = Depends(get_current_u
         why = "Kontoen arbejder stadig i baggrunden. Vent, til den er færdig, eller stop den først."
     if why:
         raise HTTPException(status_code=409, detail=why)
-    for s in list_sessions():
+    for s in await asyncio.to_thread(list_sessions):
         if s.get("kind") == "login" and accounts.key(s.get("account")) == pid:
-            kill_session(s["id"])
+            await asyncio.to_thread(kill_session, s["id"])
     try:
         await asyncio.to_thread(accounts.remove, pid)
     except OSError:
@@ -747,18 +857,18 @@ async def api_account_remove(account_id: str, _user: str = Depends(get_current_u
 
 @app.get("/api/projects")
 async def api_projects(_user: str = Depends(get_current_user)):
-    return {"projects": list_projects()}
+    return {"projects": await asyncio.to_thread(list_projects)}
 
 
 @app.get("/api/sessions")
 async def api_sessions(_user: str = Depends(get_current_user)):
-    return {"sessions": list_sessions()}
+    return {"sessions": await asyncio.to_thread(list_sessions)}
 
 
 @app.post("/api/sessions")
 async def api_create_session(body: CreateSessionBody, _user: str = Depends(get_current_user)):
     try:
-        sess = create_tmux_session(preset=body.preset, cwd=body.cwd, title=body.title)
+        sess = await asyncio.to_thread(create_tmux_session, preset=body.preset, cwd=body.cwd, title=body.title)
         return {"session": sess}
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
@@ -766,7 +876,7 @@ async def api_create_session(body: CreateSessionBody, _user: str = Depends(get_c
 
 @app.delete("/api/sessions/{sid}")
 async def api_delete_session(sid: str, _user: str = Depends(get_current_user)):
-    if not kill_session(sid):
+    if not await asyncio.to_thread(kill_session, sid):
         raise HTTPException(status_code=400, detail="Ugyldigt session-ID")
     return {"ok": True}
 
@@ -873,7 +983,7 @@ async def api_chats_queue_add(chat_id: str, body: ChatMessageBody, request: Requ
     def add() -> list[dict[str, Any]] | None:
         with CHAT_LOCK:  # samtalen må ikke blive slettet imellem de to
             putaway.wake(chat_id)
-            data = body.model_dump()
+            data = {**body.model_dump(), "guest": guests.sender(request)}
             if body.advise and body.message_id and not guests.current(request) and advisor.wanted(load_chat(chat_id) or {}, data):
                 data["advice"] = {"state": "think", "until": time.time() + advisor.THINK_S}
                 line = waiting.add(chat_id, data, first)
@@ -1031,11 +1141,11 @@ async def api_voice_transcribe(
     before: str = Form(""),
     _user: str = Depends(get_current_user),
 ):
+    if (file.size or 0) > VOICE_MB * 1024 * 1024:
+        raise HTTPException(status_code=413, detail=f"Lydoptagelse er større end {VOICE_MB} MB")
     data = await file.read()
     if not data:
         raise HTTPException(status_code=400, detail="Ingen lyd modtaget")
-    if len(data) > 25 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail="Lydoptagelse er større end 25 MB")
     name = file.filename or "voice.webm"
     better = listen.ready()  # det færdige stykke kan skrives bedre end det, der vises undervejs
     if final and (text := await listen.write(data, name)):
@@ -1053,9 +1163,9 @@ async def api_chats_upload(
     file: UploadFile = File(...),
     _user: str = Depends(get_current_user),
 ):
+    if (file.size or 0) > UPLOAD_MB * 1024 * 1024:
+        raise HTTPException(status_code=413, detail=f"Fil er større end {UPLOAD_MB} MB")
     data = await file.read()
-    if len(data) > 50 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail="Fil er større end 50 MB")
     try:
         saved = save_upload(chat_id, file.filename or "upload.bin", data)
         return {"attachment": saved}
@@ -1101,6 +1211,7 @@ async def api_chats_message(chat_id: str, body: ChatMessageBody, request: Reques
         pick=body.pick,
         spoken=bool(body.spoken),
         ultracode=body.ultracode,
+        guest=guests.sender(request),
     )
     return StreamingResponse(
         gen,
@@ -1431,6 +1542,7 @@ app.include_router(advisor.router)
 app.include_router(gallery.router)
 app.include_router(changes.router)
 app.include_router(browser_link.router)
+app.include_router(backup.router)
 
 
 # --- WebSocket PTY Terminal ---
@@ -1442,17 +1554,34 @@ def _set_winsize(fd: int, rows: int, cols: int) -> None:
     fcntl.ioctl(fd, termios.TIOCSWINSZ, winsize)
 
 
+def _reap(pid: int) -> None:
+    """Lukker programmet bag en terminal og samler det op, så der ikke bliver en død proces tilbage. Selve tmux kører videre."""
+    try:
+        for sig in (signal.SIGHUP, signal.SIGKILL):
+            os.kill(pid, sig)
+            for _ in range(40):
+                if os.waitpid(pid, os.WNOHANG)[0]:
+                    return
+                time.sleep(0.05)
+    except (ProcessLookupError, ChildProcessError):
+        pass
+
+
 @app.websocket("/ws/terminal/{sid}")
 async def ws_terminal(websocket: WebSocket, sid: str):
-    user = await asyncio.to_thread(get_ws_user, websocket)
-    if not user:
-        await websocket.close(code=4401)
-        return
-    if not session_exists(sid):
-        await websocket.close(code=4404)
-        return
+    with open_line(websocket) as gone:
+        user = await asyncio.to_thread(get_ws_user, websocket)
+        if not user:
+            await websocket.close(code=4401)
+            return
+        if not await asyncio.to_thread(session_exists, sid):
+            await websocket.close(code=4404)
+            return
+        await websocket.accept()
+        await _terminal(websocket, sid, gone)
 
-    await websocket.accept()
+
+async def _terminal(websocket: WebSocket, sid: str, gone: asyncio.Event) -> None:
     tmux_name = f"{PREFIX}{sid}"
     master_fd, slave_fd = pty.openpty()
     _set_winsize(master_fd, 32, 120)
@@ -1479,30 +1608,30 @@ async def ws_terminal(websocket: WebSocket, sid: str):
     fcntl.fcntl(master_fd, fcntl.F_SETFL, flags | os.O_NONBLOCK)
 
     loop = asyncio.get_running_loop()
-    queue: asyncio.Queue[bytes | None] = asyncio.Queue()
+    queue: asyncio.Queue[bytes] = asyncio.Queue()
     decoder = codecs.getincrementaldecoder("utf-8")("replace")
+    full = 64  # stykker på højst 8 KB. Kan siden ikke følge med, venter terminalen, i stedet for at det hober sig op her
 
     def _on_pty_read() -> None:
         try:
             data = os.read(master_fd, 8192)
-            if data:
-                queue.put_nowait(data)
-            else:
-                queue.put_nowait(None)
-        except OSError:
-            queue.put_nowait(None)
+        except BlockingIOError:
+            return
+        except OSError:  # programmet er slut
+            data = b""
+        queue.put_nowait(data)
+        if not data or queue.qsize() >= full:
+            loop.remove_reader(master_fd)
 
     loop.add_reader(master_fd, _on_pty_read)
 
     async def _send_loop() -> None:
-        while True:
-            chunk = await queue.get()
-            if chunk is None:
-                break
+        while chunk := await queue.get():
+            if queue.qsize() == full - 1:  # der var fyldt, og nu er der plads igen
+                loop.add_reader(master_fd, _on_pty_read)
             await websocket.send_text(decoder.decode(chunk))
 
-    sender = asyncio.create_task(_send_loop())
-    try:
+    async def _receive_loop() -> None:
         while True:
             msg = await websocket.receive_text()
             if msg.startswith("\x00RESIZE:"):
@@ -1521,17 +1650,19 @@ async def ws_terminal(websocket: WebSocket, sid: str):
                         stuck = loop.time() + 30
                     except BlockingIOError:
                         await asyncio.sleep(0.01)
-    except (WebSocketDisconnect, Exception):
-        pass
+
+    tasks = [asyncio.create_task(job()) for job in (_send_loop, _receive_loop, gone.wait)]
+    try:
+        # Er programmet slut, siden lukket eller loginnet logget ud, er det hele forbi.
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     finally:
         loop.remove_reader(master_fd)
-        sender.cancel()
-        try:
-            os.close(master_fd)
-        except OSError:
-            pass
-        try:
-            os.kill(pid, signal.SIGHUP)
-            os.waitpid(pid, os.WNOHANG)
-        except Exception:
-            pass
+        for task in tasks:
+            task.cancel()
+        os.close(master_fd)
+        loop.run_in_executor(None, _reap, pid)
+        await asyncio.gather(*tasks, return_exceptions=True)
+    try:
+        await websocket.close(code=4401 if gone.is_set() else 1000)
+    except (RuntimeError, WebSocketDisconnect):
+        pass  # siden er allerede lukket

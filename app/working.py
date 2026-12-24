@@ -17,7 +17,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
-from app import accounts, claude_live, flow, handover, resume, side, spoerg
+from app import accounts, claude_live, flow, handover, resume, side, spoerg, styring
 from app.auth import get_current_user, is_direct_local
 from app.chat_manager import _ACTIVE_RUNS, RUN_HELPERS, cancel_and_wait, is_running, list_chats, list_row, load_chat, run_line
 
@@ -220,6 +220,8 @@ async def api_side(request: Request, body: dict[str, Any]):
     # Kun agenternes egne processer. En side i en browser inde i hubben sender altid Origin med.
     if request.headers.get("origin") or request.headers.get("sec-fetch-site") or not await asyncio.to_thread(is_direct_local, request):
         raise HTTPException(status_code=403, detail="Kun for agenter i hubben")
+    if not styring.is_from(request, str(body.get("chat") or "")):
+        return {"error": styring.NOT_YOURS}
     if body.get("cmd") == "list":
         return {"rows": await asyncio.to_thread(side.ready)}
     if body.get("cmd") == "answer":

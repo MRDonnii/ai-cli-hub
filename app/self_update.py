@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
+import fcntl
+import hashlib
 import json
 import os
 import re
@@ -14,13 +17,19 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
 from app import handover, slots, vm_inside
 
-APP_VERSION = "4.32.0"
+APP_VERSION = "4.33.0"
 
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
 STATUS_FILE = DATA_DIR / "self_update.json"
-BACKUP_DIR = DATA_DIR / "backups"
+# Sættes før første underskrevne udgivelse. Uden nøgle kan der kun skiftes lokalt.
+RELEASE_PUBLIC_KEY = "b88229cbc92ad6328d72ab502137ba9eaa55405f4975c3a5c020f855aa70bb6d"
+GITHUB_API = "https://api.github.com"
+GITHUB_SITE = "https://github.com"
 
 GITHUB_REPO = os.environ.get("AI_HUB_UPDATE_REPO", "MRDonnii/ai-cli-hub")
 DOCKER_HOST_SSH = os.environ.get("AI_HUB_DOCKER_SSH", "")
@@ -35,6 +44,7 @@ _RELEASE_TTL = 300
 _UPDATE_TASK: asyncio.Task[Any] | None = None
 _FORCE_RESTART_NOW = False
 _CANCEL_WAITING = False
+_CAN_CANCEL = False
 
 
 def _get_active_agents() -> list[dict[str, Any]]:
@@ -46,7 +56,7 @@ def _get_active_agents() -> list[dict[str, Any]]:
         rest = {*claude_live.at_work(), *handover.behind()} - {r["chat_id"] for r in found}
         return found + [{"chat_id": c, "title": (load_chat(c) or {}).get("title") or "Opgave", "status": "Arbejder i baggrunden"} for c in sorted(rest)]
     except Exception:
-        return []
+        return [{"title": "Kan ikke se, om agenterne er færdige"}]
 
 
 def _at_work() -> list[dict[str, Any]]:
@@ -180,7 +190,7 @@ def _fetch_latest_github_release(channel: str = "beta", force_refresh: bool = Fa
     if not force_refresh and cached and (now - cached[0] < _RELEASE_TTL):
         return cached[1]
 
-    url = f"https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=15"
+    url = f"{GITHUB_API}/repos/{GITHUB_REPO}/releases?per_page=15"
     req = urllib.request.Request(
         url,
         headers={
@@ -195,7 +205,6 @@ def _fetch_latest_github_release(channel: str = "beta", force_refresh: bool = Fa
         "release_url": f"https://github.com/{GITHUB_REPO}/releases",
         "release_notes": "",
         "published_at": "",
-        "tarball_url": "",
         "fetch_error": "",
     }
     try:
@@ -208,7 +217,7 @@ def _fetch_latest_github_release(channel: str = "beta", force_refresh: bool = Fa
                 if channel == "stable" and rel.get("prerelease"):
                     continue
                 tag = str(rel.get("tag_name") or "").strip()
-                if not tag:
+                if not re.fullmatch(r"v\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.?\d+)?", tag):
                     continue
                 info = {
                     "latest_version": tag.lstrip("vV"),
@@ -217,7 +226,6 @@ def _fetch_latest_github_release(channel: str = "beta", force_refresh: bool = Fa
                     "release_url": str(rel.get("html_url") or info["release_url"]),
                     "release_notes": str(rel.get("body") or "")[:3000],
                     "published_at": str(rel.get("published_at") or ""),
-                    "tarball_url": str(rel.get("tarball_url") or ""),
                     "fetch_error": "",
                 }
                 break
@@ -226,6 +234,15 @@ def _fetch_latest_github_release(channel: str = "beta", force_refresh: bool = Fa
 
     _RELEASE_CACHE[channel] = (now, info)
     return info
+
+
+def _previous() -> tuple[Path | None, str]:
+    slot = slots.previous()
+    if slot:
+        version = slots.version_of(slot)
+        if _parse_version(version) < _parse_version(APP_VERSION):
+            return slot, version
+    return None, ""
 
 
 def check_hub_update(force_refresh: bool = False, channel: str = "beta") -> dict[str, Any]:
@@ -244,6 +261,7 @@ def check_hub_update(force_refresh: bool = False, channel: str = "beta") -> dict
 
     return {
         "current_version": APP_VERSION,
+        "previous_version": _previous()[1] if mode == "slots" else "",
         "local_src_version": local_ver,
         "latest_version": rel["latest_version"],
         "latest_tag": rel["latest_tag"],
@@ -270,140 +288,271 @@ def get_update_job_status() -> dict[str, Any]:
     return {"current_version": APP_VERSION, "active_agents": _get_active_agents(), "job": job}
 
 
-def _download_release(tarball_url: str, target: Path) -> Path:
-    """Henter og pakker en udgivelse fra GitHub ud. Svarer med mappen, kildekoden ligger i."""
-    tgz_path = target / "release.tar.gz"
-    req = urllib.request.Request(tarball_url, headers={"User-Agent": f"AI-CLI-Hub/{APP_VERSION}"})
+def _asset(url: str, limit: int) -> bytes:
+    req = urllib.request.Request(url, headers={"User-Agent": f"AI-CLI-Hub/{APP_VERSION}"})
     with urllib.request.urlopen(req, timeout=60) as resp:
-        tgz_path.write_bytes(resp.read())
+        data = resp.read(limit + 1)
+    if len(data) > limit:
+        raise RuntimeError("Filen fra GitHub er for stor")
+    return data
+
+
+def _download_release(tag: str, target: Path) -> Path:
+    """Underskriften gælder også mærket. GitHubs skiftende, automatiske arkiv bruges aldrig."""
+    if not RELEASE_PUBLIC_KEY:
+        raise RuntimeError("Hubben mangler den offentlige nøgle til at tjekke udgivelser")
+    name = f"ai-cli-hub-{tag}.tar.gz"
+    url = f"{GITHUB_SITE}/{GITHUB_REPO}/releases/download/{tag}/{name}"
+    try:
+        checksum = _asset(url + ".sha256", 512)
+        signature = _asset(url + ".sha256.sig", 64)
+        Ed25519PublicKey.from_public_bytes(bytes.fromhex(RELEASE_PUBLIC_KEY)).verify(signature, checksum)
+    except (OSError, InvalidSignature, ValueError) as exc:
+        raise RuntimeError("Udgivelsens underskrift mangler eller kunne ikke bekræftes") from exc
+    package = _asset(url, 128 * 1024 * 1024)
+    if checksum != f"{hashlib.sha256(package).hexdigest()}  {name}\n".encode():
+        raise RuntimeError("Kildepakken passer ikke til den underskrevne kontrolsum")
+
+    tgz_path = target / name
+    tgz_path.write_bytes(package)
     extract_dir = target / "extracted"
     with tarfile.open(tgz_path, "r:gz") as tf:
+        if any(not (m.isfile() or m.isdir()) for m in tf):
+            raise RuntimeError("Kildepakken indeholder genveje eller særlige filer")
         tf.extractall(extract_dir, filter="data")
-    roots = [p for p in extract_dir.iterdir() if p.is_dir()]
-    if not roots or not (roots[0] / "app").is_dir():
-        raise RuntimeError("Udgivelsen kunne ikke pakkes ud")
+    roots = list(extract_dir.iterdir())
+    required = ("app/main.py", "app/serve.py", "app/self_update.py", "supervisor.py", "BASE", "Dockerfile", "requirements.txt", "vmnet.c")
+    if len(roots) != 1 or not all((roots[0] / p).is_file() for p in required):
+        raise RuntimeError("Kildepakken mangler filer")
+    if not any(p.is_file() for p in (roots[0] / "bin").glob("*")) or slots.base_of(roots[0]) <= 0:
+        raise RuntimeError("Kildepakken mangler filer eller et gyldigt BASE-nummer")
+    version = slots.version_of(roots[0])
+    # Udgivelsen kan hedde vX.Y.Z-beta.1, selv om selve hubben hedder X.Y.Z.
+    if version not in (tag[1:], tag[1:].partition("-")[0]) or _parse_version(version) < _parse_version(APP_VERSION):
+        raise RuntimeError("Pakkens version er ældre eller passer ikke til udgivelsen")
     return roots[0]
 
 
-def _apply_release_to_src(rel_root: Path, log_lines: list[str]) -> None:
-    """Lægger udgivelsen over i kildemappen på værten. Den gamle gemmes først."""
-    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
-    ts = time.strftime("%Y%m%d-%H%M%S")
-    backup_path = BACKUP_DIR / f"src-v{APP_VERSION}-{ts}.tar.gz"
-    with tarfile.open(backup_path, "w:gz") as tf:
-        tf.add(CONTAINER_SRC_DIR / "app", arcname="app")
-    log_lines.append(f"✓ Backup gemt: {backup_path.name}")
-    for ob in sorted(BACKUP_DIR.glob("src-*.tar.gz"), key=lambda p: p.stat().st_mtime, reverse=True)[5:]:
-        ob.unlink(missing_ok=True)
+def _local_profile(root: Path) -> None:
+    """Brug installationens egne navne, også efter næste opdatering fra den offentlige udgave."""
+    from app import accounts
 
-    updated_count = 0
-    for src_file in (rel_root / "app").rglob("*"):
-        if not src_file.is_file() or "__pycache__" in src_file.parts:
-            continue
-        dst_file = CONTAINER_SRC_DIR / "app" / src_file.relative_to(rel_root / "app")
-        dst_file.parent.mkdir(parents=True, exist_ok=True)
-        dst_file.write_bytes(src_file.read_bytes())
-        updated_count += 1
-    log_lines.append(f"✓ Opdaterede {updated_count} kildefiler fra GitHub-release")
-    # Dockerfile og hjælpeprogrammer hører til udgivelsen. docker-compose.yml og .env er dine egne og røres ikke.
-    for name in ("Dockerfile", "vmnet.c", "supervisor.py", "BASE", *(f"bin/{p.name}" for p in (rel_root / "bin").glob("*"))):
-        if (rel_root / name).is_file():
-            (CONTAINER_SRC_DIR / name).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(rel_root / name, CONTAINER_SRC_DIR / name)
-    _add_requirements(rel_root / "requirements.txt", log_lines)
-
-
-def _add_requirements(new_file: Path, log_lines: list[str]) -> None:
-    """Nye Python-pakker i udgivelsen skal med, ellers kan den nye kode ikke starte. Egne linjer bliver stående."""
-    own_file = CONTAINER_SRC_DIR / "requirements.txt"
-    if not new_file.is_file() or not own_file.is_file():
+    old = CONTAINER_SRC_DIR
+    fixed = {a["id"]: a["home"] for a in accounts._FIXED}
+    primary, secondary = [name for name in fixed if name.startswith("claude-")]
+    main = (old / "app/main.py").read_text(encoding="utf-8")
+    if primary == "claude-primary" or (primary not in main and not (old / "rollout.sh").is_file()):
         return
-    name = lambda line: re.split(r"[\[<>=!~; ]", line.strip(), maxsplit=1)[0].lower().replace("_", "-")
-    own = own_file.read_text(encoding="utf-8")
-    have = {name(line) for line in own.splitlines()}
-    missing = [line.strip() for line in new_file.read_text(encoding="utf-8").splitlines() if name(line) and not line.lstrip().startswith("#") and name(line) not in have]
-    if missing:
-        own_file.write_text(own.rstrip("\n") + "\n" + "\n".join(missing) + "\n", encoding="utf-8")
-        log_lines.append(f"✓ Nye pakker: {', '.join(missing)}")
+    home = accounts.HOME
+    names = {"claude-primary": primary, "claude-secondary": secondary, ".codex-secondary": fixed["codex-2"], "/home/aihub": str(home)}
+    for path in (root / "app").rglob("*"):
+        if not path.is_file() or path.suffix not in (".py", ".js", ".css", ".html"):
+            continue
+        text = path.read_text(encoding="utf-8")
+        if path == root / "app/self_update.py":
+            # Den offentlige udgave har ingen vært til genstart. Bevar også selve oversættelsestabellen.
+            own = (old / "app/self_update.py").read_text(encoding="utf-8")
+            for line in re.findall(r"^(?:DOCKER_HOST_SSH|HOST_SRC_DIR|CONTAINER_SRC_DIR|NEW_IMAGE) = .+$", own, re.M):
+                text = re.sub("^" + line.split()[0] + " = .+$", lambda _: line, text, flags=re.M)
+        else:
+            for public, local in names.items():
+                text = text.replace(public, local)
+            if path.name in ("rc_manager.py", "app_projects.py"):
+                text = re.sub(r"\bprimary\b", primary.split("-", 1)[1], text)
+                text = re.sub(r"\bsecondary\b", secondary.split("-", 1)[1], text)
+        path.write_text(text, encoding="utf-8")
+
+    # Det offentlige billede starter vagten direkte. Her klargør vores eget startscript først maskinerne.
+    docker = root / "Dockerfile"
+    text = re.sub(r"(?<![\w.-])aihub(?![\w.-])", home.name, docker.read_text(encoding="utf-8"))
+    if (old / "entrypoint.sh").is_file() and "entrypoint.sh" not in text:
+        text += '\nUSER root\nCOPY --chmod=0755 entrypoint.sh /opt/ai-cli-hub/\nENTRYPOINT ["/usr/bin/tini", "-s", "--", "/opt/ai-cli-hub/entrypoint.sh"]\n'
+    docker.write_text(text, encoding="utf-8")
 
 
-async def _switch_without_downtime(root: Path, say: Any, save: Any) -> None:
-    """Den nye udgave starter ved siden af. Svar, der er i gang, gøres færdige af den gamle, og agenterne kører videre."""
-    save("running", "Gør den nye version klar...")
-    slot = await asyncio.to_thread(slots.prepare, root, say)
+def _keep_additions(src: Path, stage: Path) -> None:
+    """Skeln mellem egne tilføjelser og filer, som er udgået siden sidste udgivelse."""
+    manifest = ".hub-release.json"
+
+    def contents(folder: Path) -> dict[str, list[str]]:
+        return {
+            "files": [str(p.relative_to(folder)) for part in ("app", "bin") for p in (folder / part).rglob("*")
+                      if p.is_file() and "__pycache__" not in p.parts],
+            "packages": sorted(slots._lines(folder / "requirements.txt")),
+        }
+
+    # Første gang sammenlignes med den installerede kode. I billedet ligger bin i /usr/local.
+    if (src / manifest).is_file():
+        old = json.loads((src / manifest).read_text())
+    else:
+        installed = slots.IMAGE if slots.version_of(src) == slots.version_of(slots.IMAGE) else Path(__file__).resolve().parents[1]
+        old = contents(installed)
+        if installed == slots.IMAGE and not (installed / "bin").is_dir():
+            old["files"].extend(f"bin/{p.name}" for p in (src / "bin").glob("*") if (Path("/usr/local/bin") / p.name).is_file())
+    new = contents(stage)
+    (stage / manifest).write_text(json.dumps(new))
+    own = contents(src)
+    for path in set(own["files"]) - set(old["files"]) - set(new["files"]):
+        if (src / path).is_symlink():
+            continue
+        (stage / path).parent.mkdir(parents=True, exist_ok=True)
+        os.link(src / path, stage / path)
+
+    def package(line: str) -> str:
+        return re.split(r"[\[<>=!~; ]", line, maxsplit=1)[0].lower().replace("_", "-")
+
+    managed = {package(line) for line in old["packages"] + new["packages"]}
+    extra = [line for line in own["packages"] if package(line) not in managed]
+    if extra:
+        with (stage / "requirements.txt").open("a") as out:
+            out.write("\n" + "\n".join(extra) + "\n")
+
+
+def _stage_release(root: Path) -> Path:
+    """Byg en komplet nabomappe. Kun udgivelsens egne mapper erstattes, så slettede filer også forsvinder."""
+    src = CONTAINER_SRC_DIR
+    if src.is_symlink() or os.path.ismount(src):
+        raise RuntimeError("Kildemappen kan ikke byttes sikkert. Opdatér den på serveren")
+    stage = Path(tempfile.mkdtemp(prefix=f".{src.name}-forrige-", dir=src.parent))
+    try:
+        # Egne filer, bl.a. rollout.sh og .env, hverken læses eller overskrives.
+        managed = {"app", "bin", "BASE", "Dockerfile", "supervisor.py", "requirements.txt", "vmnet.c"}
+        if (root / "entrypoint.sh").is_file() and not (src / "rollout.sh").exists():
+            managed.add("entrypoint.sh")
+        shutil.copytree(src, stage, symlinks=True, copy_function=os.link, dirs_exist_ok=True,
+                        ignore=lambda folder, _: managed | {".hub-release.json"} if Path(folder) == src else set())
+        for name in managed:
+            if (root / name).is_dir():
+                shutil.copytree(root / name, stage / name)
+            else:
+                shutil.copy2(root / name, stage / name)
+        _local_profile(stage)
+        _keep_additions(src, stage)
+        return stage
+    except BaseException:
+        shutil.rmtree(stage, ignore_errors=True)
+        raise
+
+
+def _exchange(stage: Path) -> None:
+    """Linux bytter begge mappenavne i ét trin. Ingen periode med en halv eller manglende kilde."""
+    exchange = ctypes.CDLL(None, use_errno=True).renameat2
+    if exchange(-100, os.fsencode(stage), -100, os.fsencode(CONTAINER_SRC_DIR), 2):  # AT_FDCWD, RENAME_EXCHANGE
+        raise RuntimeError(f"Kildemapperne kunne ikke byttes sikkert. {os.strerror(ctypes.get_errno())}")
+
+
+class _Cancelled(Exception):
+    pass
+
+
+def _check_cancelled() -> None:
+    if _CANCEL_WAITING:
+        raise _Cancelled
+
+
+async def _switch_without_downtime(slot: Path, say: Any, save: Any) -> None:
+    """Den nye udgave starter ved siden af. Svar, der er i gang, gøres færdige af den gamle."""
+    global _CAN_CANCEL
     new_version = slots.version_of(slot)
     say(f"Starter {new_version} ved siden af {APP_VERSION}...")
     while True:
+        _check_cancelled()
+        _CAN_CANCEL = False  # vagten kan nu være i gang med at skifte
         save("running", "Prøver den nye version, før der skiftes...")
-        # Lykkes det, kører denne udgave kun videre for at gøre sine svar færdige. Derfor gemmes resultatet med det samme.
         res = await asyncio.to_thread(slots.switch, slot)
         if res.get("ok"):
             say(f"✓ Skiftet til {new_version} uden nedetid")
-            save("done", f"Opdateret og kører nu v{new_version}", new_version=new_version)
+            save("done", f"Hubben kører nu v{new_version}", new_version=new_version)
             return
         if not res.get("busy"):
             raise RuntimeError(f"{res.get('error') or 'ukendt fejl'}. Hubben kører stadig v{APP_VERSION}")
-        if _CANCEL_WAITING:
-            save("idle", "Opdateringen blev annulleret")
-            return
+        _CAN_CANCEL = True
         save("running", f"Venter: {res.get('error')}")
         await asyncio.sleep(3)
 
 
 async def _run_self_update_worker(source: str, channel: str, restart_policy: str = "wait") -> None:
-    global _FORCE_RESTART_NOW, _CANCEL_WAITING
-    _FORCE_RESTART_NOW = False
-    _CANCEL_WAITING = False
+    global _CAN_CANCEL
     log_lines: list[str] = []
+    stage = None
+    exchanged = False
 
     def _save(status: str, phase: str, **extra: Any) -> None:
         _write_status({
             "status": status,
             "phase": phase,
+            "cancellable": _CAN_CANCEL and status in ("running", "waiting_for_agents"),
             "log": "\n".join(log_lines[-80:]),
             "started_at": started_at,
             **extra,
         })
 
+    def say(text: str) -> None:
+        log_lines.append(f"[{time.strftime('%H:%M:%S')}] {text}")
+
+    def activate_source() -> None:
+        nonlocal exchanged
+        _check_cancelled()
+        if stage:
+            _exchange(stage)
+            exchanged = True
+            say(f"Den forrige kildekode er gemt i {stage.name}")
+
     started_at = int(time.time())
-    log_lines.append(f"[{time.strftime('%H:%M:%S')}] Starter AI CLI Hub opdatering (kilde: {source}, kanal: {channel}, genstart: {restart_policy})...")
+    say(f"Starter opdatering ({source}, {channel})")
     _save("running", "Forbereder opdatering...")
 
     try:
-        info = await asyncio.to_thread(check_hub_update, True, channel)
-        if not info["can_self_update"]:
-            raise RuntimeError(
-                "Automatisk selv-opdatering kræver host-adgang. Kør i stedet: git pull && docker compose up -d --build"
-            )
+        if source == "previous":
+            slot, _ = await asyncio.to_thread(_previous)
+            if not slot:
+                raise RuntimeError("Den forrige udgave er ikke længere tilgængelig")
+            await _switch_without_downtime(slot, say, _save)
+            return
 
-        say = lambda text: log_lines.append(f"[{time.strftime('%H:%M:%S')}] {text}")
+        mode = await asyncio.to_thread(_detect_update_mode)
+        if mode not in ("slots", "host_ssh_build"):
+            raise RuntimeError("Hubben skal opdateres på serveren")
         own_src = _own_source()
-        rel = await asyncio.to_thread(_fetch_latest_github_release, channel, True)
+        local = await asyncio.to_thread(_detect_local_src_version) if own_src else None
+        rel = None
+        if source == "github" or not own_src or (source == "auto" and _parse_version(local or "") <= _parse_version(APP_VERSION)):
+            rel = await asyncio.to_thread(_fetch_latest_github_release, channel, True)
+        _check_cancelled()
         with tempfile.TemporaryDirectory(prefix="aihub-upd-") as tmpdir:
-            if source == "github" or not own_src or (source == "auto" and info["github_update_available"] and not info["local_rebuild_available"]):
-                if not rel.get("tarball_url"):
-                    raise RuntimeError(rel.get("fetch_error") or "Ingen release-pakke fundet på GitHub")
+            if rel and (source == "github" or not own_src or _parse_version(rel["latest_version"]) > _parse_version(APP_VERSION)):
+                if rel.get("fetch_error"):
+                    raise RuntimeError(rel["fetch_error"])
                 say(f"Henter {rel['latest_tag']} fra GitHub ({GITHUB_REPO})...")
                 _save("running", f"Henter {rel['latest_tag']}...")
-                root = await asyncio.to_thread(_download_release, rel["tarball_url"], Path(tmpdir))
+                root = await asyncio.to_thread(_download_release, rel["latest_tag"], Path(tmpdir))
+                _check_cancelled()
                 if own_src:
-                    await asyncio.to_thread(_apply_release_to_src, root, log_lines)
-                    root = CONTAINER_SRC_DIR
+                    stage = root = await asyncio.to_thread(_stage_release, root)
             else:
-                say(f"Bruger den lokale kildekode ({HOST_SRC_DIR})...")
+                say("Bruger den lokale kildekode")
                 root = CONTAINER_SRC_DIR
-            if info["mode"] == "slots":
+            _check_cancelled()
+            new_version = slots.version_of(root)
+            if mode == "slots":
+                _save("running", "Gør den nye version klar...")
                 try:
-                    await _switch_without_downtime(root, say, _save)
-                    return
+                    slot = await asyncio.to_thread(slots.prepare, root, say)
                 except slots.NeedsRebuild as exc:
-                    if await asyncio.to_thread(_rebuild_mode) != "host_ssh_build":
+                    if not own_src or await asyncio.to_thread(_rebuild_mode) != "host_ssh_build":
                         raise RuntimeError(f"{exc} Kør på serveren: git pull && docker compose up -d --build")
                     say(str(exc))
+                else:
+                    activate_source()
+                    await _switch_without_downtime(slot, say, _save)
+                    stage = None  # behold den gamle mappe som sikkerhedskopi
+                    return
 
+        _check_cancelled()
+        build_dir = str(Path(HOST_SRC_DIR).with_name(stage.name)) if stage else HOST_SRC_DIR
         _save("running", "Bygger nyt Docker-image...")
         log_lines.append(f"[{time.strftime('%H:%M:%S')}] Bygger {NEW_IMAGE} på værten...")
-        build_cmd = f"docker build -t {shlex.quote(NEW_IMAGE)} {shlex.quote(HOST_SRC_DIR)}"
+        build_cmd = f"docker build -t {shlex.quote(NEW_IMAGE)} {shlex.quote(build_dir)}"
         proc = await asyncio.create_subprocess_exec(
             "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", DOCKER_HOST_SSH, build_cmd,
             stdout=asyncio.subprocess.PIPE,
@@ -420,30 +569,22 @@ async def _run_self_update_worker(source: str, channel: str, restart_policy: str
                 if len(log_lines) % 5 == 0:
                     _save("running", "Bygger nyt Docker-image...")
         rc = await proc.wait()
+        _check_cancelled()
         if rc != 0:
             raise RuntimeError(f"Docker build fejlede (kode {rc})")
 
         if restart_policy != "force":
-            active = _at_work()
-            if active:
-                log_lines.append(f"[{time.strftime('%H:%M:%S')}] ✓ Docker-image er bygget! Venter på {len(active)} aktiv(e) agent(er) før genstart...")
-                while active and not _FORCE_RESTART_NOW:
-                    if _CANCEL_WAITING:
-                        log_lines.append(f"[{time.strftime('%H:%M:%S')}] ✕ Ventende genstart annulleret — det nye image er klar til senere genstart.")
-                        _save("idle", "Genstart annulleret (image er bygget og klar)")
-                        return
-                    names = ", ".join(a.get("title", "Opgave")[:32] for a in active[:3])
-                    _save("waiting_for_agents", f"Image er klar · venter på {len(active)} aktiv(e) agent(er): {names}")
-                    await asyncio.sleep(2)
-                    active = _at_work()
-                if _FORCE_RESTART_NOW:
-                    log_lines.append(f"[{time.strftime('%H:%M:%S')}] ⚡ Bruger valgte tvungen genstart med det samme.")
-                else:
-                    log_lines.append(f"[{time.strftime('%H:%M:%S')}] ✓ Alle agenter er færdige — genstarter sikkert nu!")
+            while not _FORCE_RESTART_NOW and (active := _at_work()):
+                _check_cancelled()
+                names = ", ".join(a.get("title", "Opgave")[:32] for a in active[:3])
+                _save("waiting_for_agents", f"Venter på {len(active)} opgaver. {names}")
+                await asyncio.sleep(2)
 
+        activate_source()  # også når den sidste agent netop er blevet færdig
+        _CAN_CANCEL = False
         handover.rest(True)  # herfra begynder køen og planen ikke på noget nyt, som genstarten ville afbryde
         log_lines.append(f"[{time.strftime('%H:%M:%S')}] ✓ Docker-image bygget! Genstarter {CONTAINER_NAME}...")
-        new_version = await asyncio.to_thread(_detect_local_src_version)
+        _save("running", "Gør klar til genstart...")
         if await asyncio.to_thread(vm_inside.on):  # de kører inde i containeren, og Docker venter ikke længe
             _save("running", "Slukker testmaskinerne pænt...")
         await asyncio.to_thread(vm_inside.stop_all)
@@ -460,16 +601,27 @@ async def _run_self_update_worker(source: str, channel: str, restart_policy: str
             raise RuntimeError(f"Serveren kunne ikke genstarte hubben: {err.decode('utf-8', errors='replace').strip()[-300:] or f'kode {rproc.returncode}'}")
         while _current_job().get("status") == "restarting":  # lykkes det, lukkes denne udgave her
             await asyncio.sleep(2)
+    except _Cancelled:
+        _save("idle", "Opdateringen blev annulleret")
     except Exception as exc:
-        log_lines.append(f"❌ Fejl: {exc}")
+        log_lines.append(f"Fejl: {exc}")
         _save("error", f"Opdatering fejlede: {exc}")
     finally:
+        _CAN_CANCEL = False
         handover.rest(False)
         vm_inside.open_again()
+        if stage and exchanged:
+            try:
+                _exchange(stage)
+            except Exception as exc:
+                _save("error", f"Den gamle kildekode ligger i {stage.name}. {exc}")
+                return
+        if stage:
+            await asyncio.to_thread(shutil.rmtree, stage, True)
 
 
 async def start_hub_self_update(source: str = "auto", channel: str = "beta", restart_policy: str = "ask") -> dict[str, Any]:
-    global _UPDATE_TASK
+    global _UPDATE_TASK, _CANCEL_WAITING, _FORCE_RESTART_NOW, _CAN_CANCEL
     cur = _read_status()
     if _UPDATE_TASK and not _UPDATE_TASK.done():
         return {"blocked": False, "active_agents": _get_active_agents(), "job": cur}
@@ -477,9 +629,20 @@ async def start_hub_self_update(source: str = "auto", channel: str = "beta", res
     active = _get_active_agents()
     if policy == "ask" and active and not await asyncio.to_thread(slots.supervised):
         return {"blocked": True, "active_agents": active, "job": cur}
-    src = source if source in ("auto", "github", "local") else "auto"
+    src = source if source in ("auto", "github", "local", "previous") else "auto"
     ch = "stable" if channel == "stable" else "beta"
+    # Under prøvetiden kan begge udgaver modtage kald. Kun én må ændre kilden og den fælles status.
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    lock = (DATA_DIR / "self_update.lock").open("a")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.close()
+        return {"blocked": False, "active_agents": active, "job": _read_status()}
+    _CANCEL_WAITING = _FORCE_RESTART_NOW = False
+    _CAN_CANCEL = True
     _UPDATE_TASK = asyncio.create_task(_run_self_update_worker(src, ch, "force" if policy == "force" else "wait"))
+    _UPDATE_TASK.add_done_callback(lambda _: lock.close())
     await asyncio.sleep(0.05)
     return {"blocked": False, "active_agents": active, "job": _read_status()}
 
@@ -492,5 +655,6 @@ def force_restart_waiting_update() -> dict[str, Any]:
 
 def cancel_waiting_update() -> dict[str, Any]:
     global _CANCEL_WAITING
-    _CANCEL_WAITING = True
-    return get_update_job_status()
+    if _CAN_CANCEL:
+        _CANCEL_WAITING = True
+    return {**get_update_job_status(), "cancelled": _CAN_CANCEL}

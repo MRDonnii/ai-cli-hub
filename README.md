@@ -2,14 +2,17 @@
 
 A self-hosted Docker workstation and web/desktop UI for running **Claude Code**, **OpenAI Codex CLI**, and **Antigravity CLI (`agy`)** together on your own server (Unraid, Linux, NAS) — accessible from any browser, phone, tablet, macOS, or Windows.
 
+> **Language:** The web interface and desktop app are currently in Danish.
+
 ## Features
 
 - **Unified Chat-Agent (Claude & ChatGPT-inspired UI):**
   - Switch freely between **Claude**, **Codex (GPT)**, and **Antigravity (`agy`)** — including **all models and reasoning effort levels** — even mid-task in the same conversation (native `--resume` / `--conversation` within the same provider, automatic handover context when switching providers).
   - Live SSE streaming Markdown, code blocks with 1-click copy, collapsible tool-call & thinking panels, and Stop button.
   - **Image & file upload** up to 50 MB via `Ctrl+V` / `Cmd+V` paste, Drag & Drop, or file picker, with thumbnails and fullscreen lightbox.
-  - Voice dictation (Web Speech API) and collapsible sidebars (`Ctrl+B` / `Cmd+B`).
-- **Desktop-style layout:** One sidebar with Chat, Terminal and Machines, projects with their conversations below, and a composer where you pick agent, model, effort and folder. The previous look is still available under Settings (**Klassisk**).
+  - **Voice dictation & speech:** Audio is recorded in the browser and transcribed by the hub itself (local Whisper via `faster-whisper`, using a GPU when available) or by Google (Gemini) / OpenAI with your own API key under **Indstillinger → Stemme**. Optional Danish read-aloud is downloaded on demand.
+  - **Advisor (*Rådgiver*):** Before sending a message, a small model from your chosen provider can evaluate the task and suggest a better or cheaper model, agent, or effort with a countdown (default 30 seconds; configurable to 15/30/60 s or off under **Indstillinger → Rådgiver**). If you do not respond, the message is sent as originally chosen.
+- **Desktop-style layout:** One sidebar with Chat, Terminal and Machines, projects with their conversations below, and a composer where you pick agent, model, effort and folder (`Ctrl+B` / `Cmd+B` collapses the sidebar). The previous look is still available under Settings (**Klassisk**).
 - **Unified Conversation History & Live Auto-Sync:**
   - Automatically indexes conversations across Claude, Codex, and Antigravity and syncs live changes from disk so your web UI is never behind.
 - **Live Subscription & Quota Overview:**
@@ -22,18 +25,36 @@ A self-hosted Docker workstation and web/desktop UI for running **Claude Code**,
   - Built-in localhost OAuth callback relay so you can authenticate headless CLI tools from any remote browser/phone without VNC.
 - **1-Click CLI Updates & Remote Control Manager:**
   - Keep `claude`, `codex`, and `agy` updated on persistent storage and manage background remote-control processes with live logs.
-- **Desktop App (macOS & Windows) + PWA:**
-  - The native app (`desktop-tauri/`) keeps itself up to date: it fetches new versions in the background and asks before it restarts. Apps from before self-update was added must be replaced by hand once, and the hub says so inside the app.
-  - Includes an Electron wrapper in `desktop/` for macOS (`arm64` + `x64`) and Windows (`x64`), plus PWA support for iOS/Android.
+- **Desktop App (macOS & Windows) + Computer Control:**
+  - Download the native Mac (Apple Silicon & Intel) and Windows app directly from the hub under **Indstillinger → Om** (built from `desktop-tauri/`). It keeps itself up to date in the background and asks before restarting.
+  - With the desktop app connected, agents can ask for permission to view your screen and control the computer (mouse, keyboard, commands) one conversation at a time, with an instant Stop button in both the app and the hub (**Indstillinger → Styr din computer**).
+- **Browser Extension (Chrome & Edge):**
+  - Download the extension zip from **Indstillinger → Browser** and load it unpacked in Chrome, Edge, or Brave. It shows your conversations in a side panel next to the page you are on, pairs with a confirmation code, and lets an agent view or control the browser only after you approve inside the browser itself.
+- **Guest Access (*Gæsteadgang*):**
+  - Let others borrow the hub for a limited time (1–72 hours, or until revoked) without sharing your login. Guests request access at `/gaest`; you approve either isolated chat-only access (no server files or commands) or help in existing conversations, and you can extend or end access at any time. Guest conversations can never control your computer or browser.
+- **Test Machines:**
+  - Create and view Windows 11 and Ubuntu test machines directly from **Maskiner** (either inside the hub container with `/dev/kvm` or in separate Docker containers).
+- **Phone Notifications & Microphone (HTTPS required):**
+  - Browser microphone recording and push notifications on your phone require opening the hub over **HTTPS** (for example via the built-in Tailscale integration or a reverse proxy). On iPhone, push notifications also require adding the hub to the Home Screen (iOS 16.4 or newer).
 
 ## Quick Start (Docker Compose)
+
+Prebuilt `linux/amd64` images are published to GitHub Container Registry at `ghcr.io/mrdonnii/ai-cli-hub` for every `v*` release (including beta tags such as `v4.30.0-beta.1`), and the latest release is also tagged `latest`.
 
 ```bash
 git clone https://github.com/MRDonnii/ai-cli-hub.git
 cd ai-cli-hub
 cp .env.example .env
 # Edit .env and set your initial username & password
-docker compose up -d --build
+docker compose up -d
+```
+
+To build the image locally instead (for example on `arm64`, or with your own changes), comment out `image:` and uncomment `build: .` in `docker-compose.yml`, then run `docker compose up -d --build`.
+
+**Folder permissions on Linux:** The hub runs as UID/GID `1000` (`aihub`). On a Linux server, Docker creates missing `./data`, `./home`, and `./workspace` folders owned by `root`. Current images automatically hand each non-writable mount folder (not its contents) to UID `1000` at startup. If you prefer to create them beforehand, or run an older image:
+
+```bash
+mkdir -p data home workspace && sudo chown 1000:1000 data home workspace
 ```
 
 Open `http://localhost:8560` in your browser and log in with the credentials from `.env`.
@@ -42,20 +63,22 @@ Then open **Accounts & Login** to sign in to the CLIs you use. If a CLI is missi
 
 **Update:** press **Opdater** on the update page in the hub. The new version starts next to the old one, is tested, and then takes over. Agents, terminals and answers keep running, and the hub returns to the old version by itself if the new one fails. No access to the Docker host is needed.
 
-A few releases also change the container itself. The hub tells you when that is the case, and you then run `git pull && docker compose up -d --build` on the server. The same command is needed once when you come from a version before 4.11.
+A few releases also change the container itself. The hub tells you when that is the case, and you then run `docker compose pull && docker compose up -d` (or `git pull && docker compose up -d --build` if you build locally) on the server. The same command is needed once when you come from a version before 4.11.
 
 If you run a version before 4.29 without Compose, or have your own changes in the image, `bash install/opgrader.sh [container]` on the server moves it to the new container. It keeps your folders, ports, settings and own tools, takes a backup and goes back by itself if the new version does not answer. If the server has `/dev/kvm`, it also turns on test machines inside the hub.
 
 ### Without Compose (e.g. Unraid)
 
 ```bash
-docker build -t ai-cli-hub .
+mkdir -p data home workspace && sudo chown 1000:1000 data home workspace
 docker run -d --name ai-cli-hub --hostname ai-cli-hub \
   --restart unless-stopped --stop-timeout 100 \
   --env-file .env -p 8560:8560 -p 4400:4400 \
   -v "$PWD/data:/data" -v "$PWD/home:/home/aihub" -v "$PWD/workspace:/mnt/ai-workspace" \
-  ai-cli-hub
+  ghcr.io/mrdonnii/ai-cli-hub:latest
 ```
+
+To build locally instead of pulling from `ghcr.io`, run `docker build -t ai-cli-hub .` and use `ai-cli-hub` as the image name.
 
 Keep `--stop-timeout 100` (Unraid: put it in **Extra Parameters**). Docker otherwise kills the container after 10 seconds, before the agents have signed off, and Claude may then refuse to start them again for a while. Test machines inside the hub also need the time to turn off. Without them the hub still stops in seconds. `--init` is not needed: the image has its own `tini`.
 
@@ -95,7 +118,7 @@ services:
     volumes:
       - ${AI_HUB_VMS_HOST:?Set AI_HUB_VMS_HOST in .env}:/vms
 YML
-docker compose up -d --build
+docker compose up -d
 ```
 
 The same lines are in `docker-compose.yml` with a `#` in front. With `docker run`, or in **Extra Parameters** on Unraid, add:
@@ -136,17 +159,9 @@ AI CLI Hub supports trusted reverse-proxy authentication (e.g. Caddy, Authelia, 
 - `AI_HUB_TRUSTED_PROXY_HEADER` (e.g. `X-Remote-User`)
 - `AI_HUB_TRUSTED_PROXY_SECRET` (sent in `X-AI-Hub-Proxy-Secret`)
 
-## Building the Desktop App (macOS & Windows)
+## Desktop App (`desktop-tauri/`)
 
-```bash
-cd desktop
-npm install
-npm run build:all
-```
-
-Packaged `.zip` builds appear in `desktop/dist/`.
-
-### Self-updating app (`desktop-tauri/`)
+The easiest way to install the desktop app is to download it directly inside the hub under **Indstillinger → Om** (macOS Apple Silicon, macOS Intel, or Windows). Apps from before self-update was added must be replaced by hand once, and the hub says so inside the app.
 
 `.github/workflows/release.yml` builds the native app for every `v*` tag. When all packages are on the release it adds `latest.json`, which installed apps read shortly after start and every four hours. An update is only installed if it is signed with the key whose public half is in `tauri.conf.json`. Versions are compared as `X.Y.Z`, so raise that number for every release: `4.23.0-beta.2` is not offered to someone who has `4.23.0-beta.1`.
 
@@ -155,7 +170,7 @@ Packaged `.zip` builds appear in `desktop/dist/`.
 | `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Signing updates. Without them the app is built, but no `latest.json` is published. **If the key is lost, installed apps can never update themselves again.** |
 | `MAC_CERT_P12` (base64), `MAC_CERT_PASSWORD` | Self-signed macOS code signing certificate. Gives every version the same identity, so macOS keeps the microphone permission. Without them the app is signed ad hoc. |
 
-If you fork this, make your own key with `npx @tauri-apps/cli signer generate` and change `pubkey` and `endpoints`.
+To build the app yourself (requires Rust and Node.js 22), run `npx @tauri-apps/cli build` inside `desktop-tauri/`. If you fork this, make your own key with `npx @tauri-apps/cli signer generate` and change `pubkey` and `endpoints`.
 
 ## License
 

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import json
+import contextlib
 import os
 import re
 import secrets
@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from app import account_names, accounts
+from app import account_names, accounts, filer
 
 HOME = Path(os.environ.get("HOME", "/home/aihub"))
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
@@ -39,19 +39,12 @@ def preset_of(preset_id: str) -> dict[str, str]:
 
 
 def _load_meta() -> dict[str, dict[str, Any]]:
-    if META_FILE.exists():
-        try:
-            return json.loads(META_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            pass
-    return {}
+    return filer.peek(META_FILE, {})
 
 
 def _save_meta(meta: dict[str, dict[str, Any]]) -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = META_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(meta, indent=2), encoding="utf-8")
-    tmp.replace(META_FILE)
+    with contextlib.suppress(filer.FilFejl):  # terminalen virker også uden sit navn. Siden fortæller, at filen er ødelagt
+        filer.write(META_FILE, meta)
 
 
 def _tmux_list_raw() -> dict[str, dict[str, Any]]:

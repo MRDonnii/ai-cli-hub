@@ -22,7 +22,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
-from app import handover
+from app import filer, handover
 from app.auth import get_current_user
 from app.plain_text import clean
 
@@ -121,18 +121,13 @@ def _state() -> Iterator[dict[str, Any]]:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     with open(f"{STATE_FILE}.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        try:
-            data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            data = {}
+        data = filer.peek(STATE_FILE, {})
         data.setdefault("subs", {}), data.setdefault("unread", []), data.setdefault("seen", {})
         before = json.dumps(data)
         yield data
         if json.dumps(data) != before:
-            tmp = STATE_FILE.with_name(f"{STATE_FILE.name}.tmp")
-            with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-                json.dump(data, f)
-            tmp.replace(STATE_FILE)
+            with contextlib.suppress(filer.FilFejl):  # et svar må ikke gå galt, fordi listen over telefoner er ødelagt. Siden fortæller det
+                filer.write(STATE_FILE, data)
 
 
 def seen(device: str, chat_id: str, visible: bool, upto: int | None = None) -> int:
@@ -190,10 +185,7 @@ def mark(chat_id: str, failed: bool = False) -> None:
 def news() -> dict[str, dict[str, Any]]:
     """Samtaler med noget, brugeren ikke har set: siden hvornår, til hvornår, og om det gik galt eller venter på svar.
     Det er her, alle enheder får deres blå prikker fra."""
-    try:
-        data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+    data = filer.peek(STATE_FILE, {})
     known = data.get("news") or {}
     return {c: {"at": 0, "last": 0, "failed": False, "asks": False, **known.get(c, {})} for c in _unseen(data)}
 
@@ -312,7 +304,7 @@ def _notes_after(after: int) -> tuple[dict[str, Any], bool, bool]:
         if after < 0 or after > n:  # telefonen er ny her og begynder ved det nyeste
             return {"cursor": n, "unread": unseen, "notices": []}, True, False
         notes = [x["note"] for x in data.get("news", {}).values() if x.get("note", {}).get("n", 0) > after]
-        ready = sorted((dict(x) for x in notes if x["chat"] in unseen), key=lambda x: x["n"])
+        ready = sorted((dict(x) for x in [*(x for x in notes if x["chat"] in unseen), *(t for t in data.get("told", []) if t["n"] > after)]), key=lambda x: x["n"])
         held = [x for x in notes if x["chat"] not in unseen]
         cursor = n
         if held and ready:  # det, der venter, får et nyt nummer, så det ikke springes over
@@ -359,7 +351,11 @@ NOTHING = "Intet at melde"
 async def tell(title: str, body: str) -> None:
     """En besked til ejerens telefoner, som ikke hører til en samtale."""
     with _state() as data:
-        subs = list(data["subs"].values())
+        subs, now = list(data["subs"].values()), int(time.time())
+        # Også til iPhone-appen. Den kender mærket fra sin prøvebesked og åbner derfor ingen samtale, når der trykkes.
+        data["n"] = max(data.get("n", 0) + 1, now * 1000)
+        data["told"] = [*(t for t in data.get("told", [])[-4:] if now - t["at"] < 86400), {"title": title, "body": body, "chat": "proeve", "n": data["n"], "at": now}]
+    _wake()
     for one in subs:
         try:
             await _post(one, {"title": title, "body": body, "chat": ""}, "gaest")

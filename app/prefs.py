@@ -7,7 +7,6 @@ import copy
 import json
 import os
 import re
-import secrets
 import threading
 import time
 from pathlib import Path
@@ -16,6 +15,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
+from app import filer
 from app.auth import get_current_user
 
 FILE = Path(os.environ.get("AI_HUB_DATA_DIR", "/data")) / "prefs.json"
@@ -37,13 +37,18 @@ def _load() -> dict[str, Any]:
     """Det gemte. Må kun læses. Kan filen ikke læses lige nu, fejler det, så det gemte ikke bliver skrevet over med ingenting."""
     global _cache
     if _cache is None:
+        broken = False
         try:
-            data = json.loads(FILE.read_text(encoding="utf-8"))
-        except (FileNotFoundError, ValueError):
-            data = {}
+            data = filer.read(FILE, {})
+        except filer.FilFejl as exc:
+            if not exc.broken:
+                raise
+            data, broken = {}, True  # siden skal kunne vises. _save siger nej, til brugeren har valgt at begynde forfra
         for key in ("drafts", "favorites", "seen"):
             data.setdefault(key, {})
         data.setdefault("rev", 0)
+        if broken:
+            return data
         _cache = data
     return _cache
 
@@ -56,14 +61,7 @@ def _edit() -> dict[str, Any]:
 def _save(data: dict[str, Any]) -> None:
     global _cache
     data["rev"] += 1
-    FILE.parent.mkdir(parents=True, exist_ok=True)
-    tmp = FILE.with_name(f"{FILE.name}.{secrets.token_hex(4)}.tmp")
-    try:
-        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(FILE)
-    except OSError:
-        tmp.unlink(missing_ok=True)
-        raise
+    filer.write(FILE, data)
     _cache = data
 
 
@@ -159,7 +157,7 @@ def decorate(chats: list[dict[str, Any]]) -> list[dict[str, Any]]:
     with _LOCK:
         try:
             drafts = _load()["drafts"]
-        except OSError:
+        except (OSError, filer.FilFejl):
             drafts = {}  # samtalerne skal vises alligevel
         for chat in chats:
             draft = drafts.get(chat["id"])
@@ -177,7 +175,7 @@ def rev() -> int:
     with _LOCK:
         try:
             return _load()["rev"]
-        except OSError:
+        except (OSError, filer.FilFejl):
             return -1
 
 
@@ -212,7 +210,7 @@ def _check(key: str) -> None:
 def api_prefs(_user: str = Depends(get_current_user)):
     with _LOCK:
         data = _load()
-        return {"now": _now(), "rev": data["rev"], "drafts": data["drafts"], "favorites": top_picks(data), "seen": data["seen"], "ultracode": data.get("ultracode", "")}
+        return {"now": _now(), "rev": data["rev"], "channel": update_channel(), "drafts": data["drafts"], "favorites": top_picks(data), "seen": data["seen"], "ultracode": data.get("ultracode", "")}
 
 
 @router.get("/api/prefs/drafts/{chat}")
@@ -247,6 +245,25 @@ def api_pick(body: PickBody, _user: str = Depends(get_current_user)):
             pick["pin"] = _now() if body.action == "pin" else 0
         _save(data)
         return {"favorites": top_picks(data)}
+
+
+def update_channel() -> str:
+    with _LOCK:
+        return "stable" if _load().get("channel") == "stable" else "beta"
+
+
+class ChannelBody(BaseModel):
+    channel: Literal["beta", "stable"]
+
+
+@router.put("/api/prefs/channel")
+def api_channel(body: ChannelBody, _user: str = Depends(get_current_user)):
+    with _LOCK:
+        if update_channel() != body.channel:
+            data = _edit()
+            data["channel"] = body.channel
+            _save(data)
+        return {"channel": body.channel}
 
 
 def advisor_wait() -> int:

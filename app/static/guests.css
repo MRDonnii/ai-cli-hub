@@ -19,3 +19,5 @@ body.guest-own :is(#chat-surface, #chat-project-sel, #chat-cwd, #chat-mode, #cha
 .g-ask { display:flex; flex-direction:column; gap:12px; padding:14px 16px; }
 .g-two { display:grid; grid-template-columns:1fr 2fr; gap:10px; }
 body.is-guest .sh-guest { display:none !important; }
+/* Gæst i kun én samtale: der kan ikke startes nye */
+body.guest-one :is(#chat-new-btn, .mb-new) { display:none !important; }

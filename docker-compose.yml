@@ -1,6 +1,8 @@
 services:
   ai-cli-hub:
-    build: .
+    image: ghcr.io/mrdonnii/ai-cli-hub:latest
+    # To build locally instead (e.g. on arm64), comment out `image:` and uncomment `build: .`
+    # build: .
     container_name: ai-cli-hub
     hostname: ai-cli-hub
     restart: unless-stopped

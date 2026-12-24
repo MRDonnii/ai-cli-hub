@@ -157,7 +157,7 @@
   function addMachine(old) {
     let kind = old?.kind === 'unraid' ? 'unraid' : 'ssh', step = old ? 3 : 1;
     const [, u, h] = old?.ssh?.match(/^(.*)@([^@]*)$/) || [];
-    const name = field('Hvad skal den hedde?', { value: old?.name || '', placeholder: 'F.eks. Kiosk', maxLength: 60, autocapitalize: 'sentences' });
+    const name = field('Hvad skal den hedde?', { value: old?.name || '', placeholder: 'F.eks. Stue-pc', maxLength: 60, autocapitalize: 'sentences' });
     const host = field('Adressen på dit netværk', { value: h || '', placeholder: 'F.eks. 192.168.1.50', inputMode: 'url' });
     const url = field('Adressen på din Unraid', { value: old?.url || '', placeholder: 'F.eks. 192.168.1.50 eller https://unraid.eksempel.dk', inputMode: 'url', readOnly: !!old?.url });
     const user = field('Bruger på maskinen', { value: u || '', placeholder: 'F.eks. root' });

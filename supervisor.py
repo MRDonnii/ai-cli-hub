@@ -304,13 +304,25 @@ class Supervisor:
             except OSError:
                 misses += 1
             time.sleep(0.5)
+        if self.stopping.is_set():
+            return give_up("hubben blev stoppet under prøven", False)
         if misses >= 3 or not new.alive():
             return give_up("den nye version holdt op med at svare", True)
+        try:
+            self.point(slot)
+        except OSError as exc:
+            try:
+                self.point(old.slot)
+            except OSError as restore:
+                log(f"Kunne ikke gendanne henvisningen til den gamle plads. {restore}")
+            return give_up(f"kunne ikke gemme den nye plads. {exc}", True)
         self.current, self.old = new, old
-        self.point(slot)
+        try:
+            self.tidy()
+        except OSError as exc:
+            log(f"Kunne ikke rydde op i gamle udgaver. {exc}")
         old.send("drain")
         threading.Thread(target=self._let_go, args=(old,), daemon=True).start()
-        self.tidy()
         log(f"{new.version} kører nu. {old.version} gør sine svar færdige og lukker.")
         return {"ok": True, "version": new.version}
 

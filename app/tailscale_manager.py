@@ -22,7 +22,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from app import auth, handover
+from app import auth, filer, handover
 
 DATA_DIR = auth.DATA_DIR
 SOCKET = auth.TAILSCALED_SOCKET
@@ -77,10 +77,7 @@ def _status() -> dict[str, Any]:
 
 def _save(**changes: Any) -> None:
     cfg = {**auth.tailscale_config(), **changes}
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = auth.TAILSCALE_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(auth.TAILSCALE_FILE)
+    filer.write(auth.TAILSCALE_FILE, cfg)
 
 
 def _enabled() -> bool:

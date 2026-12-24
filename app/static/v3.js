@@ -87,6 +87,34 @@
   $('git-commit-btn')?.addEventListener('click', () => doGitCommit(false));
   $('git-push-btn')?.addEventListener('click', () => doGitCommit(true));
 
+  // ==================== ØDELAGTE FILER ====================
+  // Kan en af hubbens lister ikke læses, siges det. En tom liste ville se ud, som om alt var slettet.
+  window.__brokenFiles = async (names) => {
+    let changed = false;
+    for (const f of (await api('/api/filer')).broken) {
+      if (names?.includes(f.name)) continue;
+      changed = await ui.ask({
+        title: 'En fil er ødelagt', yes: 'Begynd forfra', danger: true, submit: () => api(`/api/filer/${encodeURIComponent(f.name)}/forfra`, {}),
+        text: `${f.text} Der ligger også en kopi ved siden af. Begynder du forfra, er listen tom igen, men den ødelagte fil bliver gemt, så noget af indholdet måske kan reddes.`,
+      }) || changed;
+    }
+    if (changed) location.reload();
+  };
+  const unread = (icon) => (e) => {
+    if (!/ødelagt|kan ikke læses/.test(e.message)) return ui.toast(e.message, true);
+    const box = icon === 'skills' ? skillList : planList;
+    ui.draw(box, ['fejl', e.message], () => ui.empty(icon, e.message, ui.button('Hvad kan jeg gøre?', () => window.__brokenFiles())));
+  };
+  window.addEventListener('aihub-login', async () => {
+    let told = [];
+    try { told = JSON.parse(sessionStorage.getItem('aihub_filer') || '[]'); } catch {}
+    try {
+      const names = (await api('/api/filer')).broken.map((f) => f.name);
+      try { sessionStorage.setItem('aihub_filer', JSON.stringify(names)); } catch {}
+      if (names.some((n) => !told.includes(n))) await window.__brokenFiles(told);
+    } catch {} // en gæst eller en ældre hub
+  });
+
   // ==================== 2. SKILLS ====================
   const skillBox = el('div', ''), skillList = el('div', '');
   let skills = [], skillFind = '';
@@ -135,7 +163,7 @@
     }, { cls: 'danger full' }));
   }
   ui.head('skills', () => ({ actions: [ui.round('Ny skill', 'plus', () => editSkill())] }));
-  ui.onView('skills', () => loadSkills().catch((e) => ui.toast(e.message, true)));
+  ui.onView('skills', () => loadSkills().catch(unread('skills')));
 
   // ==================== 3. VÆRKTØJER ====================
   // Det samme værktøj kan være sat op hos flere agenter. Her er det én række.
@@ -340,5 +368,5 @@
   // Fra en samtale er Planlagt måske ikke hentet endnu, og så kendes hubbens ur ikke.
   window.__plan = async (draft) => { if (hubOffset === null) await loadPlan().catch(() => {}); editTask(null, draft); };
   ui.head('schedules', () => ({ actions: [ui.round('Planlæg noget', 'plus', () => editTask())] }));
-  ui.onView('schedules', () => loadPlan().catch((e) => ui.toast(e.message, true)));
+  ui.onView('schedules', () => loadPlan().catch(unread('clock')));
 })();

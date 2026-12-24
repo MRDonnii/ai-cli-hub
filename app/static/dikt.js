@@ -237,6 +237,7 @@
   document.addEventListener('visibilitychange', () => { if (document.hidden) finish(); });
   document.addEventListener('keydown', (e) => {
     if (!now || !['Escape', 'Enter'].includes(e.key) || e.isComposing || (e.target !== input && e.target !== document.body && !shell.contains(e.target))) return;
+    if (e.key === 'Enter' && e.target === input && matchMedia('(hover:none) and (pointer:coarse)').matches) return;
     if (e.key === 'Enter' && bar.contains(e.target)) return; // knappen, man står på
     e.preventDefault();
     e.stopImmediatePropagation();

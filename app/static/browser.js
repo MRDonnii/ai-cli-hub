@@ -5,8 +5,15 @@
   let timer = 0, asking = '';
 
   const ago = (s) => (s ? `Sidst brugt ${ui.when(new Date(s * 1000))}` : '');
+  // Går det galt én gang, prøves der igen. Ellers stod listen stille, til siden blev åbnet forfra.
   async function load() {
-    clearTimeout(timer);
+    try { await show(); } finally {
+      clearTimeout(timer);
+      if ($('view-browser').classList.contains('active')) timer = setTimeout(() => load().catch(() => {}), 3000);
+    }
+  }
+  const about = (name, text) => el('section', 'u-group', el('h2', 'u-h', name), el('p', 'u-foot', text));
+  async function show() {
     const d = await api('/api/browsers');
     ui.setValue('browser', d.browsers.length ? String(d.browsers.length) : 'Ingen');
     const line = (b) => {
@@ -17,8 +24,9 @@
       ...(d.waiting.length ? [group('Vil gerne forbindes', d.waiting.map((w) => row({ dot: 'ask', title: w.name, sub: `Tallet er ${w.code}`, value: 'Svar', run: () => answer(w) })))] : []),
       group('', [...d.browsers.map(line), row({ icon: 'save', title: 'Hent udvidelsen', sub: 'Til Chrome, Edge og Brave på computeren', href: '/api/browsers/extension.zip' }), row({ icon: 'info', title: 'Sådan lægger du den ind', run: guide })],
         'Med udvidelsen har du dine samtaler ved siden af den side, du er på. En agent kan først se eller styre browseren, når du siger ja i selve browseren.'),
+      about('Hvad agenten må', 'Agenten spørger i browseren ved nye sider, og før den sender, sletter eller køber noget. Har du valgt »Spørg ikke mere«, spørger den kun før et endeligt køb eller en betaling, f.eks. når knappen hedder Køb nu, Betal eller Gennemfør ordre. Alt andet gør den selv.'),
+      about('Altid spærret', 'Banker, MitID, Digital Post, skat, borger.dk, sundhed.dk, virk.dk, pension, forsikring, betalingstjenester, kryptobørser, adgangskodeprogrammer og hubben selv. Adgangskoder, engangskoder og kortnumre kan agenten hverken læse eller udfylde.'),
     ]);
-    if ($('view-browser').classList.contains('active')) timer = setTimeout(() => load().catch(() => {}), 3000);
   }
   function open(b) {
     const c = b.control;
@@ -26,7 +34,17 @@
       title: b.name, body: el('div', '', note(c ? (c.state === 'asking' ? 'En agent spørger om lov i browseren.' : 'En agent bruger browseren lige nu.') : b.online ? 'Browseren er åben og forbundet.' : `${ago(b.seen)}.`),
         ui.list(...[c && row({ icon: 'chat', title: 'Gå til samtalen', run: () => { sheet.close(); window.__openWhenReady?.(c.chat); } }),
           c && row({ icon: 'stop', title: 'Stop agenten', arrow: false, run: async () => { await api(`/api/browsers/${b.id}/stop`, {}); sheet.close(); await load(); } }),
+          row({ icon: 'clock', title: 'Det har agenten gjort', sub: 'Tid, side og handling', run: () => { sheet.close(); history_(b).catch((e) => ui.toast(e.message, true)); } }),
           row({ icon: 'trash', title: 'Fjern', danger: true, run: () => { sheet.close(); remove(b); } })].filter(Boolean))),
+    });
+  }
+  // De seneste 200 handlinger. Det, der er skrevet i felter, gemmes aldrig
+  async function history_(b) {
+    const { log } = await api(`/api/browsers/${b.id}/log`);
+    const sheet = ui.sheet({
+      title: 'Det har agenten gjort', body: log.length ? el('div', 'u-stack', note(`${b.name}. Det, der er skrevet i felter, bliver aldrig gemt her.`, 'soft'),
+        ui.list(...log.map((x) => row({ title: x.what + (x.times > 1 ? ` (${x.times} gange)` : ''), sub: [ui.when(new Date(x.at * 1000)), x.site, x.title].filter(Boolean).join(' · '), wrap: true })))) : note('Agenten har ikke gjort noget i browseren endnu.'),
+      foot: log.length && ui.button('Ryd listen', () => { sheet.close(); ui.ask({ title: 'Ryd listen?', text: 'Så kan du ikke længere se, hvad agenten har gjort i browseren.', yes: 'Ryd', danger: true, submit: () => api(`/api/browsers/${b.id}/log`, null, 'DELETE') }); }, { cls: 'full' }),
     });
   }
   const remove = (b) => ui.ask({ title: `Fjern ${b.name}?`, text: 'Browseren mister adgangen med det samme og skal forbindes igen for at bruges.', yes: 'Fjern', danger: true, submit: async () => { await api(`/api/browsers/${b.id}`, null, 'DELETE'); await load(); } });
@@ -52,7 +70,7 @@
     asking = w.id;
     const name = ui.field('Navn', { value: w.name, maxLength: 40 }), code = el('div', 'br-code', w.code);
     const yes = await ui.ask({
-      title: 'Forbind denne browser?', yes: 'Forbind', more: [code, name.box, note('Den kan læse og skrive i dine samtaler. Du kan altid fjerne den igen her.', 'soft')],
+      title: 'Forbind denne browser?', yes: 'Forbind', more: [code, name.box, note('Den kan læse og skrive i dine samtaler. Den kan også starte agenter, der kører kommandoer på hubben. Du kan altid fjerne den igen her.', 'soft')],
       text: 'Sig kun ja, hvis du selv lige har trykket Forbind i udvidelsen, og den viser det samme tal:',
       submit: () => api(`/api/browsers/pair/${w.id}`, { ok: true, name: name.value }),
     });

@@ -56,6 +56,7 @@ window.__ui = (() => {
 
   // --- Hubben ---
   async function api(path, body, method) {
+    if ($('login-screen')?.classList.contains('hidden') === false && !/^\/api\/(auth|gaest)\//.test(path)) throw new Error('Log ind igen.');
     let res;
     try {
       res = await fetch(path, {
@@ -67,8 +68,8 @@ window.__ui = (() => {
     if (res.ok) return data;
     if (res.status === 401 && !path.startsWith('/api/auth/')) window.__showLogin?.();
     const d = data.detail;
-    const err = new Error((typeof d === 'string' ? d : d?.message)
-      || (res.status === 401 ? 'Du er logget ud. Log ind igen.' : res.status === 422 ? 'Et af felterne er ikke udfyldt rigtigt.' : `Det gik ikke (fejl ${res.status}).`));
+    const err = Object.assign(new Error((typeof d === 'string' ? d : d?.message)
+      || (res.status === 401 ? 'Du er logget ud. Log ind igen.' : res.status === 422 ? 'Et af felterne er ikke udfyldt rigtigt.' : `Det gik ikke (fejl ${res.status}).`)), { status: res.status, wait: Number(res.headers.get('Retry-After')) || 0 });
     if (d && !Array.isArray(d) && typeof d === 'object') Object.assign(err, { code: d.code, command: d.command, commandWindows: d.command_windows });
     throw err;
   }
@@ -100,6 +101,18 @@ window.__ui = (() => {
     if (key) b.dataset.key = key;
     if (name) b.setAttribute('aria-label', `${label}: ${name}`);
     return work(b, run);
+  }
+  // Efter for mange forkerte koder: knappen tæller ned, til der må prøves igen.
+  function pause(b, seconds) {
+    if (!seconds) return;
+    const end = Date.now() + seconds * 1000, text = b.dataset.text ||= b.textContent;
+    clearTimeout(b.pausing);
+    (function tick() {
+      const left = Math.ceil((end - Date.now()) / 1000);
+      b.disabled = left > 0;
+      b.textContent = left > 0 ? `Vent ${left < 60 ? `${left} sek.` : `${Math.floor(left / 60)}.${two(left % 60)} min.`}` : text;
+      if (left > 0) b.pausing = setTimeout(tick, 500);
+    })();
   }
   function round(label, ic, run) {
     const b = el('button', 'u-round', icon(ic));
@@ -348,5 +361,5 @@ window.__ui = (() => {
   // Kort sti: "~" i stedet for hjemmemappen
   const place = (path) => String(path || '').replace(/^\/home\/[^/]+/, '~');
 
-  return { $, phone, calm, api, el, icon, work, button, round, toggle, row, list, group, note, empty, loading, search, draw, field, select, check, sheet, form, ask, toast, when, clock, two, dayGap, shortAgent, agentName, agents, folderName, place, quota, quotaLabel, counts, stale, bar, reset, level, onView, setValue, values, head, heads };
+  return { $, phone, calm, api, el, icon, work, button, pause, round, toggle, row, list, group, note, empty, loading, search, draw, field, select, check, sheet, form, ask, toast, when, clock, two, dayGap, shortAgent, agentName, agents, folderName, place, quota, quotaLabel, counts, stale, bar, reset, level, onView, setValue, values, head, heads };
 })();

@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from app import chat_manager as chats
-from app import accounts, branch, claude_live, handover, push
+from app import accounts, branch, claude_live, handover, programs, push
 
 MAX_TRIES = 2  # i træk for samme spørgsmål. Er det selve arbejdet, der vælter hubben, skal det ikke blive ved
 MAX_AGE = 12 * 3600
@@ -91,10 +91,7 @@ def _still_there(rec: dict[str, Any]) -> bool:
         return False  # er det hubbens egen, holder claude_live styr på den
     since = _orphans.setdefault((pid, ticks), time.monotonic())
     if time.monotonic() - since > ORPHAN_S:  # ingen kan høre, hvad det siger, så det kan ikke blive færdigt
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except OSError:
-            pass
+        programs.send(programs.family(pid), signal.SIGTERM)
     return True
 
 
@@ -103,10 +100,10 @@ def state(chat: dict[str, Any], busy: bool) -> str:
     rec = chat["resume"]
     if chat.get("deleted") or time.time() - rec["at"] > MAX_AGE:
         return "no"
-    if chat.get("guest"):
+    if who := rec.get("guest", chat.get("guest")):
         from app import guests
 
-        if not guests.still_in(chat["guest"]):
+        if not guests.still_in(who):
             return "no"
     of, alt = rec["of"], (rec.get("marks") or {}).get("alt") or ""
     asked = next((m for m in chat["messages"] if m.get("id") == of), None)

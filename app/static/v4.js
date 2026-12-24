@@ -29,10 +29,6 @@
 
   window.__notifyTaskDone = () => { if (ui.chime()) playDoneChime(); }; // slås fra under Stemme
 
-  window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') $('preview-modal')?.classList.add('hidden');
-  });
-
   // ==================== 2. FIL-BROWSER & KODEFREMVISER I HØJRE SKUFFE ====================
   let curSubpath = '';
   let curViewingFile = null;
@@ -94,12 +90,12 @@
 
   // ==================== 3. LIVE HTML/SVG PREVIEW (ARTIFACTS) ====================
   window.__previewCode = (btn) => {
-    const code = btn.closest('.code-wrap').querySelector('code')?.textContent || '';
-    const frame = $('preview-frame');
-    if (frame) frame.srcdoc = code;
-    $('preview-modal')?.classList.remove('hidden');
+    const code = (btn.closest('.code-wrap').querySelector('code')?.textContent || '').trim();
+    if (!code) return;
+    // En tegning vises som et billede og en side i den store visning: uden adgang til nettet, og den stopper, når den lukkes.
+    const drawing = /^(<\?xml[^>]*>\s*)?<svg[\s>]/i.test(code);
+    window.__viewPictures([{ kind: drawing ? 'diagram' : 'page', code, name: drawing ? 'Tegning' : (code.match(/<title>([^<]{1,60})<\/title>/i) || [])[1] || 'Side' }], 0, btn);
   };
-  $('preview-close-btn')?.addEventListener('click', () => $('preview-modal')?.classList.add('hidden'));
 
   // ==================== 4. EKSPORTÉR SAMTALE (MARKDOWN) ====================
   $('chat-export-btn')?.addEventListener('click', () => {

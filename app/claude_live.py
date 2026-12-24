@@ -11,6 +11,7 @@ import json
 import os
 import time
 import uuid
+import weakref
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +32,8 @@ COMMAND_WAIT_S = 600  # så længe venter en ny besked på en kommando, når der
 _LIMIT = 64 * 1024 * 1024
 
 _live: dict[str, "_Live"] = {}
+# Kun én ad gangen må starte Claude på en samtale. Ellers kunne et svar og _tend starte hver sin.
+_starting: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
 _fails: dict[str, float] = {}
 _sessions: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}  # de filer, Claude selv skriver om det, den har åbent
 _loop_task: asyncio.Task[Any] | None = None
@@ -228,6 +231,8 @@ class _Live:
         self.waked = False  # Claude er selv gået i gang, f.eks. fordi en agent i baggrunden blev færdig
         self.how: dict[str, Any] | None = None  # sådan fortsættes det seneste svar, hvis hubben går ned (resume.py)
         self.behind: dict[str, Any] | None = None  # det samme, når det står på disken
+        self.guest = ""  # gæsten bag det seneste svar. Tom, når det er ejeren
+        self.whose: dict[str, str] = {}  # det samme for hver opgave i baggrunden
         self.before: tuple[dict[str, Any] | None, set[str]] = (None, set())  # det forrige svar, og det, der var i baggrunden, da det nye begyndte
 
     def at_work(self) -> bool:
@@ -248,7 +253,7 @@ class _Live:
 
     def begins(self, how: dict[str, Any] | None) -> None:
         """Et nyt svar går i gang. Stoppes det, er det forrige svars agenter stadig i gang og skal ikke glemmes."""
-        self.before, self.how = (self.how, self._tasks()), how
+        self.before, self.how, self.guest = (self.how, self._tasks()), how, (how or {}).get("guest") or ""
 
     def remember(self) -> None:
         """Husker på disken, at der er agenter i gang efter svaret, så arbejdet kan fortsætte, hvis hubben går ned."""
@@ -262,12 +267,16 @@ class _Live:
         except OSError as exc:
             print(f"[AI-CLI-Hub] Arbejdet i baggrunden kunne ikke huskes: {exc}", flush=True)
 
-    def stop_background(self) -> None:
-        """Brugeren vil have det stoppet, så det skal heller ikke fortsætte senere."""
-        self.how = None
-        self.remember()
-        for task in self._tasks():
+    def stop_background(self, guest: str | None = None) -> None:
+        """Brugeren vil have det stoppet, så det skal heller ikke fortsætte senere. guest: kun det, den gæst satte i gang."""
+        if guest in (None, (self.how or {}).get("guest")):
+            self.how = None
+            self.remember()
+        for task in self._tasks() if guest is None else self.of(guest):
             self.ask("hjaelper", {"subtype": "stop_task", "task_id": task})
+
+    def of(self, guest: str) -> set[str]:
+        return {t for t in self._tasks() if self.whose.get(t) == guest}
 
     def same(self, account: str, args: list[str], cwd: str, sid: str) -> bool:
         return not self.closing and not self.refused and (self.account, self.args, self.cwd, self.sid) == (account, args, cwd, sid)
@@ -435,6 +444,7 @@ class _Live:
             spoerg.mode_seen(self, str(ev["permissionMode"]))
         if kind == "system" and ev.get("subtype") == "background_tasks_changed":
             had, self.background = self.background, [t for t in ev.get("tasks") or [] if isinstance(t, dict)]
+            self.whose = {t: self.whose.get(t, self.guest) for t in self._tasks()}
             if had and not self.background:
                 self.grace = self.heard + 120
             if self.turn is None:
@@ -476,6 +486,8 @@ class _Live:
                 self.inserted.add(command)
             elif ev.get("state") == "started":
                 self.current = command
+                if command not in self.mine:  # ejeren skriver selv i Claude-appen
+                    self.guest = ""
                 self.idle.clear()
             elif ev.get("state") != "queued" and command == self.current:  # stoppet uden et svar
                 self.current = ""
@@ -693,6 +705,15 @@ def _split(cmd: list[str]) -> tuple[list[str], str]:
 
 async def start_turn(chat: dict[str, Any], account: str, cmd: list[str], cwd: str, env: dict[str, str], sid: str | None, status: Any) -> Turn:
     """Sender beskeden til den Claude, der allerede har samtalen, eller starter en. Kan rejse FileNotFoundError ligesom et program."""
+    async with _start_lock(chat["id"]):
+        return await _start_turn(chat, account, cmd, cwd, env, sid, status)
+
+
+def _start_lock(chat_id: str) -> asyncio.Lock:
+    return _starting.setdefault(chat_id, asyncio.Lock())
+
+
+async def _start_turn(chat: dict[str, Any], account: str, cmd: list[str], cwd: str, env: dict[str, str], sid: str | None, status: Any) -> Turn:
     args, text = _split(cmd)
     chat_id, sid = chat["id"], sid or ""
     live = _live.get(chat_id)
@@ -896,6 +917,23 @@ async def stop_current(chat_id: str) -> None:
         await live.close(force=True)
 
 
+async def drop_guest(chat_id: str, guest: str) -> None:
+    """Gæsten er gået. Det, den satte i gang i baggrunden, stopper, men ejerens eget arbejde i samme samtale fortsætter."""
+    live = _live.get(chat_id)
+    if not live or not (live.of(guest) or live.guest == guest):
+        return
+    live.stop_background(guest)
+    for _ in range(20):  # Claude rydder selv op efter sine kommandoer, når den får lov
+        if not live.of(guest) and (live.idle.is_set() or live.turn):
+            break
+        await asyncio.sleep(0.1)
+    if live.turn is None and live.guest == guest and (live.at_work() or not live.idle.is_set()):
+        if live._tasks() - live.of(guest):
+            await stop_current(chat_id)
+        else:
+            await live.close(force=True)  # ellers gik den selv videre med det, den nåede. Den åbnes igen i appen bagefter
+
+
 async def forget(chat_id: str) -> None:
     """Samtalen er slettet i hubben."""
     live = _live.get(chat_id)
@@ -941,8 +979,6 @@ def _recent() -> list[dict[str, Any]]:
 
 async def _tend() -> None:
     """Holder de nyeste samtaler åbne i appen, også efter en genstart eller et skift af version."""
-    from app.chat_manager import _claude_env, _find_bin, load_chat
-
     recent = await asyncio.to_thread(_recent)
     ids = {c["id"] for c in recent}
     for cid, live in list(_live.items()):
@@ -952,31 +988,42 @@ async def _tend() -> None:
         cid = meta["id"]
         if cid in _live or time.time() - _fails.get(cid, 0) < 900 or not handover.is_active():
             continue
-        chat = await asyncio.to_thread(load_chat, cid)
-        app = (chat or {}).get("app") or {}
-        key = "chat_sessions" if (chat or {}).get("last_surface") == "chat" else "provider_sessions"
-        sid = ((chat or {}).get(key) or {}).get(app.get("account"))
-        if not sid or accounts.gone(app["account"]) or not app.get("args") or not Path(app.get("cwd") or "/-").is_dir():
-            continue
-        env = _claude_env(app["account"], {**os.environ, "AI_HUB_CHAT": cid, "TERM": "xterm-256color"})
-        live = _Live(cid, app["account"], [*app["args"], *spoerg.live_flags(app["args"])], app["cwd"], env, sid)
-        path = await asyncio.to_thread(_transcript, live.config, sid)
-        if not path or await asyncio.to_thread(open_elsewhere, live.config, sid):
-            continue
-        live.offset = (chat or {}).get("app_offset")
-        if live.offset == 0 and (chat or {}).get("app_new") != sid:  # 0 betyder kun "hent det hele" efter /clear
-            live.offset = None
-        live.moved(await asyncio.to_thread(fetch_new, cid, path, live.offset))
-        if cid in _live or cid not in {c["id"] for c in await asyncio.to_thread(_recent)} or accounts.gone(app["account"]):
-            continue  # der er lige skrevet i den, eller kontoen er lige fjernet
-        many = choice("", "", "large")[1]
-        live.args = [_find_bin("claude"), *(many if a == _OLD_ULTRACODE else a for a in live.args[1:])]
-        _live[cid] = live
-        try:
-            await live.start(str(chat.get("title") or ""))
-        except OSError:
-            _live.pop(cid, None)
-            _fails[cid] = time.time()
+        lock = _start_lock(cid)
+        if not lock.locked():  # ellers er et svar ved at starte den
+            async with lock:
+                await _open(cid)
+
+
+async def _open(cid: str) -> None:
+    """Åbner samtalen i Claude, så den også kan bruges i appen."""
+    from app.chat_manager import _claude_env, _find_bin, load_chat
+    from app import styring
+
+    chat = await asyncio.to_thread(load_chat, cid)
+    app = (chat or {}).get("app") or {}
+    key = "chat_sessions" if (chat or {}).get("last_surface") == "chat" else "provider_sessions"
+    sid = ((chat or {}).get(key) or {}).get(app.get("account"))
+    if not sid or accounts.gone(app["account"]) or not app.get("args") or not Path(app.get("cwd") or "/-").is_dir():
+        return
+    env = _claude_env(app["account"], {**os.environ, "AI_HUB_CHAT": cid, styring.PROOF: styring.proof_for(cid), "TERM": "xterm-256color"})
+    live = _Live(cid, app["account"], [*app["args"], *spoerg.live_flags(app["args"])], app["cwd"], env, sid)
+    path = await asyncio.to_thread(_transcript, live.config, sid)
+    if not path or await asyncio.to_thread(open_elsewhere, live.config, sid):
+        return
+    live.offset = (chat or {}).get("app_offset")
+    if live.offset == 0 and (chat or {}).get("app_new") != sid:  # 0 betyder kun "hent det hele" efter /clear
+        live.offset = None
+    live.moved(await asyncio.to_thread(fetch_new, cid, path, live.offset))
+    if cid in _live or cid not in {c["id"] for c in await asyncio.to_thread(_recent)} or accounts.gone(app["account"]):
+        return  # der er lige skrevet i den, eller kontoen er lige fjernet
+    many = choice("", "", "large")[1]
+    live.args = [_find_bin("claude"), *(many if a == _OLD_ULTRACODE else a for a in live.args[1:])]
+    _live[cid] = live
+    try:
+        await live.start(str(chat.get("title") or ""))
+    except OSError:
+        _live.pop(cid, None)
+        _fails[cid] = time.time()
 
 
 async def _loop() -> None:

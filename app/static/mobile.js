@@ -507,7 +507,7 @@
     setSelect('chat-project-sel', pid);
     // Uden en oprettet samtale følger mappen projektet her. Ellers gør chat.js det.
     const folder = made?.cwd;
-    if (!state.activeChatId && folder && [...$('chat-cwd').options].some((o) => o.value === folder)) $('chat-cwd').value = folder;
+    if (!state.activeChatId && folder && [...$('chat-cwd').options].some((o) => o.value === folder)) setSelect('chat-cwd', folder);
     sync();
   }
   function newChat({ surface = '', project = '', text: draft = '' } = {}) {
@@ -1211,14 +1211,20 @@
     setTimeout(async () => {
       if (turnNo !== asked) return;
       const d = await get(`/api/search?q=${encodeURIComponent(q)}`).catch(() => null);
-      const more = (d?.results || []).filter((r) => r.snippet && !chats.some((c) => c.id === (r.id || r.chat_id))).slice(0, 15);
-      if (turnNo !== asked || !more.length) return;
+      if (turnNo !== asked || !d?.results?.length) return;
       none.hidden = true;
-      inside.append(el('h3', '', 'I samtalerne'), ...more.map((r) => {
-        const b = row({ icon: r.surface === 'chat' ? 'chat' : 'code', text: r.title, run: () => openChat(r.id || r.chat_id) });
-        b.querySelector('.mb-row-t').append(el('small', '', r.snippet));
+      const titleGroup = chats.length && sideList.firstElementChild;
+      const ids = new Set(d.results.map((r) => r.id));
+      const extra = chats.filter((c) => !ids.has(c.id));
+      if (titleGroup) titleGroup.remove();
+      inside.append(el('h3', '', 'Samtaler'), ...d.results.map((r) => {
+        const b = row({ icon: kindOf(r), text: r.title, run: async () => {
+          if (await openChat(r.id) && r.snippet) window.__find.jump(r);
+        } });
+        b.querySelector('.mb-row-t').insertAdjacentHTML('beforeend', window.__hitSnippet(r));
         return b;
-      }));
+      }), ...extra.map(sideChat));
+      sideList.prepend(inside);
     }, 220);
   }
   sideFind.addEventListener('input', find);

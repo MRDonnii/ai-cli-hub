@@ -12,6 +12,8 @@ from urllib.parse import urlsplit
 import httpx
 
 ACTIONS = {"start": "start", "stop": "stop", "restart": "restart"}
+DONE = {"start": "startet", "stop": "stoppet", "restart": "genstartet"}
+SETTLE_S = 15
 
 
 def clean_url(raw: str) -> str:
@@ -39,7 +41,8 @@ def _private(host: str) -> bool:
         return host.lower().endswith((".local", ".lan", ".home", ".internal")) or "." not in host
 
 
-def ask(url: str, key: str, query: str, variables: dict[str, Any] | None = None, timeout: float = 20) -> dict[str, Any]:
+def ask(url: str, key: str, query: str, variables: dict[str, Any] | None = None, timeout: float = 20, whole: bool = False) -> dict[str, Any]:
+    """whole: svaret skal være helt uden fejl. Ellers bruges den del, der kom med."""
     from app.machines_manager import MachineError
 
     try:
@@ -70,7 +73,7 @@ def ask(url: str, key: str, query: str, variables: dict[str, Any] | None = None,
             raise MachineError("auth", "Unraid kender ikke nøglen")
         if code == "FORBIDDEN" or "forbidden" in text.lower():
             raise MachineError("denied", "Nøglen har ikke lov til det. Giv den flere rettigheder i Unraid.")
-        if not data.get("data") or not any(data["data"].values()):
+        if whole or not data.get("data") or not any(data["data"].values()):
             raise RuntimeError(f"Unraid svarede: {text}")
     elif res.status_code in (401, 403):  # f.eks. en server foran Unraid, der selv siger nej
         raise MachineError("auth", f"Adressen afviste nøglen (svar {res.status_code})")
@@ -87,14 +90,14 @@ def clean_host(location: str) -> str:
         return "en anden adresse"
 
 
-def query(machine: dict[str, Any], text: str, variables: dict[str, Any] | None = None, timeout: float = 20) -> dict[str, Any]:
+def query(machine: dict[str, Any], text: str, variables: dict[str, Any] | None = None, timeout: float = 20, whole: bool = False) -> dict[str, Any]:
     from app.machines_manager import SECRETS_DIR, MachineError
 
     try:
         key = (SECRETS_DIR / machine["id"]).read_text(encoding="utf-8").strip()
     except OSError:
         raise MachineError("auth", "Nøglen mangler i hubben. Skriv den igen.")
-    return ask(machine["url"], key, text, variables, timeout)
+    return ask(machine["url"], key, text, variables, timeout, whole)
 
 
 def detect(url: str, key: str) -> str:
@@ -131,7 +134,8 @@ def _is_hub(cid: str, name: str) -> bool:
     from app.machines_manager import SELF_CONTAINER, _own_container_id
 
     own, cid = _own_container_id(), cid.rsplit(":", 1)[-1]
-    return cid.startswith(own) if own and re.fullmatch(r"[0-9a-f]{12,64}", cid) else name == SELF_CONTAINER
+    # Begge kan være den korte udgave på 12 tegn.
+    return cid.startswith(own) or own.startswith(cid) if own and re.fullmatch(r"[0-9a-f]{12,64}", cid) else name == SELF_CONTAINER
 
 
 def containers(machine: dict[str, Any]) -> list[dict[str, Any]]:
@@ -162,7 +166,12 @@ def action(machine: dict[str, Any], name: str, what: str) -> None:
     if found["self"]:
         raise ValueError("Hubben kan ikke stoppe sig selv herfra. Brug Opdateringer.")
     cid = found["id"]
-    run = lambda step: query(machine, f"mutation($id: PrefixedID!) {{ docker {{ {step}(id: $id) {{ id state }} }} }}", {"id": cid}, timeout=90)
+
+    def run(step: str) -> None:
+        done = query(machine, f"mutation($id: PrefixedID!) {{ docker {{ {step}(id: $id) {{ id state }} }} }}", {"id": cid}, timeout=90, whole=True)
+        if not (done.get("docker") or {}).get(step):
+            raise RuntimeError(f"Unraid svarede ikke på, om {name} blev {DONE[step]}")
+
     try:
         run(what)
     except RuntimeError as exc:
@@ -170,6 +179,12 @@ def action(machine: dict[str, Any], name: str, what: str) -> None:
             raise
         run("stop")  # ældre Unraid har ikke genstart
         run("start")
+    # Et ja er ikke nok: der ses efter, om det også skete.
+    until = time.monotonic() + SETTLE_S
+    while (_container(machine, name)["state"] == "running") == (what == "stop"):
+        if time.monotonic() > until:
+            raise RuntimeError(f"Unraid sagde ja, men {name} kører stadig" if what == "stop" else f"{name} blev {DONE[what]}, men kører ikke. Se dens log.")
+        time.sleep(1)
 
 
 # --- Kommandoen `maskine <id> …` ---
@@ -182,7 +197,7 @@ def command(machine: dict[str, Any], args: list[str]) -> int:
     text = " ".join(args).strip()
     word, *rest = text.split() or [""]
     if text.startswith(("{", "query", "mutation")):
-        print(json.dumps(query(machine, text, timeout=120), indent=1, ensure_ascii=False))
+        print(json.dumps(query(machine, text, timeout=120, whole=text.startswith("mutation")), indent=1, ensure_ascii=False))
     elif word == "containere":
         for c in sorted(containers(machine), key=lambda c: (c["state"] != "running", c["name"].lower())):
             print("\t".join((c["name"], c["state"], c["status"], c["image"])))

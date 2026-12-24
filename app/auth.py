@@ -1,13 +1,18 @@
 from __future__ import annotations
 
+import asyncio
+import fcntl
 import hashlib
 import hmac
 import http.client
 import json
 import os
+import re
 import secrets
 import socket
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -15,6 +20,8 @@ from urllib.parse import urlparse
 import httpx
 from fastapi import HTTPException, Request, WebSocket
 from fastapi.requests import HTTPConnection
+from fastapi.responses import JSONResponse
+from starlette.datastructures import Headers
 
 from app.handover import RELAY_FLAG
 
@@ -64,19 +71,78 @@ def _pbkdf2_hash(password: str, salt_hex: str) -> str:
     return dk.hex()
 
 
-def _load_auth() -> dict[str, Any]:
+class AuthUnreadable(HTTPException):
+    """Login-filen findes, men kan ikke bruges. Så må der ikke laves en ny bruger oven i den."""
+
+    def __init__(self, text: str) -> None:
+        super().__init__(status_code=503, detail=text)
+
+
+class WrongPassword(HTTPException):
+    pass
+
+
+@contextmanager
+def _locked() -> Iterator[None]:
+    """To kald må ikke læse, ændre og gemme filen oven i hinanden."""
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    if AUTH_FILE.exists():
+    with open(f"{AUTH_FILE}.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def _read_auth() -> dict[str, Any] | None:
+    """None kun når filen ikke findes."""
+    try:
+        raw = AUTH_FILE.read_bytes()
+        stamp = int(AUTH_FILE.stat().st_mtime)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        print(f"[AI-CLI-Hub] Login-filen kan ikke læses: {exc}", flush=True)
+        raise AuthUnreadable("Hubben kan ikke læse filen med dit login lige nu. Prøv igen om lidt. Bliver det ved, så se efter på serveren, om disken er fuld eller låst.")
+    try:
+        data = json.loads(raw)
+        if all(isinstance(data[k], str) and data[k] for k in ("username", "salt", "password_hash")) and bytes.fromhex(data["salt"]):
+            return data
+    except (ValueError, KeyError, TypeError):
+        pass
+    copy = AUTH_FILE.with_name(f"{AUTH_FILE.name}.ødelagt-{stamp}")  # samme navn hver gang, så der kun bliver én kopi
+    if not copy.exists():
         try:
-            return json.loads(AUTH_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            pass
-    init_user = os.environ.get("AI_HUB_INIT_USER", "admin").strip() or "admin"
+            _write(copy, raw)
+            print(f"[AI-CLI-Hub] Login-filen {AUTH_FILE} er ødelagt. En kopi ligger i {copy.name}", flush=True)
+        except OSError as exc:
+            print(f"[AI-CLI-Hub] Login-filen {AUTH_FILE} er ødelagt og kunne ikke kopieres: {exc}", flush=True)
+    raise AuthUnreadable(f"Filen med dit login er ødelagt, så ingen kan logge ind. Læg en sikkerhedskopi af {AUTH_FILE.name} tilbage i hubbens datamappe. Har du ingen, så slet filen. Så laver hubben et nyt login, og koden er den fra opsætningen eller står i hubbens log. En kopi af den ødelagte fil ligger ved siden af.")
+
+
+def _write(path: Path, raw: bytes) -> None:
+    """Enten den gamle eller den nye fil, aldrig en halv, heller ikke efter et strømsvigt."""
+    tmp = path.with_name(f"{path.name}.{secrets.token_hex(4)}.tmp")
+    try:
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+            f.write(raw)
+            f.flush()
+            os.fsync(f.fileno())
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    folder = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(folder)
+    except OSError:
+        pass  # nogle drev kan ikke det, og filen er på plads
+    finally:
+        os.close(folder)
+
+
+def _first_auth() -> dict[str, Any]:
+    init_user = os.environ.get("AI_HUB_INIT_USER", "aihub").strip() or "aihub"
     init_pass = os.environ.get("AI_HUB_INIT_PASSWORD", "").strip()
-    generated = False
-    if not init_pass:
+    generated = not init_pass
+    if generated:
         init_pass = secrets.token_urlsafe(12)
-        generated = True
     salt = secrets.token_hex(16)
     data = {
         "username": init_user,
@@ -87,32 +153,58 @@ def _load_auth() -> dict[str, Any]:
         "sessions": {},
         "first_password": True,  # fra opsætningen, til der er valgt en egen
     }
-    AUTH_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    os.chmod(AUTH_FILE, 0o600)
-    if generated:
+    _save_auth(data)
+    if generated:  # en, brugeren selv har valgt, må aldrig stå i loggen
         print(f"[AI-CLI-Hub] Oprettet initial bruger '{init_user}' med adgangskode: {init_pass}", flush=True)
+    return data
+
+
+def _load_auth() -> dict[str, Any]:
+    data = _read_auth()
+    if data is None:
+        with _locked():
+            data = _read_auth() or _first_auth()
     return data
 
 
 def _save_auth(data: dict[str, Any]) -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = AUTH_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    os.chmod(tmp, 0o600)
-    tmp.replace(AUTH_FILE)
+    _write(AUTH_FILE, json.dumps(data, indent=2).encode())
+
+
+@contextmanager
+def _change() -> Iterator[dict[str, Any]]:
+    _load_auth()  # laver filen, hvis den mangler. Det tager selv låsen
+    with _locked():
+        data = _read_auth() or _first_auth()
+        before = json.dumps(data)
+        yield data
+        if time.monotonic() - _BORN > HASH_AFTER:
+            data["sessions"] = {_key(k): v for k, v in data.get("sessions", {}).items()}
+        if json.dumps(data) != before:
+            _save_auth(data)
 
 
 def ensure_auth_initialized() -> None:
-    _load_auth()
+    try:
+        _load_auth()
+    except AuthUnreadable:
+        pass  # siden skal stadig kunne åbnes og sige, hvad der er galt
+
+
+def auth_problem() -> str:
+    try:
+        _load_auth()
+        return ""
+    except AuthUnreadable as exc:
+        return str(exc.detail)
 
 
 def verify_credentials(username: str, password: str) -> bool:
     data = _load_auth()
-    if username.strip() != data["username"]:
-        return False
-    expected = data["password_hash"]
-    actual = _pbkdf2_hash(password, data["salt"])
-    return hmac.compare_digest(expected, actual)
+    # Koden regnes altid ud, så svartiden ikke røber, om brugernavnet findes.
+    right = hmac.compare_digest(data["password_hash"], _pbkdf2_hash(password, data["salt"]))
+    return hmac.compare_digest(username.strip().encode(), data["username"].encode()) and right
 
 
 def local_username() -> str:
@@ -124,47 +216,136 @@ def first_password() -> bool:
     return bool(_load_auth().get("first_password"))
 
 
-def create_session(username: str) -> str:
-    data = _load_auth()
+# --- Logins ---
+# Filen har kun et aftryk af nøglen i cookien, så ingen kan logge ind med det, der står i den. Ældre logins står med selve
+# nøglen, til denne udgave har kørt lidt: går en opdatering galt, og den forrige tager over igen, kender den kun dem.
+
+_BORN = time.monotonic()
+HASH_AFTER = 600
+SEEN_EVERY = 300
+_seen_at: dict[str, float] = {}
+
+
+def _key(token: str) -> str:
+    return token if re.fullmatch(r"[0-9a-f]{64}", token) else hashlib.sha256(token.encode()).hexdigest()
+
+
+def _session(data: dict[str, Any], token: str | None) -> tuple[str, dict[str, Any]] | None:
+    """Der, hvor cookiens login står i filen, hvis det stadig gælder. Et aftryk fra filen kan ikke selv bruges som cookie."""
+    if not token or _key(token) == token:
+        return None
+    for name in (_key(token), token):
+        found = data.get("sessions", {}).get(name)
+        if found and found.get("exp", 0) >= int(time.time()):
+            return name, found
+    return None
+
+
+def device_name(agent: str) -> str:
+    """»Chrome på Windows« ud fra det, browseren fortæller om sig selv. Tom for programmer uden en side."""
+    if "AICLIHubApp" in agent:
+        return "Appen på iPad" if "iPad" in agent else "Appen på iPhone"
+    system = next((name for mark, name in (("iPhone", "iPhone"), ("iPad", "iPad"), ("Android", "Android"), ("Windows", "Windows"),
+                                           ("CrOS", "Chromebook"), ("Mac OS X", "Mac"), ("Linux", "Linux")) if mark in agent), "")
+    browser = next((name for mark, name in (("Edg", "Edge"), ("OPR/", "Opera"), ("SamsungBrowser", "Samsung Internet"), ("Firefox/", "Firefox"),
+                                            ("FxiOS", "Firefox"), ("CriOS", "Chrome"), ("Chrome/", "Chrome"), ("Safari/", "Safari")) if mark in agent), "")
+    return f"{browser} på {system}" if browser and system else browser or system
+
+
+def create_session(username: str, agent: str = "") -> str:
     now = int(time.time())
-    # Ryd udløbne sessioner
-    sessions = {k: v for k, v in data.get("sessions", {}).items() if v.get("exp", 0) > now}
     token = secrets.token_urlsafe(32)
-    sessions[token] = {"user": username, "iat": now, "exp": now + SESSION_TTL}
-    data["sessions"] = sessions
-    _save_auth(data)
+    with _change() as data:
+        # Ryd udløbne sessioner
+        sessions = {k: v for k, v in data.get("sessions", {}).items() if v.get("exp", 0) > now}
+        sessions[_key(token)] = {"user": username, "iat": now, "exp": now + SESSION_TTL, "seen": now, "name": device_name(agent)}
+        data["sessions"] = sessions
     return token
 
 
-def revoke_session(token: str | None) -> None:
-    if not token:
+def _used(token: str, agent: str) -> None:
+    """Husker, hvornår loginnet sidst blev brugt. Højst hvert femte minut, så filen ikke skrives hele tiden."""
+    key = _key(token)
+    if time.monotonic() - _seen_at.get(key, -SEEN_EVERY) < SEEN_EVERY:
         return
-    data = _load_auth()
-    if token in data.get("sessions", {}):
-        del data["sessions"][token]
-        _save_auth(data)
+    if len(_seen_at) > 1000:
+        _seen_at.clear()
+    _seen_at[key] = time.monotonic()
+    try:
+        with _change() as data:
+            if found := _session(data, token):
+                found[1].update(seen=int(time.time()), name=found[1].get("name") or device_name(agent))
+    except (OSError, HTTPException):
+        pass  # en fuld disk må ikke lukke nogen ude
+
+
+def revoke_session(token: str | None) -> bool:
+    """False, når cookien ikke var et gyldigt login. Så er der heller ikke noget at lukke."""
+    if not _session(_load_auth(), token):
+        return False
+    with _change() as data:
+        found = _session(data, token)
+        if found:
+            del data["sessions"][found[0]]
+    return bool(found)
+
+
+def devices(token: str | None) -> list[dict[str, Any]]:
+    data, now = _load_auth(), time.time()
+    mine = _session(data, token)
+    rows = [{"id": _key(k)[:16], "name": v.get("name") or "Ukendt enhed", "seen": v.get("seen") or v.get("iat") or 0, "here": bool(mine) and k == mine[0]}
+            for k, v in data.get("sessions", {}).items() if v.get("exp", 0) >= now]
+    return sorted(rows, key=lambda r: (not r["here"], -r["seen"]))
+
+
+def revoke_devices(token: str | None, device: str = "") -> int:
+    """Logger én enhed ud, eller uden `device` alle andre end den, der spørger."""
+    with _change() as data:
+        mine = _session(data, token)
+        gone = [k for k in data.get("sessions", {}) if (_key(k)[:16] == device if device else not mine or k != mine[0])]
+        for k in gone:
+            del data["sessions"][k]
+    return len(gone)
+
+
+# Et tegn til en browser om, at ejeren har været logget ind fra den. Det giver ikke adgang, men den har sin egen grænse
+# for forkerte adgangskoder, så en fremmed, der gætter løs, ikke kan spærre for ejeren. Se login_guard.py.
+KNOWN_COOKIE = "ai_hub_kendt"
+
+
+def _known_sign(device: str) -> str:
+    return hmac.new(_load_auth().get("secret_key", "").encode(), f"kendt:{device}".encode(), hashlib.sha256).hexdigest()
+
+
+def new_known() -> str:
+    device = secrets.token_hex(8)
+    return f"{device}.{_known_sign(device)}"
+
+
+def known_device(conn: HTTPConnection) -> str:
+    device, _, sign = (conn.cookies.get(KNOWN_COOKIE) or "").partition(".")
+    return device if re.fullmatch(r"[0-9a-f]{16}", device) and _load_auth().get("secret_key") and hmac.compare_digest(sign.encode(), _known_sign(device).encode()) else ""
 
 
 def change_password(current_password: str, new_password: str | None = None, new_username: str | None = None) -> None:
-    data = _load_auth()
-    if not hmac.compare_digest(data["password_hash"], _pbkdf2_hash(current_password, data["salt"])):
-        raise HTTPException(status_code=400, detail="Nuværende adgangskode er forkert")
-    changed = False
-    if new_username and new_username.strip() and new_username.strip() != data["username"]:
-        data["username"] = new_username.strip()
-        changed = True
-    if new_password:
-        if len(new_password) < 8:
-            raise HTTPException(status_code=400, detail="Ny adgangskode skal være mindst 8 tegn")
-        salt = secrets.token_hex(16)
-        data["salt"] = salt
-        data["password_hash"] = _pbkdf2_hash(new_password, salt)
-        data.pop("first_password", None)
-        changed = True
-    if not changed:
-        raise HTTPException(status_code=400, detail="Ingen ændringer angivet")
-    data["sessions"] = {}
-    _save_auth(data)
+    with _change() as data:
+        if not hmac.compare_digest(data["password_hash"], _pbkdf2_hash(current_password, data["salt"])):
+            raise WrongPassword(status_code=400, detail="Nuværende adgangskode er forkert")
+        changed = False
+        if new_username and new_username.strip() and new_username.strip() != data["username"]:
+            data["username"] = new_username.strip()
+            changed = True
+        if new_password:
+            if len(new_password) < 8:
+                raise HTTPException(status_code=400, detail="Ny adgangskode skal være mindst 8 tegn")
+            salt = secrets.token_hex(16)
+            data["salt"] = salt
+            data["password_hash"] = _pbkdf2_hash(new_password, salt)
+            data.pop("first_password", None)
+            changed = True
+        if not changed:
+            raise HTTPException(status_code=400, detail="Ingen ændringer angivet")
+        data["sessions"] = {}
 
 
 def _check_trusted_proxy(headers: Any) -> str | None:
@@ -181,15 +362,35 @@ def _check_trusted_proxy(headers: Any) -> str | None:
 
 
 def validate_token(token: str | None) -> str | None:
-    if not token:
+    try:
+        found = _session(_load_auth(), token) if token else None
+    except AuthUnreadable:
         return None
-    data = _load_auth()
-    sess = data.get("sessions", {}).get(token)
-    if not sess:
-        return None
-    if sess.get("exp", 0) < int(time.time()):
-        return None
-    return sess.get("user")
+    return found[1].get("user") if found else None
+
+
+# --- Åbne forbindelser ---
+# Login tjekkes kun, når en terminal eller en skærm åbnes. Derfor huskes det, hvilket login den blev åbnet med.
+
+_lines: dict[asyncio.Event, str] = {}
+
+
+@contextmanager
+def open_line(websocket: WebSocket) -> Iterator[asyncio.Event]:
+    """Giver et signal, der tændes, når loginnet er logget ud. Åbnes før login tjekkes, så intet slipper imellem."""
+    token, gone = websocket.cookies.get(SESSION_COOKIE), asyncio.Event()
+    if token and validate_token(token):  # uden cookie er det Tailscale eller en proxy, som ikke kan logges ud her
+        _lines[gone] = token
+    try:
+        yield gone
+    finally:
+        _lines.pop(gone, None)
+
+
+def close_lines() -> None:
+    for gone, token in list(_lines.items()):
+        if not validate_token(token):
+            gone.set()
 
 
 _LOOPBACK = ("127.0.0.1", "::1")
@@ -238,12 +439,41 @@ def is_direct_local(conn: HTTPConnection) -> bool:
 
 
 def _own_page(headers: Any) -> bool:
-    """Tailscale-login bruger ingen cookie. En fremmed hjemmeside i browseren må derfor ikke kunne sende kald med det."""
+    """En fremmed hjemmeside i browseren må ikke kunne sende kald med brugerens login.
+
+    Kun browsere sender disse to linjer, og en side kan ikke selv ændre dem. Programmer og kommandoer har dem ikke.
+    """
     origin = headers.get("origin")
-    if not origin:
+    if not origin or headers.get("sec-fetch-site") == "same-origin":  # browseren har selv sammenlignet, også når en proxy skjuler adressen
         return True
-    host = urlparse(origin).netloc.lower()
-    return bool(host) and host in {(headers.get(name) or "").lower() for name in ("host", "x-forwarded-host")}
+    page = urlparse(origin)
+    port = {"http": ":80", "https": ":443"}.get(page.scheme, "")
+    names = [n.strip().lower() for name in ("host", "x-forwarded-host") for n in (headers.get(name) or "").split(",")]
+    return bool(page.netloc) and page.netloc.lower().removesuffix(port) in {n.removesuffix(port) for n in names}
+
+
+# Udvidelsen til browseren har altid en fremmed afsender. Den viser sin egen nøgle, og cookien bliver ikke brugt dér.
+_OWN_KEY = ("/ws/browser", "/api/browser/")
+
+
+def page_allowed(scope: Any) -> bool:
+    """Det ene sted, der afgør, om en side må ændre noget eller åbne en forbindelse. Gælder alle adresser, også nye."""
+    if scope["type"] == "http" and scope["method"] in ("GET", "HEAD", "OPTIONS") or scope["path"].startswith(_OWN_KEY):
+        return True
+    return _own_page(Headers(scope=scope))
+
+
+class OwnPageOnly:
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] not in ("http", "websocket") or page_allowed(scope):
+            return await self.app(scope, receive, send)
+        if scope["type"] == "websocket":
+            return await send({"type": "websocket.close", "code": 4403})
+        text = "Kaldet kom fra en anden side end hubbens egen. Åbn hubben på dens egen adresse. Går du gennem en proxy, skal den sende adressen med videre (X-Forwarded-Host)."
+        await JSONResponse({"detail": text}, status_code=403)(scope, receive, send)
 
 
 def tailscale_login(conn: HTTPConnection) -> str | None:
@@ -275,6 +505,7 @@ def get_current_user(request: Request) -> str:
     user = validate_token(token)
     if not user:
         raise HTTPException(status_code=401, detail="Ikke logget ind")
+    _used(token, request.headers.get("user-agent", ""))
     return user
 
 

@@ -21,8 +21,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 
 from app.auth import SESSION_COOKIE, _check_tailscale_sso, _check_trusted_proxy, get_current_user, validate_token
-from app.chat_manager import IMAGE_EXT_RE, UPLOADS_DIR, cancel_and_wait, get_upload_path, load_chat, save_changes
-from app import push, waiting
+from app.chat_manager import _ACTIVE_RUNS, IMAGE_EXT_RE, UPLOADS_DIR, asked_by, cancel_and_wait, get_upload_path, load_chat, save_changes
+from app import claude_live, filer, handover, push, resume, side, waiting
 
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
 STATE_FILE = DATA_DIR / "guests.json"
@@ -32,7 +32,8 @@ HOURS = (1, 4, 8, 24, 72)
 PERMANENT = -1  # indtil ejeren smider gæsten ud
 FOREVER = 4102444800  # år 2100
 MAX_SAVED = 20
-LEVELS = ("own", "help")
+LEVELS = ("own", "one", "help")  # "one" gemmes som "own" og samtalens nummer i "chat", så en ældre udgave ikke giver mere lov, end den skal
+MOST_MESSAGES = 10_000
 MAX_PENDING = 3
 PENDING_S = 3600  # en forespørgsel, ingen svarer på, forsvinder
 MAX_CHATS = 50
@@ -54,26 +55,20 @@ def _read() -> dict[str, Any]:
     key = (st.st_mtime_ns, st.st_size)
     if not _cache or _cache[0] != key:
         try:
-            _cache = (key, json.loads(STATE_FILE.read_text(encoding="utf-8")))
-        except (OSError, ValueError):
+            _cache = (key, filer.read(STATE_FILE, {}))
+        except filer.FilFejl:
             return {"open": False, "guests": []}
     return json.loads(json.dumps(_cache[1]))
 
 
 @contextmanager
 def _state() -> Iterator[dict[str, Any]]:
-    with _lock:
-        data = _read()
+    with _lock, filer.edit(STATE_FILE, {"open": False, "guests": []}) as data:  # filens lås gælder også den anden udgave under en opdatering
         yield data
         now = time.time()
         kept = [g for g in data["guests"] if not (g["status"] == "pending" and now - g["created"] > PENDING_S)]
         old = {g["id"] for g in kept[:-30] if g["status"] != "active"}  # en gæst med adgang må aldrig falde ud af listen
         data["guests"] = [g for g in kept if g["id"] not in old]
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
-        tmp = STATE_FILE.with_name("guests.tmp")
-        tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
-        os.chmod(tmp, 0o600)
-        tmp.replace(STATE_FILE)
 
 
 def _hash(key: str) -> str:
@@ -95,6 +90,11 @@ def still_in(gid: str) -> bool:
     return _live(next((g for g in _read()["guests"] if g["id"] == gid), None))
 
 
+def known(gid: str) -> dict[str, Any]:
+    """Gæsten med det nummer. Er den gledet ud af listen, må den ikke mere end den mindste adgang."""
+    return next((g for g in _read()["guests"] if g["id"] == gid), {"id": gid, "level": "own", "chats": []})
+
+
 def _find(data: dict[str, Any], gid: str) -> dict[str, Any]:
     g = next((g for g in data["guests"] if g["id"] == gid), None)
     if not g:
@@ -112,12 +112,24 @@ def _note(g: dict[str, Any], text: str) -> None:
 
 def has_been_in(chat_id: str) -> bool:
     """Har en gæst startet samtalen eller skrevet i den? Også en gæst, der er gået igen, for teksten står der stadig."""
-    return any(chat_id in g.get("chats", []) or chat_id in g.get("sent", []) for g in _read()["guests"])
+    if any(chat_id in g.get("chats", []) or chat_id in g.get("sent", []) for g in _read()["guests"]):
+        return True
+    # Listen over gæster glemmer de ældste. Det gør samtalen ikke.
+    try:
+        chat = load_chat(chat_id) or {}
+    except ValueError:
+        return False
+    return bool(chat.get("guest")) or any(m.get("guest") for m in chat.get("messages") or [])
 
 
 def current(request: Request) -> dict[str, Any] | None:
     """Gæsten bag kaldet, når det kommer fra en gæst. Sat af filteret, aldrig ud fra noget i selve kaldet."""
     return request.scope.get(SCOPE_KEY)
+
+
+def sender(request: Request) -> str:
+    """Gæsten, der har skrevet beskeden. Tom, når det er ejeren."""
+    return (current(request) or {}).get("id", "")
 
 
 def may_see(request: Request, chats: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -144,7 +156,7 @@ _CHAT = r"/api/chats/(?P<chat>[0-9a-f]{4,32})"
 _ALWAYS = [
     ("GET", r"/|/sw\.js|/static/[^\\]*|/gaest|/favicon\.ico|/apple-touch-icon[\w-]*\.png|/api/health|/api/auth/me"),
     ("GET|POST", r"/api/gaest/(ping|request|status|extend|leave)"),
-    ("GET", r"/api/(chats|chat/models)"),
+    ("GET", r"/api/(chats|chat/models|search)"),
     ("POST", r"/api/chats|/api/voice/transcribe"),
     ("GET", _CHAT + r"(/stream|/queue|/ask|/files/[\w.-]+)?"),
     ("POST", _CHAT + r"/(message|queue|queue/[\w-]+/now|cancel|upload|ask)"),
@@ -162,8 +174,15 @@ _EMPTY: dict[str, dict[str, Any]] = {
 }
 
 
+def _screen(name: str) -> bool:
+    """Et billede af ejerens egen skærm eller browser. De ældre fra browseren hedder bare browser.jpg."""
+    return "styring-" in name or name.endswith("_browser.jpg")
+
+
 def _allowed(method: str, path: str, g: dict[str, Any]) -> bool:
-    if "/files/" in path and "styring-" in path:  # billeder af ejerens egen skærm og browser
+    if "/files/" in path and _screen(path):
+        return False
+    if g.get("chat") and not _one_may(method, path, g):
         return False
     for methods, pattern in _ALWAYS + (_HELP if g["level"] == "help" else []):
         if method not in methods.split("|"):
@@ -176,18 +195,40 @@ def _allowed(method: str, path: str, g: dict[str, Any]) -> bool:
     return False
 
 
-def _tame(path: str, method: str, body: bytes) -> bytes:
-    """Gæster med kun egne samtaler får almindelig chat: ingen filer på serveren, ingen kommandoer."""
+def _one_may(method: str, path: str, g: dict[str, Any]) -> bool:
+    """Gæsten er lukket ind i én af ejerens samtaler: skrive og stoppe sit eget, men ikke starte nye samtaler, svare agenten for ejeren eller stoppe ejerens arbejde."""
+    m = re.fullmatch(_CHAT + r"/(?P<what>cancel|ask|queue/(?P<mid>[\w-]+)(/now)?)", path)
+    if method not in ("POST", "DELETE") or not m:
+        return path != "/api/chats" or method != "POST"
+    if m["what"] == "ask":
+        return False
+    cid = m["chat"]
+    if m["mid"] and not any(q["id"] == m["mid"] and q.get("guest") == g["id"] for q in (load_chat(cid) or {}).get("queue") or []):
+        return False
+    if method == "DELETE":
+        return True
+    there = handover.runs_elsewhere().get(cid)
+    busy = cid in _ACTIVE_RUNS or there or cid in claude_live.at_work()
+    return not busy or g["id"] in (asked_by(cid), (there or {}).get("guest"))
+
+
+def _tame(path: str, method: str, body: bytes, only: bool = False) -> bytes:
+    """Gæster uden »hjælp« får almindelig chat: ingen filer på serveren, ingen kommandoer."""
     try:
         data = json.loads(body or b"{}")
         assert isinstance(data, dict)
     except (ValueError, AssertionError):
         return b"{}"
+    if method == "PATCH" and only:
+        return b"{}"  # ejerens samtale beholder navn og model. Gæstens eget valg følger med beskeden
     if method == "PATCH":
         data = {k: v for k, v in data.items() if k in ("title", "provider", "model", "effort", "pinned")}
         return json.dumps({**data, "surface": "chat"}).encode()
     keep = ("title", "prompt", "provider", "model", "effort", "attachments", "spoken")
+    mid = data.get("message_id") or ""
     data = {k: v for k, v in data.items() if k in keep}
+    if re.fullmatch(r"[\w-]{1,64}", str(mid)):  # så en besked, der sendes igen, ikke bliver læst to gange
+        data["message_id"] = str(mid)
     chat = re.match(_CHAT, path)
     if "attachments" in data:  # alt bygges forfra ud fra den gemte fil, så gæsten ikke selv bestemmer adresser og navne
         found = []
@@ -195,6 +236,8 @@ def _tame(path: str, method: str, body: bytes) -> bytes:
             if not chat or not isinstance(item, dict):
                 continue
             name = Path(str(item.get("path") or "")).name
+            if _screen(name):
+                continue
             try:
                 file = get_upload_path(chat["chat"], name)
             except (ValueError, OSError):
@@ -204,6 +247,24 @@ def _tame(path: str, method: str, body: bytes) -> bytes:
                           "is_image": bool(IMAGE_EXT_RE.search(short)), "size": file.stat().st_size})
         data["attachments"] = found
     return json.dumps({**data, "surface": "chat"}).encode()
+
+
+def _count(g: dict[str, Any], chat_id: str, body: bytes) -> bool:
+    """Skriver beskeden i gæstens log. Falsk, når gæsten ikke må sende flere. En besked, der sendes igen med samme nummer, tæller kun én gang."""
+    try:
+        mid = str(json.loads(body).get("message_id") or "")[:80]
+        mid = mid and f"{chat_id}:{mid}"  # det samme nummer i en anden samtale er en ny besked
+    except (ValueError, AttributeError):
+        mid = ""
+    with _state() as data:
+        mine = _find(data, g["id"])
+        if not mid or mid not in mine.get("mids", []):
+            if mine.get("max") and mine.get("used", 0) >= mine["max"]:
+                return False
+            mine.update(used=mine.get("used", 0) + 1, mids=[*mine.get("mids", []), *([mid] if mid else [])][-20:])
+        mine["sent"] = sorted({*mine.get("sent", []), chat_id})
+        _note(mine, f"Skrev i en samtale ({chat_id})")
+    return True
 
 
 def _too_much(g: dict[str, Any], method: str, path: str, request: Request) -> str:
@@ -267,7 +328,7 @@ class GuestGate:
             try:
                 body = await asyncio.wait_for(whole(), BODY_S)
             except asyncio.TimeoutError:
-                body = None
+                return await JSONResponse({"detail": "Beskeden var for længe undervejs. Prøv igen"}, status_code=408, headers={"Connection": "close"})(scope, receive, send)
             if body is None:
                 return
             if len(body) > 2_000_000:
@@ -276,8 +337,8 @@ class GuestGate:
             now = _by_key(key)
             if not _live(now) or now["level"] != g["level"]:
                 return await JSONResponse({"detail": "Gæsteadgangen er slut"}, status_code=401)(scope, receive, send)
-            if g["level"] == "own" and path != "/api/history/import":
-                body = _tame(path, method, body)
+            if g["level"] != "help":
+                body = _tame(path, method, body, bool(g.get("chat")))
                 scope["headers"] = [(k, v) for k, v in scope["headers"] if k not in (b"content-length", b"content-type", b"transfer-encoding")]
                 scope["headers"] += [(b"content-length", str(len(body)).encode()), (b"content-type", b"application/json")]
             sent = False
@@ -290,17 +351,16 @@ class GuestGate:
                 return {"type": "http.request", "body": body, "more_body": False}
 
             receive = replay
-            if path.endswith(("/message", "/queue")):
-                chat_id = path.split("/")[3]
-                with _state() as data:
-                    mine = _find(data, g["id"])
-                    mine["sent"] = sorted({*mine.get("sent", []), chat_id})
-                    _note(mine, f"Skrev i en samtale ({chat_id})")
+            if path.endswith(("/message", "/queue")) and not _count(g, path.split("/")[3], body):
+                return await JSONResponse({"detail": "Du har sendt de beskeder, du måtte. Spørg ejeren, om du må sende flere"}, status_code=429)(scope, receive, send)
 
-            if method == "POST" and (chat := re.match(_CHAT, path)):
-                from app import styring
+        if method == "POST" and (chat := re.match(_CHAT, path)) and path.endswith(("/message", "/queue", "/ask")):  # også et svar på agentens spørgsmål
+            from app import styring
 
-                await styring.guest_came(chat["chat"])
+            with _state() as data:
+                mine = _find(data, g["id"])
+                mine["sent"] = sorted({*mine.get("sent", []), chat["chat"]})
+            await styring.guest_came(chat["chat"])
 
         looked = time.time()
 
@@ -315,19 +375,40 @@ class GuestGate:
                     raise ConnectionError("Gæsteadgangen er udløbet")
             await send(message)
 
-        await self.app(scope, receive, guarded)
+        # Svarer den forrige udgave af hubben stadig i samtalen, skal kaldet videre til den. Først her, hvor det er tjekket og skåret til.
+        await handover.Relay(self.app)(scope, receive, guarded)
 
 
 # --- Slut ---
 
+async def _stop_runs(gid: str) -> None:
+    """Svar og arbejde i baggrunden, som gæsten satte i gang hos denne udgave af hubben."""
+    for chat_id in {*_ACTIVE_RUNS, *claude_live._live}:
+        try:
+            if _ACTIVE_RUNS.get(chat_id, {}).get("guest") == gid:
+                await cancel_and_wait(chat_id)
+            await claude_live.drop_guest(chat_id, gid)
+        except Exception as exc:  # én samtale må ikke holde de andre i gang
+            print(f"[AI-CLI-Hub] Kunne ikke stoppe gæstens arbejde: {exc}", flush=True)
+
+
 async def _stop_work(g: dict[str, Any]) -> None:
+    """Kun gæstens eget. Det, ejeren har skrevet i de samme samtaler, bliver og kører videre."""
+    gid = g["id"]
     for chat_id in g.get("sent", []):
         try:
-            for item in list((load_chat(chat_id) or {}).get("queue") or []):
-                waiting.take(chat_id, item["id"])
-            await cancel_and_wait(chat_id)
-        except Exception as exc:  # én samtale må ikke holde de andre i gang
-            print(f"[AI-CLI-Hub] Kunne ikke stoppe gæstens samtale: {exc}", flush=True)
+            chat = load_chat(chat_id) or {}
+            for item in chat.get("queue") or []:
+                if item.get("guest", chat.get("guest")) == gid:  # uden: fra før beskederne huskede det
+                    await waiting.remove(chat_id, item["id"])
+            if (again := chat.get("resume")) and again.get("guest", chat.get("guest")) == gid:
+                resume.drop(chat_id)
+        except Exception as exc:
+            print(f"[AI-CLI-Hub] Kunne ikke rydde op i gæstens samtale: {exc}", flush=True)
+    await _stop_runs(gid)
+    for chat_id in g.get("chats", []):
+        if (load_chat(chat_id) or {}).get("guest") == gid and chat_id not in _ACTIVE_RUNS:
+            await asyncio.to_thread(side.end_left, chat_id)
 
 
 async def end(gid: str, why: str, status: str = "ended") -> None:
@@ -347,6 +428,10 @@ async def sweep() -> None:
             for g in _read()["guests"]:
                 if g["status"] == "active" and g["expires"] <= time.time():
                     await end(g["id"], "Tiden gik ud")
+            # Under et skift kender hver udgave af hubben kun sit eget arbejde, så her stoppes det, den anden sluttede.
+            for gid in {r.get("guest") for r in _ACTIVE_RUNS.values()} | {w for live in claude_live._live.values() for w in (live.guest, *live.whose.values())}:
+                if gid and not still_in(gid):
+                    await _stop_runs(gid)
         except Exception as exc:
             print(f"[AI-CLI-Hub] Oprydning efter gæster fejlede: {exc}", flush=True)
 
@@ -357,7 +442,7 @@ router = APIRouter()
 
 
 def _public(g: dict[str, Any]) -> dict[str, Any]:
-    return {k: g.get(k) for k in ("id", "name", "code", "status", "level", "expires", "extend", "created")}
+    return {k: g.get(k) for k in ("id", "name", "code", "status", "level", "expires", "extend", "created", "chat", "max", "used")}
 
 
 def _guest(request: Request) -> dict[str, Any]:
@@ -459,6 +544,8 @@ def owner_list(_user: str = Depends(_only_owner)):
             title = (load_chat(m[1]) or {}).get("title") if m else None
             log.append([at, f"{text[:m.start()]}: {title}" if m and title else text])
         row = {**_public(g), "log": log}
+        if g.get("chat"):
+            row["chat_title"] = (load_chat(g["chat"]) or {}).get("title") or ""
         if row["status"] == "active" and not _live(g):
             row["status"] = "ended"
         out.append(row)
@@ -486,16 +573,46 @@ def save_connection(body: dict[str, Any], _user: str = Depends(_only_owner)):
 
 
 @router.post("/api/guests/{gid}/approve")
-def approve(gid: str, body: dict[str, Any], _user: str = Depends(_only_owner)):
-    hours, level = int(body.get("hours") or 0), body.get("level")
+async def approve(gid: str, body: dict[str, Any], _user: str = Depends(_only_owner)):
+    hours, level, most = int(body.get("hours") or 0), body.get("level"), _most(body)
     if (hours not in HOURS and hours != PERMANENT) or level not in LEVELS:
         raise HTTPException(status_code=400, detail="Vælg tid og adgang")
+    only = str(body.get("chat") or "") if level == "one" else ""
+    if level == "one":
+        chat = load_chat(only) if re.fullmatch(r"[a-f0-9]{6,24}", only) else None
+        if not chat or chat.get("deleted") or chat.get("sync_hidden"):
+            raise HTTPException(status_code=400, detail="Vælg den samtale, gæsten må være med i")
     with _state() as data:
         g = _find(data, gid)
         if g["status"] != "pending" or time.time() - g["created"] > PENDING_S:
             raise HTTPException(status_code=409, detail="Forespørgslen gælder ikke længere")
-        g.update(status="active", level=level, expires=FOREVER if hours == PERMANENT else int(time.time()) + hours * 3600)
+        g.update(status="active", level="help" if level == "help" else "own", chat=only, chats=[only] if only else [], max=most, expires=FOREVER if hours == PERMANENT else int(time.time()) + hours * 3600)
         _note(g, "Fik permanent adgang" if hours == PERMANENT else f"Fik adgang i {_hours(hours)}")
+    if only:  # gæsten kan se med fra nu af, så samtalen må ikke længere styre ejerens computer eller browser
+        from app import styring
+
+        await styring.guest_came(only)
+    return {"ok": True}
+
+
+def _most(body: dict[str, Any]) -> int:
+    """Så mange beskeder må gæsten sende. 0 er uden grænse."""
+    most = body.get("max") or 0
+    if isinstance(most, bool) or not isinstance(most, int) or not 0 <= most <= MOST_MESSAGES:
+        raise HTTPException(status_code=400, detail="Vælg, hvor mange beskeder gæsten må sende")
+    return most
+
+
+@router.post("/api/guests/{gid}/limit")
+def set_limit(gid: str, body: dict[str, Any], _user: str = Depends(_only_owner)):
+    """Skifter grænsen, mens gæsten er inde. Der tælles forfra."""
+    most = _most(body)
+    with _state() as data:
+        g = _find(data, gid)
+        if not _live(g):
+            raise HTTPException(status_code=409, detail="Adgangen er allerede slut")
+        g.update(max=most, used=0)
+        _note(g, f"Må sende {most} beskeder fra nu af" if most else "Må sende så mange beskeder, gæsten vil")
     return {"ok": True}
 
 

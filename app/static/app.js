@@ -13,6 +13,7 @@
     activeSessionId: null,
     projects: [],
     presets: {},
+    links: [],
     term: null,
     fitAddon: null,
     ws: null,
@@ -36,6 +37,7 @@
     if (!$('login-user').value) try { $('login-user').value = localStorage.getItem('aihub_user') || ''; } catch {}
     // På telefonen kommer tastaturet først, når man selv trykker, så man når at bruge en gemt kode
     if (!phone.matches) $($('login-user').value ? 'login-pass' : 'login-user').focus();
+    api('/api/auth/me').then((me) => me.problem && loginError(me.problem)).catch(() => {}); // login-filen på hubben er ødelagt
   }
 
   window.__showLogin = showLogin;
@@ -57,10 +59,10 @@
     dashboard: 'Oversigt', chat: 'Samtale', history: 'Alle samtaler', usage: 'Forbrug', skills: 'Skills', mcp: 'Værktøjer',
     schedules: 'Planlagt', terminal: 'Terminal', remote: 'Remote Control', accounts: 'Konti', models: 'Egne modeller', updates: 'Opdateringer',
     projects: 'Mapper', machines: 'Maskiner', settings: 'Indstillinger', look: 'Udseende', push: 'Beskeder', appsync: 'Claude-appen', advisor: 'Rådgiver',
-    voice: 'Stemme', access: 'Adgang udefra', browser: 'Browser', login: 'Dit login', about: 'Om hubben',
+    voice: 'Stemme', access: 'Adgang udefra', browser: 'Browser', login: 'Dit login', backup: 'Sikkerhedskopi', about: 'Om hubben',
   };
   // Undersiderne i Indstillinger. På computeren står rækkerne til venstre, så længe man er på en af dem.
-  const UNDER = ['usage', 'accounts', 'models', 'look', 'push', 'appsync', 'advisor', 'voice', 'remote', 'access', 'browser', 'login', 'updates', 'about'];
+  const UNDER = ['usage', 'accounts', 'models', 'look', 'push', 'appsync', 'advisor', 'voice', 'remote', 'access', 'browser', 'login', 'updates', 'backup', 'about'];
   let lastUnder = UNDER[0];
   const trail = []; // vejen ind på telefonen, så tilbage-stryg fører samme vej ud
 
@@ -153,8 +155,14 @@
   $('dash-box').children[3].id = 'dash-clis';
   for (const name of ['aihub-account', 'aihub-accounts']) window.addEventListener(name, () => loadSystem().catch(() => {}));
   async function loadSystem() {
+    if (window.__me?.guest) {
+      netBox.replaceChildren();
+      netBox.__sig = '';
+      return;
+    }
     const sys = await api('/api/system');
     state.presets = sys.presets || {};
+    state.links = Array.isArray(sys.links) ? sys.links : [];
     ui.setValue('host', sys.hostname);
     if ($('host-sub')) $('host-sub').textContent = sys.hostname; // kun i det klassiske udseende
     const num = (n) => String(n).replace('.', ',');
@@ -164,8 +172,62 @@
       meter('Hukommelse', `${num(sys.mem_used_gb)} af ${num(sys.mem_total_gb)} GB`, sys.mem_percent),
       meter('Diskplads', `${num(sys.disk_free_gb)} GB fri`, sys.disk_percent),
     ]));
-    const net = [['Home Assistant', 'home_assistant'], ['Netværket (UniFi)', 'unifi'], ['Kontrolrum', 'kontrolrum'], ['Kiosk', 'kiosk']];
-    ui.draw(netBox, sys.connectivity, () => group('Forbindelser i huset', net.map(([title, k]) => row({ dot: sys.connectivity[k] ? 'ok' : 'off', title, value: sys.connectivity[k] ? 'Kan nås' : 'Svarer ikke' }))));
+    renderLinks();
+  }
+
+  // Brugerens egne forbindelser på Oversigten. Uden valg skjules afsnittet, og kun en lille knap vises.
+  function renderLinks() {
+    if (window.__me?.guest) {
+      netBox.replaceChildren();
+      netBox.__sig = '';
+      return;
+    }
+    const list = state.links || [];
+    ui.draw(netBox, ['links', list], () => (list.length
+      ? group('Forbindelser', [
+        ...list.map((item, i) => row({
+          dot: item.ok ? 'ok' : 'off',
+          title: item.name,
+          value: item.ok ? 'Svarer' : 'Svarer ikke',
+          run: () => editLink(i),
+        })),
+        row({ icon: 'plus', title: 'Tilføj', arrow: false, run: () => editLink() }),
+      ])
+      : el('div', 'u-btns', ui.button('Tilføj', () => editLink(), { cls: 'quiet', icon: 'plus' }))));
+  }
+
+  function editLink(index) {
+    const existing = index !== undefined ? state.links[index] : null;
+    const name = ui.field('Navn', { value: existing?.name || '', placeholder: 'F.eks. Router eller hjemmeside', maxLength: 80 });
+    const url = ui.field('Adresse', { type: 'url', inputMode: 'url', value: existing?.url || '', placeholder: 'https://192.168.1.1' }, 'Skal begynde med http:// eller https://.');
+    const saveList = async (next) => {
+      await api('/api/links', { links: next.map(({ name: n, url: u }) => ({ name: n, url: u })) }, 'PUT');
+      await loadSystem();
+    };
+    const removeBtn = existing ? ui.button('Fjern forbindelse', async () => {
+      const yes = await ui.ask({ title: `Fjern ${existing.name}?`, text: 'Forbindelsen fjernes fra Oversigten.', yes: 'Fjern', danger: true });
+      if (!yes) return;
+      const current = (await api('/api/links')).links || [];
+      const next = current.filter((_, i) => i !== index);
+      await saveList(next);
+      f.close();
+    }, { cls: 'danger full' }) : null;
+    const f = ui.form({
+      title: existing ? 'Ret forbindelse' : 'Tilføj forbindelse',
+      fields: [name.box, url.box, removeBtn].filter(Boolean),
+      submitText: 'Gem',
+      submit: async () => {
+        const cleanName = name.value.trim();
+        const cleanUrl = url.value.trim();
+        if (!cleanName) throw new Error('Skriv et navn.');
+        if (!/^https?:\/\/\S+$/i.test(cleanUrl)) throw new Error('Adressen skal begynde med http:// eller https://.');
+        const current = (await api('/api/links')).links || [];
+        const next = existing
+          ? current.map((item, i) => (i === index ? { name: cleanName, url: cleanUrl } : item))
+          : [...current, { name: cleanName, url: cleanUrl }];
+        await saveList(next);
+      },
+    });
   }
 
   async function loadProjects() {
@@ -485,6 +547,7 @@
     if (go.disabled) return;
     if (!name.value.trim()) return loginError('Skriv dit brugernavn.', name);
     if (!pass.value) return loginError('Skriv din adgangskode.', pass);
+    let wait = 0;
     loginError();
     go.disabled = true;
     go.textContent = 'Logger ind …';
@@ -500,14 +563,17 @@
       loginError(err.message);
       pass.focus();
       pass.select();
+      wait = err.wait;
     } finally {
       go.disabled = false;
       go.textContent = 'Log ind';
+      ui.pause(go, wait);
     }
   };
 
   $('logout-btn').onclick = async () => {
     await api('/api/auth/logout', {});
+    window.__clearOutbox?.();
     disconnectTerminal();
     showLogin();
   };
@@ -515,12 +581,19 @@
 
   // Boot
   (async () => {
-    try {
-      const me = await api('/api/auth/me');
-      if (me.authenticated) showApp(me);
-      else showLogin();
-    } catch {
-      showLogin();
+    for (;;) {
+      let me;
+      try {
+        const res = await fetch('/api/auth/me', { signal: AbortSignal.timeout(10000) });
+        if (res.status === 401) return showLogin();
+        if (res.ok) me = await res.json();
+      } catch {}
+      if (me?.authenticated === true) return showApp(me);
+      if (me?.authenticated === false) return showLogin();
+      const msg = $('boot-splash-msg');
+      msg.style.cssText = 'animation:none;opacity:1';
+      msg.textContent = 'Ingen forbindelse. Prøver igen';
+      await new Promise((ok) => setTimeout(ok, 2000));
     }
   })();
 

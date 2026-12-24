@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import json
+import contextlib
 import os
 import re
 import shlex
@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from app import accounts, handover
+from app import accounts, filer, handover
 
 HOME = Path(os.environ.get("HOME", "/home/aihub"))
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
@@ -39,19 +39,12 @@ URL_RE = re.compile(r"https://[^\s\x1b\"'<>]+")
 
 
 def _load_state() -> dict[str, dict[str, Any]]:
-    if STATE_FILE.exists():
-        try:
-            return json.loads(STATE_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            pass
-    return {}
+    return filer.peek(STATE_FILE, {})
 
 
 def _save_state(state: dict[str, dict[str, Any]]) -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = STATE_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")
-    tmp.replace(STATE_FILE)
+    with contextlib.suppress(filer.FilFejl):  # tjenesterne skal køre videre, også når deres valg ikke kan gemmes. Siden fortæller det
+        filer.write(STATE_FILE, state)
 
 
 def _update_state(service_id: str, **changes: Any) -> None:

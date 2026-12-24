@@ -5,6 +5,7 @@ Fra en terminal i containeren: python -m app.slots <mappe med kildekode>
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -85,8 +86,41 @@ def supervised() -> bool:
     return bool(handover.ask("status", timeout=5))
 
 
+def previous() -> Path | None:
+    """Kun den plads, der faktisk afgav driften. En nyere mappe kan være en mislykket prøve."""
+    now = handover.ask("status", timeout=5)
+    if not now or now.get("phase") or now.get("slot") == "image":
+        return None
+    try:
+        record = json.loads((RELEASES / "previous.json").read_text())
+        if record["current"] != now["slot"] or record["image"] != version_of(IMAGE):
+            return None
+        name = record["slot"]
+        if name != "image" and (not name.startswith("v") or Path(name).name != name):
+            return None
+        slot = IMAGE if name == "image" else RELEASES / name
+        if slot.is_symlink() or not (slot / "app/serve.py").is_file() or not 0 < base_of(slot) <= base_of(IMAGE):
+            return None
+        if version_of(slot) == record["version"] and name != now["slot"]:
+            return slot
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError):
+        pass
+    return None
+
+
 def switch(slot: Path) -> dict[str, Any]:
-    return handover.ask("switch", slot="image" if slot == IMAGE else slot.name) or {"ok": False, "error": "Hubbens vagt svarede ikke"}
+    old = handover.ask("status", timeout=5)
+    name = "image" if slot == IMAGE else slot.name
+    result = handover.ask("switch", slot=name) or {"ok": False, "error": "Hubbens vagt svarede ikke"}
+    # Også når der stadig ligger en ældre vagt i Docker-pakken.
+    if result.get("ok") and old.get("slot") and old["slot"] != name:
+        try:
+            tmp = RELEASES / "previous.tmp"
+            tmp.write_text(json.dumps({"current": name, "image": version_of(IMAGE), "slot": old["slot"], "version": old["version"]}))
+            tmp.replace(RELEASES / "previous.json")
+        except (OSError, RuntimeError, KeyError):
+            print("Kunne ikke gemme den forrige udgaves navn", flush=True)
+    return result
 
 
 if __name__ == "__main__":

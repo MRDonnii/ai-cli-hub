@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-import json
 import os
 import re
 import time
 from pathlib import Path
 from typing import Any
+
+from app import filer
 
 HOME = Path(os.environ.get("HOME", "/home/aihub"))
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
@@ -67,27 +68,19 @@ def _slugify(text: str) -> str:
     return s[:40] or "skill"
 
 
-def _load_skills() -> list[dict[str, Any]]:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    if SKILLS_FILE.exists():
-        try:
-            data = json.loads(SKILLS_FILE.read_text(encoding="utf-8"))
-            if isinstance(data, list):
-                return data
-        except Exception:
-            pass
+def _defaults() -> list[dict[str, Any]]:
     now = int(time.time())
-    items = [{**s, "updated_at": now} for s in DEFAULT_SKILLS]
-    _save_skills(items)
-    sync_skills_to_clis(items)
-    return items
+    return [{**s, "updated_at": now} for s in DEFAULT_SKILLS]
 
 
-def _save_skills(items: list[dict[str, Any]]) -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = SKILLS_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(items, indent=2, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(SKILLS_FILE)
+def _load_skills() -> list[dict[str, Any]]:
+    """Rejser filer.FilFejl, hvis filen er der, men ikke kan læses. Ellers ville brugerens egne skills blive slettet, også hos agenterne."""
+    if not SKILLS_FILE.exists():
+        with filer.edit(SKILLS_FILE, []) as items:
+            items.extend([] if items else _defaults())
+        sync_skills_to_clis(items)
+        return items
+    return filer.read(SKILLS_FILE, [])
 
 
 def sync_skills_to_clis(items: list[dict[str, Any]] | None = None) -> dict[str, int]:
@@ -145,60 +138,60 @@ def upsert_skill(
     skill_id: str | None = None,
     enabled: bool = True,
 ) -> dict[str, Any]:
-    skills = _load_skills()
     clean_slug = _slugify(slug or name)
     now = int(time.time())
 
-    if skill_id:
-        for s in skills:
-            if s["id"] == skill_id:
-                s["name"] = name.strip() or s["name"]
-                s["slug"] = clean_slug
-                s["description"] = description.strip()
-                s["prompt"] = prompt.strip()
-                s["enabled"] = bool(enabled)
-                s["updated_at"] = now
-                _save_skills(skills)
-                sync_skills_to_clis(skills)
-                return s
+    with filer.edit(SKILLS_FILE, _defaults()) as skills:
+        item = next((s for s in skills if skill_id and s["id"] == skill_id), None)
+        if item:
+            item["name"] = name.strip() or item["name"]
+            item["slug"] = clean_slug
+            item["description"] = description.strip()
+            item["prompt"] = prompt.strip()
+            item["enabled"] = bool(enabled)
+            item["updated_at"] = now
+        else:
+            # Sørg for unikt slug/id
+            existing_slugs = {s["slug"] for s in skills}
+            final_slug = clean_slug
+            idx = 2
+            while final_slug in existing_slugs:
+                final_slug = f"{clean_slug}-{idx}"
+                idx += 1
 
-    # Sørg for unikt slug/id
-    existing_slugs = {s["slug"] for s in skills}
-    final_slug = clean_slug
-    idx = 2
-    while final_slug in existing_slugs:
-        final_slug = f"{clean_slug}-{idx}"
-        idx += 1
-
-    item = {
-        "id": final_slug,
-        "slug": final_slug,
-        "name": name.strip() or final_slug,
-        "description": description.strip(),
-        "prompt": prompt.strip(),
-        "enabled": bool(enabled),
-        "builtin": False,
-        "updated_at": now,
-    }
-    skills.append(item)
-    _save_skills(skills)
+            item = {
+                "id": final_slug,
+                "slug": final_slug,
+                "name": name.strip() or final_slug,
+                "description": description.strip(),
+                "prompt": prompt.strip(),
+                "enabled": bool(enabled),
+                "builtin": False,
+                "updated_at": now,
+            }
+            skills.append(item)
     sync_skills_to_clis(skills)
     return item
 
 
 def delete_skill(skill_id: str) -> bool:
-    skills = _load_skills()
-    new_list = [s for s in skills if s["id"] != skill_id]
-    if len(new_list) == len(skills):
-        return False
-    _save_skills(new_list)
-    sync_skills_to_clis(new_list)
+    with filer.edit(SKILLS_FILE, _defaults()) as skills:
+        left = [s for s in skills if s["id"] != skill_id]
+        if len(left) == len(skills):
+            return False
+        skills[:] = left
+    sync_skills_to_clis(skills)
     return True
 
 
 def resolve_skills_for_prompt(prompt: str, selected_ids: list[str] | None = None) -> tuple[str, list[dict[str, Any]]]:
     """Finder både eksplicit valgte skills og /slug-kommandoer i starten af prompten."""
-    skills = _load_skills()
+    try:
+        skills = _load_skills()
+    except filer.FilFejl:
+        if selected_ids:  # den, der er valgt, må ikke bare mangle
+            raise
+        skills = []
     by_id = {s["id"]: s for s in skills if s.get("enabled", True)}
     by_slug = {s["slug"].lower(): s for s in skills if s.get("enabled", True)}
 

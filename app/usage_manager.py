@@ -401,7 +401,7 @@ async def get_usage_overview(force_refresh: bool = False) -> dict[str, Any]:
         "updated_at": int(now),
         "subscriptions": subs,
         "recommended": _pick_recommendation(subs),
-        "local_stats": _local_chat_stats(),
+        "local_stats": await asyncio.to_thread(_local_chat_stats),
     }
     _USAGE_CACHE = (now, payload)
     return payload

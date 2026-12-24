@@ -374,7 +374,6 @@ async def _run_check(chat_id: str, message_id: str, tmp: str, prompt: str, by: d
 
 def forget(tmp: str) -> None:
     chats.delete_chat(tmp)
-    shutil.rmtree(chats.UPLOADS_DIR / tmp, ignore_errors=True)
 
 
 def settle(chat: dict[str, Any]) -> dict[str, Any]:

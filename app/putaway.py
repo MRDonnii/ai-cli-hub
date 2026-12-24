@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import shutil
 import time
 from typing import Any, Callable
 
@@ -71,7 +70,6 @@ def _destroy(chat_id: str, still: Callable[[dict[str, Any]], bool]) -> bool:
         return False
     raad.forget(chat)
     prefs.forget(chat_id)
-    shutil.rmtree(chats.UPLOADS_DIR / chat_id, ignore_errors=True)
     return True
 
 

@@ -328,7 +328,7 @@
   }
   let rescuing = false;
   async function rescue() {
-    if (rescuing) return;
+    if (rescuing || $('app-shell').classList.contains('hidden')) return;
     rescuing = true;
     for (const t of saved) {
       try { keep(await (t.text ||= write(t.sound)), t.key); } catch (err) {

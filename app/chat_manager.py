@@ -16,7 +16,7 @@ from typing import Any, AsyncGenerator, Callable
 
 from app import media
 from app import changes as file_changes
-from app import account_names, accounts, branch, claude_live, flow, handover, ollama_manager, plain_text, push, speech, spoerg
+from app import account_names, accounts, branch, claude_live, filer, flow, handover, ollama_manager, plain_text, programs, push, speech, spoerg
 from app.context_use import ContextUse
 from app.helpers import Helpers
 from app.ollama_chat import OllamaError
@@ -35,23 +35,13 @@ DEFAULT_CHAT_PROJECTS: list[dict[str, Any]] = [
 
 
 def list_chat_projects() -> list[dict[str, Any]]:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    if PROJECTS_FILE.exists():
-        try:
-            data = json.loads(PROJECTS_FILE.read_text(encoding="utf-8"))
-            if isinstance(data, list):
-                return data
-        except Exception:
-            pass
-    PROJECTS_FILE.write_text(json.dumps(DEFAULT_CHAT_PROJECTS, indent=2, ensure_ascii=False), encoding="utf-8")
-    return list(DEFAULT_CHAT_PROJECTS)
+    """Rejser filer.FilFejl, hvis listen er der, men ikke kan læses. En tom liste ville se ud, som om projekterne var slettet."""
+    return filer.read(PROJECTS_FILE, DEFAULT_CHAT_PROJECTS)
 
 
-def _save_chat_projects(items: list[dict[str, Any]]) -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = PROJECTS_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(items, indent=2, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(PROJECTS_FILE)
+def edit_chat_projects() -> Any:
+    """Ret i listen, og den gemmes bagefter. Kun til "with"."""
+    return filer.edit(PROJECTS_FILE, DEFAULT_CHAT_PROJECTS)
 
 
 def upsert_chat_project(
@@ -62,59 +52,47 @@ def upsert_chat_project(
     instructions: str = "",
     project_id: str | None = None,
 ) -> dict[str, Any]:
-    items = list_chat_projects()
-    if project_id:
+    with edit_chat_projects() as items:
         for p in items:
-            if p["id"] == project_id:
+            if project_id and p["id"] == project_id:
                 p["name"] = name.strip() or p["name"]
                 p["icon"] = (icon or "📁").strip()[:4]
                 p["color"] = color or "#60a5fa"
                 p["cwd"] = cwd or p.get("cwd", str(HOME / "projects"))
                 p["instructions"] = instructions.strip()
-                _save_chat_projects(items)
                 return p
-    pid = re.sub(r"[^a-z0-9-]+", "-", name.strip().lower()).strip("-")[:24] or secrets.token_hex(3)
-    existing_ids = {p["id"] for p in items}
-    if pid in existing_ids:
-        pid = f"{pid}-{secrets.token_hex(2)}"
-    item = {
-        "id": pid,
-        "name": name.strip() or "Nyt projekt",
-        "icon": (icon or "📁").strip()[:4],
-        "color": color or "#60a5fa",
-        "cwd": cwd or str(HOME / "projects"),
-        "instructions": instructions.strip(),
-    }
-    items.append(item)
-    _save_chat_projects(items)
-    return item
+        pid = re.sub(r"[^a-z0-9-]+", "-", name.strip().lower()).strip("-")[:24] or secrets.token_hex(3)
+        existing_ids = {p["id"] for p in items}
+        if pid in existing_ids:
+            pid = f"{pid}-{secrets.token_hex(2)}"
+        item = {
+            "id": pid,
+            "name": name.strip() or "Nyt projekt",
+            "icon": (icon or "📁").strip()[:4],
+            "color": color or "#60a5fa",
+            "cwd": cwd or str(HOME / "projects"),
+            "instructions": instructions.strip(),
+        }
+        items.append(item)
+        return item
 
 
 def reorder_chat_projects(order: list[str]) -> list[dict[str, Any]]:
-    items = list_chat_projects()
-    by_id = {p["id"]: p for p in items}
-    reordered: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for pid in order:
-        if pid in by_id and pid not in seen:
-            reordered.append(by_id[pid])
-            seen.add(pid)
-    for p in items:
-        if p["id"] not in seen:
-            reordered.append(p)
-    _save_chat_projects(reordered)
-    return reordered
+    with edit_chat_projects() as items:
+        at = {pid: i for i, pid in enumerate(dict.fromkeys(order))}
+        items.sort(key=lambda p: at.get(p["id"], len(at)))  # dem, der ikke er nævnt, bliver stående efter de andre
+        return items
 
 
 def delete_chat_project(project_id: str) -> bool:
-    items = list_chat_projects()
-    new_items = [p for p in items if p["id"] != project_id]
-    if len(new_items) == len(items):
-        return False
     from app import sources
 
-    sources.hide("projects", [k for p in items if p["id"] == project_id for k in p.get("sources") or []])
-    _save_chat_projects(new_items)
+    gone = [p for p in list_chat_projects() if p["id"] == project_id]
+    if not gone:
+        return False
+    sources.hide("projects", [k for p in gone for k in p.get("sources") or []])
+    with edit_chat_projects() as items:
+        items[:] = [p for p in items if p["id"] != project_id]
     # Flyt evt. chats i dette projekt til "uden projekt"
     if CHATS_DIR.exists():
         for f in CHATS_DIR.glob("*.json"):
@@ -150,6 +128,12 @@ def is_running(chat_id: str) -> bool:
     return chat_id in _RUNNING_PROCS or chat_id in _ACTIVE_RUNS or chat_id in handover.runs_elsewhere()
 
 
+def asked_by(chat_id: str) -> str:
+    """Gæsten bag det, der arbejdes på i samtalen. Tom, når det er ejeren."""
+    run, live = _ACTIVE_RUNS.get(chat_id), claude_live.live_of(chat_id)
+    return str(run.get("guest") or "") if run else live.guest if live else ""
+
+
 def active_here() -> list[str]:
     """Samtaler, denne udgave af hubben selv svarer i lige nu."""
     return list(_ACTIVE_RUNS)
@@ -163,6 +147,7 @@ async def stop_runs() -> None:
         _ACTIVE_RUNS.get(cid, {})["closing"] = True  # så der ikke kommer til at stå, at brugeren stoppede det
     if ids:
         await asyncio.wait([asyncio.ensure_future(cancel_and_wait(cid)) for cid in ids], timeout=5)
+    await programs.stopped(programs.GRACE_S + 1)
 
 
 def get_active_runs_summary(elsewhere: bool = True) -> list[dict[str, Any]]:
@@ -187,6 +172,7 @@ def get_active_runs_summary(elsewhere: bool = True) -> list[dict[str, Any]]:
             "step_count": len(r.get("tasks") or []),
             "elapsed_s": max(0, int(now - float(r.get("started_at") or now))),
             "ask": spoerg.waiting(cid),
+            "guest": r.get("guest") or "",
         })
     # Spurgt om i Claude-appen: der er intet svar i gang i hubben, men den nye udgave skal sende svaret hertil under et skift.
     for cid in spoerg.waiting_chats():
@@ -935,7 +921,7 @@ def _list_rows() -> list[dict[str, Any]]:
                     "deleted": bool(c.get("deleted")),
                     "archived": is_archived(c),
                     "app_url": (c.get("app") or {}).get("url", ""),
-                    "app_mine": bool((c.get("app") or {}).get("mine")),
+                    "app_mine": bool((c.get("app") or {}).get("mine")) and not c.get("guest"),
                     "queued": len(c.get("queue") or []),
                     "resume": bool(c.get("resume")),
                     "behind": bool(c.get("behind")),
@@ -1107,6 +1093,7 @@ def delete_chat(chat_id: str, still: Callable[[dict[str, Any]], bool] | None = N
         file_changes.forget(chat, CHATS_DIR.glob("*.json"))
     except Exception:
         pass
+    shutil.rmtree(UPLOADS_DIR / chat_id, ignore_errors=True)  # også for de skjulte samtaler, som hold og hjælpere bruger
     return True
 
 
@@ -1146,15 +1133,20 @@ def _control_hint(chat: dict[str, Any]) -> str:
     return media.control_hint(**styring.connected())
 
 
+def _halt(proc: Any) -> None:
+    """Claude, der holdes åben, afbrydes kun i sit svar. De andre stoppes helt med det, de selv har sat i gang."""
+    if isinstance(proc, claude_live.Turn):
+        proc.terminate()
+    else:
+        programs.stop(proc)
+
+
 def cancel_chat(chat_id: str) -> bool:
     stopped = False
     proc = _RUNNING_PROCS.get(chat_id)
     if proc and proc.returncode is None:
-        try:
-            proc.terminate()
-            stopped = True
-        except Exception:
-            pass
+        _halt(proc)
+        stopped = True
     task = _RUN_TASKS.get(chat_id)
     if task and not task.done():
         task.cancel()
@@ -1261,8 +1253,10 @@ def said_under_way(chat_id: str, message_id: str) -> None:
 def slip_in(chat: dict[str, Any], item: dict[str, Any]) -> bool:
     """Giver en besked fra køen til den Claude, der er ved at svare. Falsk, når den skal vente, fx fordi den skal til en anden model."""
     run = _ACTIVE_RUNS.get(chat["id"])
-    if not run or not run.get("takes") or item.get("error") or item.get("now") or item.get("panel") or item.get("spoken") or item.get("resume"):
+    if not run or not run.get("takes") or item.get("error") or item.get("now") or item.get("variant") or item.get("advice") or item.get("panel") or item.get("spoken") or item.get("resume"):
         return False
+    if (item.get("guest") or "") != (run.get("guest") or ""):
+        return False  # ejerens og gæstens arbejde holdes for sig, så gæstens kan stoppes alene
     pid = str(item.get("provider") or run["provider"])
     if pid != run["provider"] or (item.get("surface") or run["surface"]) != run["surface"] or (item.get("cwd") or chat.get("cwd")) != chat.get("cwd"):
         return False
@@ -1328,6 +1322,16 @@ def _tell(chat_id: str, event: dict[str, Any] | None) -> None:
             q.put_nowait(line)
 
 
+RECEIVED = "Beskeden er allerede modtaget"
+BUSY = "Der kører allerede et svar i denne chat"
+
+
+def refusal(why: str) -> str:
+    """Det, siden får at vide, når receive ikke tog imod beskeden. Er samtalen optaget, lægger siden den selv i kø."""
+    event = {"type": "received"} if why == RECEIVED else {"type": "error", "code": "busy" if why == BUSY else "gone", "message": why}
+    return f"data: {json.dumps(event)}\n\n"
+
+
 def receive(chat_id: str, message_id: str | None, from_queue: bool, changes: dict[str, Any], place: Callable[[dict[str, Any]], None], again: dict[str, Any] | None = None) -> tuple[dict[str, Any], str]:
     """Gemmer en ny besked. Giver samtalen, eller grunden til at beskeden ikke skal sendes alligevel. again: et svar, der fortsætter."""
     with CHAT_LOCK:
@@ -1337,6 +1341,11 @@ def receive(chat_id: str, message_id: str | None, from_queue: bool, changes: dic
             return {}, "Chat findes ikke"
         if fresh.get("deleted"):
             return {}, "Samtalen er slettet. Hent den frem først."
+        # Prøvet én gang til her, hvor intet kan nå ind imellem.
+        if message_id and message_id in (fresh.get("received_ids") or []):
+            return {}, RECEIVED
+        if is_running(chat_id):
+            return {}, BUSY
         queue = fresh.get("queue") or []
         if from_queue and all(q["id"] != message_id for q in queue):
             return {}, "Beskeden er taget ud af køen"
@@ -1373,12 +1382,15 @@ async def stream_chat_turn(
     only_cwd: bool = False,
     ultracode: str | None = None,
     resume: dict[str, Any] | None = None,
+    guest: str | None = None,
 ) -> AsyncGenerator[str, None]:
     """Kører én tur mod valgt CLI+model+mode, streamer SSE-events og gemmer historik + resume-ID.
     resume: et afbrudt svar, der fortsætter (resume.py). Der kommer ingen ny besked fra brugeren.
-    note: en besked til agenten, som ikke står i samtalen. only_cwd: findes mappen ikke, så meld fejl i stedet for at bruge samtalens."""
-    from app import resume as carry
+    note: en besked til agenten, som ikke står i samtalen. only_cwd: findes mappen ikke, så meld fejl i stedet for at bruge samtalens.
+    guest: gæsten, der skrev beskeden."""
+    from app import guests, resume as carry
 
+    guest = (resume.get("guest") if resume else guest) or ""
     usage: dict[str, Any] = {}
     ollama_alias = ""
     saved = load_chat(chat_id) or {}
@@ -1397,6 +1409,9 @@ async def stream_chat_turn(
                 yield f"data: {json.dumps({'type': 'error', 'code': 'refused', 'message': str(exc)})}\n\n"
                 return
 
+    # Computeren eller browseren kan være forbundet, længe efter samtalen begyndte. Der spørges her, fordi der skal ventes på svaret.
+    can_control = await asyncio.to_thread(_control_hint, saved) if saved and (surface or saved.get("surface")) != "chat" else ""
+
     # Herfra ventes der ikke på noget, før svaret er sat i gang. Så kan to beskeder ikke starte hver sit svar på samme tid.
     _save_draft(chat_id)
     chat = load_chat(chat_id)
@@ -1412,7 +1427,7 @@ async def stream_chat_turn(
         yield f"data: {json.dumps({'type': 'error', 'code': 'busy', 'message': 'Hubben er ved at genstarte'})}\n\n"
         return
     if is_running(chat_id) or chat_id in handover.behind():  # den gamle udgaves agenter arbejder i samtalen
-        yield f"data: {json.dumps({'type': 'error', 'code': 'busy', 'message': 'Der kører allerede et svar i denne chat'})}\n\n"
+        yield refusal(BUSY)
         return
 
     active_provider = accounts.usable(provider or chat.get("provider", "claude-primary"))
@@ -1482,19 +1497,25 @@ async def stream_chat_turn(
         chosen = {"provider": active_provider, "model": active_model, "effort": active_effort}
 
     # Indsæt evt. projekt-instruktioner hvis chatten hører til et projekt
+    # Startet af en gæst, der kun må bruge almindelig chat, eller skrevet af en, der er lukket ind i en af ejerens samtaler.
+    visiting = bool(guest) and chat.get("guest_level") != "own" and guests.known(guest)["level"] != "help"
+    fenced = chat.get("guest_level") == "own" or visiting
     proj_instr = ""
-    if chat.get("project_id"):
-        for p in list_chat_projects():
-            if p["id"] == chat["project_id"] and p.get("instructions"):
-                proj_instr = f"Projektet hedder {p['name']}. Brugerens instruks til projektet:\n{p['instructions']}"
-                break
+    try:
+        if chat.get("project_id"):
+            for p in list_chat_projects():
+                if p["id"] == chat["project_id"] and p.get("instructions"):
+                    proj_instr = f"Projektet hedder {p['name']}. Brugerens instruks til projektet:\n{p['instructions']}"
+                    break
+        cleaned_text, applied_skills = (raw_prompt, []) if fenced else resolve_skills_for_prompt(raw_prompt, skill_ids)
+    except filer.FilFejl as exc:  # agenten må ikke gå i gang uden det, brugeren har bedt den om
+        yield f"data: {json.dumps({'type': 'error', 'code': 'refused', 'message': str(exc)})}\n\n"
+        return
 
-    fenced = chat.get("guest_level") == "own"  # startet af en gæst, der kun må bruge almindelig chat
     if fenced and (active_surface != "chat" or accounts.family(active_provider) not in ("claude", "codex")):
         # Gemini og lokale modeller kan selv hente sider på ejerens netværk.
         yield f"data: {json.dumps({'type': 'error', 'code': 'refused', 'message': 'I en gæstesamtale kan du bruge Claude og ChatGPT'})}\n\n"
         return
-    cleaned_text, applied_skills = (raw_prompt, []) if fenced else resolve_skills_for_prompt(raw_prompt, skill_ids)
     atts = attachments or []
 
     # Opdatér titel automatisk fra første brugerbesked
@@ -1531,15 +1552,16 @@ async def stream_chat_turn(
         aloud = ""
     is_claude = accounts.is_claude(active_provider)
     # Claude har selv et værktøj til at spørge med, når den kan svares, mens den arbejder. De andre skriver spørgsmålet i svaret.
-    has_tool = accounts.is_claude(active_provider) and not is_chat and claude_live.enabled() and not chat.get("no_app")
+    has_tool = accounts.is_claude(active_provider) and not is_chat and claude_live.enabled() and not chat.get("no_app") and not chat.get("guest")
     hint = "" if has_tool or chat.get("sync_hidden") or merging or (alt and alt["aside"]) or (spoken and not is_claude) else spoerg.HINT
     hints = "\n\n".join(t for t in (media.HINT, hint, UNDER_WAY if has_tool and not merging and not (alt and alt["aside"]) else "") if t)
     about = "\n\n".join(t for t in (hints, proj_instr, aloud) if t)
     if not beside:
         new = switched_provider or not existing_session_id
         final_prompt += plain_text.note(hints if new else "", proj_instr)
-    # Computeren eller browseren kan være forbundet, længe efter samtalen begyndte. Der siges det én gang.
-    can_control = "" if is_chat or merging or (alt and alt["aside"]) else await asyncio.to_thread(_control_hint, chat)
+    if is_chat or merging or (alt and alt["aside"]):
+        can_control = ""
+    # Der siges det én gang.
     told_control = f"{active_provider}:{can_control}"
     if can_control and (switched_provider or not existing_session_id or chat.get("told_control") != told_control):
         final_prompt += plain_text.note(can_control)
@@ -1569,12 +1591,13 @@ async def stream_chat_turn(
         "created_at": now,
         **branch.marks(alt),
         **({"spoken": True} if spoken else {}),
+        **({"guest": guest} if guest else {}),
     }
     answer_id = secrets.token_hex(4)
     aside = bool(alt and alt["aside"])
     marks = (resume.get("marks") or {}) if resume else branch.marks(alt)
     changes: dict[str, Any] = {"updated_at": now, **({"title": short} if short else {})}
-    if not aside and not merging and not resume:  # brugeren kan have valgt noget andet til sin næste besked
+    if not aside and not merging and not resume and not visiting:  # brugeren kan have valgt noget andet til sin næste besked. Og en gæst vælger ikke for ejeren
         changes.update(**chosen, **spoerg.before_plan(chat.get("mode", "auto"), active_mode), mode=active_mode, surface=active_surface, cwd=chat_cwd)
         if ultracode is not None:
             changes.update(ultracode=claude_live.size_of(ultracode) or False, ultracode_at=now)
@@ -1584,7 +1607,7 @@ async def stream_chat_turn(
         changes["told_control"] = told_control
     # Det, der skal til for at fortsætte svaret, hvis hubben eller agenten går ned. Skjulte samtaler har en anden, der passer dem.
     how: dict[str, Any] | None = None if aside or merging or chat.get("sync_hidden") or (active_provider == "ollama" and is_chat) else {
-        "of": asked, "provider": active_provider, "model": active_model, "effort": active_effort, "ultracode": many, "mode": active_mode, "surface": active_surface, "cwd": active_cwd,
+        "of": asked, "provider": active_provider, "model": active_model, "effort": active_effort, "ultracode": many, "mode": active_mode, "surface": active_surface, "cwd": active_cwd, "guest": guest,
         "note": (resume or {}).get("note", note), "marks": marks, "variant": resume["variant"] if resume else alt and {k: alt[k] for k in ("of", "alt", "kind", "aside")},
         "tries": resume["tries"] + 1 if resume else 0, "crashed": bool(resume and (resume.get("crashed") or resume["why"] == "crash")),
     }
@@ -1603,7 +1626,7 @@ async def stream_chat_turn(
     received_chat, gone = receive(chat_id, message_id, from_queue, changes, _place, resume)
     chat = received_chat or chat
     if gone:
-        yield f"data: {json.dumps({'type': 'error', 'code': 'gone', 'message': gone})}\n\n"
+        yield refusal(gone)
         return
     broken = ""  # grunden til, at agenten slet ikke kan startes
 
@@ -1611,7 +1634,10 @@ async def stream_chat_turn(
 
     # Byg kommando + miljø for den valgte CLI og arbejdstilstand (auto / accept-edits / plan / manual)
     env = os.environ.copy()
+    from app import styring
+
     env["AI_HUB_CHAT"] = chat_id  # så kommandoerne til pc og browser ved, hvilken samtale der spørger
+    env[styring.PROOF] = styring.proof_for(chat_id)  # og kan se, at det passer
     env["TERM"] = "xterm-256color"
     cmd: list[str] = []
 
@@ -1735,7 +1761,7 @@ async def stream_chat_turn(
     else:
         run_cwd = active_cwd
 
-    in_app = accounts.is_claude(active_provider) and claude_live.enabled() and not chat.get("no_app") and not aside
+    in_app = accounts.is_claude(active_provider) and claude_live.enabled() and not chat.get("no_app") and not chat.get("guest") and not visiting and not aside
     # Linux tager højst 128 KB i ét argument. Længere beskeder går en anden vej ind.
     if in_app:
         pass  # beskeden sendes for sig
@@ -1786,6 +1812,7 @@ async def stream_chat_turn(
         "parts": [],
         # Claude kan læse nye beskeder, mens den arbejder. Så venter de ikke i køen (waiting.py)
         "takes": in_app and not is_chat and not alt and not merging,
+        "guest": guest,
         "variant": resume["variant"] if resume else alt and {k: alt[k] for k in ("of", "alt", "kind", "aside")},
     }
     story = flow.Flow()
@@ -1897,6 +1924,8 @@ async def stream_chat_turn(
         context = ContextUse()
         stderr_lines: list[str] = []
         proc: Any = None
+        stderr_task: asyncio.Task[None] | None = None
+        stdin_task: asyncio.Task[None] | None = None
         began = answered = lost = False
 
         def _show_status(text: str) -> None:
@@ -1986,6 +2015,7 @@ async def stream_chat_turn(
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                     limit=64 * 1024 * 1024,
+                    start_new_session=True,  # sin egen gruppe, så Stop kan ramme det hele
                 )
             _RUNNING_PROCS[chat_id] = proc
             if how:
@@ -2245,9 +2275,8 @@ async def stream_chat_turn(
                         usage_info = res.get("usage") or {}
 
             await proc.wait()
-            await stderr_task
-            if stdin_task:
-                await stdin_task
+            # Noget, programmet har ladet køre videre, kan holde dem åbne for altid.
+            await asyncio.wait([t for t in (stderr_task, stdin_task) if t], timeout=5)
             rc = proc.returncode or 0
             if new_session_id and (accounts.is_codex(active_provider) or (active_provider == "ollama" and not is_chat)):
                 await asyncio.to_thread(context.codex, active_provider, new_session_id)
@@ -2294,11 +2323,6 @@ async def stream_chat_turn(
             if not chat.get("sync_hidden") and not in_the_app:
                 None if saved.get("guest") else push.answer_done(chat_id, saved["title"], asst_msg, failed=failed)
         except asyncio.CancelledError:
-            if proc and proc.returncode is None:
-                try:
-                    proc.terminate()
-                except Exception:
-                    pass
             # Det, der nåede at komme, må ikke gå tabt. Heller ikke, når det kun er arbejdstrin.
             closing = bool(run_state.get("closing"))
             _add(CUT_OFF if closing else "*Stoppet.*")
@@ -2314,8 +2338,6 @@ async def stream_chat_turn(
                     message = f"Mappen {run_cwd} findes ikke. Vælg en anden mappe, og send igen."
                 elif not shutil.which(cmd[0], path=env.get("PATH")):
                     message = f"Programmet {os.path.basename(cmd[0])} er ikke installeret i hubben. Det skal installeres, før denne agent kan bruges."
-            if proc and proc.returncode is None:
-                proc.terminate()
             _add(f"⚠️ {message}")
             try:
                 asst_msg, saved = _save_answer(failed=True)
@@ -2325,7 +2347,11 @@ async def stream_chat_turn(
             except OSError as err:  # kladden bliver liggende og lægges ind i samtalen senere
                 print(f"[AI-CLI-Hub] Svaret kunne ikke gemmes: {err}", flush=True)
         finally:
-            keeper.cancel()
+            if proc and proc.returncode is None:
+                _halt(proc)
+            for task in (keeper, stderr_task, stdin_task):
+                if task:
+                    task.cancel()
             RUN_HELPERS.pop(chat_id, None)
             _RUNNING_PROCS.pop(chat_id, None)
             _ACTIVE_RUNS.pop(chat_id, None)

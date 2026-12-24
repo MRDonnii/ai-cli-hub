@@ -147,7 +147,7 @@
 .sh-title button span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .sh-title [hidden] { display:none; }
 .sh-title .sh-crumb { flex:0 1 auto; max-width:40%; color:var(--muted); }
-.sh-crumb::before, .sh-where:first-child::before { content:""; flex:none; width:9px; height:9px; border-radius:3px; background:var(--proj-color); }
+.sh-crumb::before, .sh-where:first-child:not(.sh-dir)::before { content:""; flex:none; width:9px; height:9px; border-radius:3px; background:var(--proj-color); }
 .sh-crumb:not([hidden]) + *::before { content:"/"; margin:0 2px 0 -6px; color:var(--faint); font-weight:400; }
 .sh-title .sh-name { flex:0 1 auto; font-weight:600; }
 .sh-title .sh-rename { flex:0 1 auto; min-width:180px; max-width:100%; height:32px; margin:0; padding:0 8px; border:0; border-radius:8px; outline:0; box-shadow:inset 0 0 0 1.5px var(--focus); background:var(--field); color:var(--text); font-size:inherit; font-weight:600; field-sizing:content; }
@@ -213,10 +213,11 @@
 
 .sh-place { max-width:760px; min-height:28px; margin:6px auto 0; padding:0 8px; display:flex; align-items:center; gap:2px; }
 .sh-where { min-width:0; max-width:300px; height:28px; display:inline-flex; align-items:center; gap:7px; padding:0 8px; border:0; border-radius:8px; background:none; color:var(--faint); font-size:12.5px; cursor:pointer; }
+.sh-allowed { flex:none; }
 .sh-where:hover { background:var(--hover); color:var(--text); }
 .sh-where > span:not(.sh-ic) { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .sh-where svg { width:15px; height:15px; }
-.sh-where[hidden], .chat-surface .sh-where:nth-child(2) { display:none; }
+.sh-where[hidden], .chat-surface .sh-dir, .guest-own .sh-dir { display:none; }
 
 /* Filer trækkes ind over vinduet */
 .shell .chat-drop-overlay { position:fixed; inset:12px; z-index:400; margin:0; gap:6px; border:2px dashed var(--border-2); border-radius:24px; background:color-mix(in srgb, var(--bg) 88%, transparent); font-size:14px; font-weight:400; color:var(--muted); animation:sh-fade .15s; }
@@ -278,7 +279,11 @@
   .shell .chat-main:not(:has(.chat-empty)) .chat-composer-wrap::before { content:""; position:absolute; inset:-30px 0 0; z-index:-1; background:linear-gradient(0deg, var(--soft)) top / 100% 40px no-repeat, linear-gradient(var(--bg), var(--bg)) 0 40px no-repeat; pointer-events:none; }
   .shell .composer-shell { padding:8px 8px 6px; }
   .sh-chip { height:42px; }
-  .sh-pick, .sh-edge, .sh-place, .composer-send > .sh-ic, .sh-chip > .sh-ic { display:none; } /* mobile.js har sine egne ikoner */
+  .sh-place { min-height:24px; margin:0 auto; justify-content:center; }
+  .sh-place .sh-where { height:24px; font-size:12px; padding:0 6px; gap:4px; color:var(--muted); }
+  .sh-place .sh-where:not(.sh-dir, .sh-allowed) { display:none; }
+  .sh-dir:active::after { content:attr(title); position:absolute; bottom:100%; left:12px; right:12px; padding:8px; border-radius:10px; background:var(--panel); box-shadow:var(--lift-shadow); overflow-wrap:anywhere; opacity:0; transition:opacity .1s .4s; }
+  .sh-pick, .sh-edge, .composer-send > .sh-ic, .sh-chip > .sh-ic { display:none; } /* mobile.js har sine egne ikoner */
   .sh-tools > .sh-pop { order:-1; }
   /* Én linje, til man skriver */
   .shell .chat-composer-wrap:not(.sh-open) .composer-shell { display:grid; grid-template-columns:auto minmax(0,1fr) auto auto auto; align-items:center; padding:4px; }

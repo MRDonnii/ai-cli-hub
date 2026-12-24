@@ -53,6 +53,7 @@
   }
 
   async function api(path, opts = {}) {
+    if (!$('login-screen').classList.contains('hidden')) throw Object.assign(new Error('Log ind igen.'), { status: 401 });
     const res = await fetch(path, {
       credentials: 'same-origin',
       headers: opts.body instanceof FormData ? {} : { 'Content-Type': 'application/json', ...(opts.headers || {}) },
@@ -521,7 +522,8 @@
   }
 
   async function loadChatProjects() {
-    const data = await api('/api/chat-projects');
+    const data = await api('/api/chat-projects').catch((e) => { chatState.projectsError = e.status === 503 ? e.message : ''; throw e; });
+    chatState.projectsError = '';
     chatState.chatProjects = data.projects || [];
     const sel = $('chat-project-sel');
     if (sel) {
@@ -590,6 +592,7 @@
     const el = $('chat-thread-list');
     if (!el) return;
     const filtered = chatState.chats.filter(matchesThreadFilter);
+    if (chatState.filterQuery?.trim() && window.__threadSearch?.(el, filtered, chatState.filterProvider)) return;
     if (window.__threadList) { window.__threadList(el, filtered); return; } // det nye udseende tegner selv listen
     const groups = [
       ...chatState.chatProjects.map((p) => ({
@@ -898,7 +901,7 @@
 
   window.__deleteChat = async (cid) => {
     await api(`/api/chats/${cid}`, { method: 'DELETE' });
-    delete chatState.queuesByChat[cid];
+    for (const q of chatState.queuesByChat[cid] || []) rejected(q.item, true);
     delete chatState.draftsByChat[cid];
     delete chatState.attachmentsByChat[cid];
     window.__husk?.forget(cid);
@@ -971,7 +974,7 @@
     return id;
   }
 
-  function renderMessages() {
+  function renderMessages(target) {
     const box = $('chat-messages');
     if (!box) return;
     const activeRun = chatState.activeChatId ? chatState.activeRuns[chatState.activeChatId] : null;
@@ -1011,6 +1014,10 @@
     });
     // En meget lang samtale tegnes ikke på én gang. De ældre hentes frem med knappen øverst.
     if (older.chat !== chatState.activeChatId) Object.assign(older, { chat: chatState.activeChatId, shown: PAGE });
+    if (target) {
+      const row = rows.findIndex((r) => window.__find.contains(r, target));
+      if (row >= 0) older.shown = Math.max(older.shown, rows.length - row + 2);
+    }
     const hidden = rows.length - older.shown;
     const ask = window.__spoerg?.row(chatState.activeChatId);
     if (ask) rows.splice(rows.findIndex((r) => r.q) < 0 ? rows.length : rows.findIndex((r) => r.q), 0, ask);
@@ -1025,6 +1032,10 @@
   }
   const PAGE = 200;
   const older = { chat: null, shown: PAGE };
+  window.__showOlder = (target) => {
+    if (!target) older.shown = Infinity;
+    renderMessages(target);
+  };
   document.addEventListener('click', (e) => {
     if (!e.target.closest?.('.older-btn')) return;
     older.shown += PAGE;
@@ -1053,40 +1064,128 @@
     if (chatState.activeChatId) renderMessages();
   }
 
-  // Lægger en besked i køen i hubben. Den sendes derfra, også hvis siden bliver lukket.
-  async function enqueue(cid, payload, first = false) {
-    const id = payload.messageId || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
-    const local = { ...payload, id, pending: true };
-    (chatState.queuesByChat[cid] ||= [])[first ? 'unshift' : 'push'](local);
-    renderQueue();
-    renderChatThreads();
-    const { chatId, messageId, ...body } = payload;
-    for (let wait = 1000; ; wait = Math.min(wait * 1.5, 8000)) {
-      try {
-        const { queue } = await api(`/api/chats/${cid}/queue${first ? '?first=true' : ''}`, { method: 'POST', body: JSON.stringify({ ...body, message_id: id }), signal: AbortSignal.timeout(10000) });
-        if (chatState.activeChat?.id === cid) chatState.activeChat.queue = queue;
-        break;
-      } catch (err) {
-        if (!(err instanceof TypeError) && err.name !== 'TimeoutError' && !/HTTP 50[234]/.test(err.message)) {
-          giveBack(cid, payload);
-          alert(`Beskeden blev ikke lagt i kø: ${err.message}`);
-          break;
-        }
-        await new Promise((ok) => setTimeout(ok, wait));
-      }
+  // Ét felt pr. besked, så to faner ikke skriver hinandens ændringer over.
+  const OUT = 'aihub_outbox_';
+  const loggedIn = () => !$('app-shell').classList.contains('hidden');
+  const sending = new Set();
+  function storeMessage(cid, payload, { first = false, forceNow = false } = {}) {
+    const { chatId, messageId, variant, ...fields } = payload;
+    const id = messageId || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+    const body = { ...fields, message_id: id, variant: variant && { of: variant.of, alt: variant.alt, kind: variant.kind, from: variant.from } };
+    const item = { cid, id, first, forceNow, body, at: Date.now() };
+    try {
+      localStorage.setItem(OUT + id, JSON.stringify(item));
+      return item;
+    } catch {
+      giveBack(cid, payload);
+      window.__ui.toast('Der er ikke plads til at gemme beskeden. Den er lagt tilbage i feltet.');
     }
-    chatState.queuesByChat[cid] = (chatState.queuesByChat[cid] || []).filter((q) => q !== local);
+  }
+  function outbox() {
+    try {
+      return Object.keys(localStorage).filter((k) => k.startsWith(OUT)).map((k) => {
+        try { return JSON.parse(localStorage.getItem(k)); } catch { return null; }
+      }).filter((q) => q?.cid && q.id && q.body).sort((a, b) => a.at - b.at);
+    } catch { return []; }
+  }
+  function forgetMessage(item) {
+    localStorage.removeItem(OUT + item.id);
+    removePending(item);
+  }
+  function removePending({ cid, id }) {
+    const line = chatState.queuesByChat[cid];
+    const local = line?.find((q) => q.id === id);
+    if (!local) return;
+    local.item.request?.abort();
+    chatState.queuesByChat[cid] = line.filter((q) => q.id !== id);
     renderQueue();
     renderChatThreads();
-    return id;
   }
+  function rejected(item, gone, why) {
+    if (!localStorage.getItem(OUT + item.id)) return;
+    giveBack(gone ? HOME : item.cid, item.body);
+    forgetMessage(item);
+    window.__ui.toast(gone ? 'Samtalen er slettet. Teksten ligger på forsiden.' : `Beskeden er lagt tilbage som kladde. ${why}`);
+  }
+  function pending(item) {
+    const { cid, id, body, first } = item;
+    const line = chatState.queuesByChat[cid] ||= [];
+    if (!line.some((q) => q.id === id)) {
+      line[first ? 'unshift' : 'push']({ ...body, id, pending: true, item });
+      renderQueue();
+      renderChatThreads();
+    }
+  }
+  async function deliver(item) {
+    const { cid, id, first, body } = item;
+    if (!loggedIn() || !localStorage.getItem(OUT + id)) return;
+    const request = item.request = new AbortController();
+    const timeout = setTimeout(() => request.abort(), 10000);
+    try {
+      const { queue } = await api(`/api/chats/${cid}/queue${first ? '?first=true' : ''}`, { method: 'POST', body: JSON.stringify(body), signal: request.signal });
+      if (!Array.isArray(queue) || request.signal.aborted) return;
+      delete item.request;
+      if (chatState.activeChat?.id === cid) chatState.activeChat.queue = queue;
+      forgetMessage(item);
+      if (item.forceNow && loggedIn() && queue.some((q) => q.id === id)) {
+        await api(`/api/chats/${cid}/queue/${id}/now`, { method: 'POST' }).catch(() => {});
+      }
+      pollSoon();
+    } catch (err) {
+      if (!err.status || err.status >= 500 || [401, 408].includes(err.status)) return;
+      rejected(item, [404, 410].includes(err.status), err.message);
+    } finally {
+      clearTimeout(timeout);
+      delete item.request;
+    }
+  }
+  // Bevar rækkefølgen i samtalen. Uden låse i browseren genkender hubben nummeret.
+  async function drain(cid) {
+    if (sending.has(cid)) return;
+    sending.add(cid);
+    try {
+      for (let wait = 1000; loggedIn() && chatState.queuesByChat[cid]?.length;) {
+        const { item } = chatState.queuesByChat[cid][0];
+        const run = () => deliver(item);
+        await (navigator.locks ? navigator.locks.request(OUT + item.id, run) : run());
+        if (!localStorage.getItem(OUT + item.id)) { removePending(item); wait = 1000; continue; }
+        if (loggedIn()) {
+          await new Promise((ok) => setTimeout(ok, wait));
+          wait = Math.min(wait * 1.5, 8000);
+        }
+      }
+    } finally { sending.delete(cid); }
+  }
+  function enqueue(cid, payload, forceNow = false) {
+    const item = storeMessage(cid, payload, { first: forceNow, forceNow });
+    if (!item) return;
+    pending(item);
+    return drain(cid);
+  }
+  function resumeOutbox() {
+    if (!loggedIn()) return;
+    for (const item of outbox()) {
+      if (chatState.abortByChat[item.cid]?.messageId === item.id) continue;
+      pending(item);
+      drain(item.cid);
+    }
+  }
+  // Kladderne skal være hentet, inden en afvist besked kan lægges tilbage.
+  window.addEventListener('DOMContentLoaded', resumeOutbox, { once: true });
+  window.addEventListener('aihub-login', () => { if (window.__husk) resumeOutbox(); });
+  window.addEventListener('storage', (e) => {
+    if (e.key?.startsWith(OUT) && !e.newValue && e.oldValue) {
+      try { removePending(JSON.parse(e.oldValue)); } catch {}
+    }
+  });
+  window.__clearOutbox = () => { for (const item of outbox()) forgetMessage(item); };
 
   // Lægger en besked tilbage i skrivefeltet foran det, der ellers er skrevet.
   function giveBack(cid, item) {
     if (item.panel) window.__raad?.use(item.panel, cid);
     const both = (now) => [item.prompt, now].filter((t) => t && t.trim()).join('\n\n');
     const input = $('chat-input');
-    if ((!cid || (window.__draftKey() || cid) === cid) && input) {
+    if ((!cid || window.__draftKey() === cid) && input) {
       input.value = both(input.value);
       chatState.attachments = [...(item.attachments || []), ...chatState.attachments];
       renderAttachments();
@@ -1101,6 +1200,11 @@
   window.__queueAct = async (what, id) => {
     const cid = chatState.activeChatId;
     if (!cid) return;
+    if (what === 'remove') {
+      const q = chatState.queuesByChat[cid]?.find((q) => q.id === id);
+      if (q) forgetMessage(q.item);
+      return;
+    }
     const list = chatState.activeChat?.queue || [];
     try {
       if (what === 'now') {
@@ -1235,7 +1339,10 @@
     if (!spoken && !payload.variant && payload.chatId === targetChatId) payload.panel = fromHome ? home : window.__raad?.take(targetChatId);
 
     // Ligger der en besked, som rådgiveren ser på, kommer den næste bagefter.
-    if (!payload.variant && window.__advisor?.holding(payload.chatId)) { await enqueue(targetChatId, payload); return; }
+    if (!payload.variant && (window.__advisor?.holding(payload.chatId) || (!forceNow && chatState.queuesByChat[payload.chatId]?.length))) {
+      await enqueue(payload.chatId, payload);
+      return;
+    }
     if (!isChatBusy(payload.chatId) && window.__advisor?.wants(payload, chatState.activeChat?.id === payload.chatId && chatState.activeChat.messages?.length)) {
       await enqueue(targetChatId, { ...payload, advise: true });
       pollSoon();
@@ -1243,8 +1350,7 @@
     }
 
     if (isChatBusy(payload.chatId)) {
-      const id = await enqueue(targetChatId, payload, forceNow);
-      if (forceNow) await api(`/api/chats/${targetChatId}/queue/${id}/now`, { method: 'POST' }).catch(() => {});
+      await enqueue(targetChatId, payload, forceNow);
       return;
     }
 
@@ -1259,9 +1365,10 @@
       runChatId = chatState.activeChatId;
     }
 
-    const { prompt, provider, model, effort, mode, cwd, skill_ids, attachments, surface: sf, variant, panel, spoken, pick, ultracode } = payload;
-    // Beskedens eget nummer. Sendes den igen, efter at forbindelsen har været væk, kan hubben se, at den allerede har den.
-    const messageId = payload.messageId || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+    const { prompt, provider, model, effort, mode, skill_ids, attachments, surface: sf, variant, panel, spoken } = payload;
+    const item = storeMessage(runChatId, payload, { first: true });
+    if (!item) return;
+    const messageId = item.id;
     chatState.sendCount[runChatId] = (chatState.sendCount[runChatId] || 0) + 1;
 
     const runObj = {
@@ -1306,6 +1413,8 @@
     const syncLiveDom = () => syncLive(runChatId, runObj);
 
     const ac = new AbortController();
+    ac.messageId = messageId;
+    let received = false, gone = false;
     let lost = false;
     let ended = false; // svaret er kommet helt i hus
     let busy = false; // hubben er i gang med et andet svar i samtalen
@@ -1314,7 +1423,8 @@
     // Kommer der intet i et stykke tid, kan forbindelsen være død (fx telefon i dvale). Svaret laves på serveren
     // og hentes så med den almindelige synkronisering i stedet.
     const quiet = setInterval(async () => {
-      if (document.hidden || Date.now() - lastByte < 30000) return;
+      if (!loggedIn() || document.hidden || Date.now() - lastByte < 30000) return;
+      if (!received) { ac.abort(); return; }
       try {
         await api(`/api/chats/${runChatId}`, { signal: AbortSignal.timeout(8000) });
         lost = true;
@@ -1330,12 +1440,14 @@
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message_id: messageId, prompt, provider, model, effort, mode, surface: sf, cwd, skill_ids, attachments, panel, spoken, pick, ultracode, variant: variant && { of: variant.of, alt: variant.alt, kind: variant.kind, from: variant.from } }),
+        body: JSON.stringify(item.body),
         signal: ac.signal,
       });
       if (!res.ok) {
         // 502-504 kommer fra en mellemstation, når hubben er ved at starte. 401 er et udløbet login. Begge går over igen.
-        if ([401, 502, 503, 504].includes(res.status)) throw new TypeError(`HTTP ${res.status}`);
+        if (res.status === 401) window.__showLogin?.();
+        gone = [404, 410].includes(res.status);
+        if (res.status >= 500 || [401, 408].includes(res.status)) throw new TypeError(`HTTP ${res.status}`);
         const { detail } = await res.json().catch(() => ({}));
         refused = typeof detail === 'string' ? detail : `HTTP ${res.status}`;
         throw new DOMException(refused, 'AbortError');
@@ -1356,6 +1468,10 @@
           const line = chunk.trim();
           if (!line.startsWith('data:')) continue;
           const ev = JSON.parse(line.slice(5).trim());
+          if (!received && ['start', 'received', 'done'].includes(ev.type)) {
+            received = true;
+            forgetMessage(item);
+          }
           if (applyEvent(runObj, ev)) {
             syncLiveDom();
           } else if (ev.type === 'received') {
@@ -1363,6 +1479,7 @@
           } else if (ev.type === 'error' && ev.code === 'busy') {
             busy = true;
           } else if (ev.type === 'error' && (ev.code === 'refused' || ev.code === 'gone')) {
+            gone = ev.code === 'gone';
             refused = ev.message;
           } else if (ev.type === 'error') {
             addText(runObj, `\n\n⚠️ ${ev.message}`);
@@ -1389,23 +1506,24 @@
     } finally {
       clearInterval(quiet);
     }
-    const resend = lost && !(await waitForServerCopy(runChatId, ac, messageId));
-    if (lost && !resend) {
-      // Serveren har beskeden og arbejder videre. Synkroniseringen viser svaret og sender køen bagefter.
+    // Uden kvittering kan køen trygt få samme nummer, også hvis hubben nåede at modtage det.
+    if (ac.userStopped) {
+      // Stoppet, før hubben havde den: teksten skal ikke forsvinde.
+      if (!received && localStorage.getItem(OUT + messageId) && (!variant || variant.kind === 'edit')) giveBack(runChatId, item.body);
+      forgetMessage(item);
+    }
+    const retry = !received && !ac.userStopped && !refused;
+    if (lost && received) {
       chatState.streamingChats.delete(runChatId);
-      if (chatState.abortByChat[runChatId] === ac) delete chatState.abortByChat[runChatId];
+      delete chatState.abortByChat[runChatId];
       syncComposerControls();
       renderChatThreads();
-      return;
-    }
-    if (resend) {
-      takeBack();
-      await sendMessagePayload({ ...payload, chatId: runChatId, messageId });
+      pollSoon();
       return;
     }
     {
       // Sluttede uden et færdigt svar (stoppet eller fejl): hent det, hubben nåede at gemme.
-      const cutOff = delete chatState.activeRuns[runChatId] && !busy && !refused;
+      const cutOff = delete chatState.activeRuns[runChatId] && !retry && !refused;
       if (cutOff && chatState.activeChatId === runChatId && !ended) await window.__openChat(runChatId, true).catch(() => {});
       chatState.streamingChats.delete(runChatId);
       if (chatState.abortByChat[runChatId] === ac) {
@@ -1413,17 +1531,18 @@
       }
       syncComposerControls();
       renderChatThreads();
-      if (busy || refused) {
+      if (retry || refused) {
         // Beskeden blev ikke modtaget. Læg den tilbage, så den ikke går tabt.
         takeBack();
-        // Afvist: tilbage i feltet. Optaget af et andet svar: i køen. Et nyt svar på et gammelt spørgsmål kan man bare bede om igen.
         if (variant && busy) refused = 'Der er et andet svar i gang. Prøv igen, når det er færdigt.';
-        if (variant && variant.kind !== 'edit') {} else if (refused) giveBack(runChatId, payload);
-        else await enqueue(runChatId, { ...payload, messageId }, true);
+        if (refused) rejected(item, gone, refused);
+        else if (localStorage.getItem(OUT + messageId)) {
+          pending(item);
+          drain(runChatId);
+        }
         if (chatState.activeChatId === runChatId) renderMessages();
         renderQueue();
         renderChatThreads();
-        if (refused) alert(`Beskeden blev ikke sendt: ${refused}`);
         return;
       }
       pollSoon(); // ligger der en besked i kø, er hubben allerede i gang med den
@@ -1524,7 +1643,7 @@
       if (following === mine) following = null;
       mine.ac.abort();
     }
-    if (run && chatState.activeChatId === cid && !mine.left) {
+    if (loggedIn() && run && chatState.activeChatId === cid && !mine.left) {
       delete chatState.activeRuns[cid];
       await window.__openChat(cid, true).catch(pollSoon);
     }
@@ -1535,19 +1654,6 @@
 
   // Forbindelsen til svaret kan være gået i stå uden at sige det (fx telefon i dvale). Så slippes den, og poll henter det hele igen.
   const leaveQuiet = (ms) => { if (following && Date.now() - following.heard > ms) leaveRun(''); };
-
-  // Venter, til hubben svarer igen, og fortæller, om beskeden nåede frem. Så sendes den hverken to gange eller slet ikke.
-  async function waitForServerCopy(chatId, ac, messageId) {
-    for (let wait = 1000; ; wait = Math.min(wait * 1.5, 8000)) {
-      try {
-        const { chat } = await api(`/api/chats/${chatId}`, { signal: AbortSignal.timeout(8000) });
-        return Boolean(ac.userStopped || (chat?.received_ids || []).includes(messageId));
-      } catch (err) {
-        if (ac.userStopped || /findes ikke|ikke fundet|HTTP 404/i.test(err.message)) return true;
-      }
-      await new Promise((r) => setTimeout(r, wait));
-    }
-  }
 
   // Besked øverst, når hubben ikke kan nås. Siden prøver selv igen hele tiden.
   let netFails = 0;
@@ -1835,6 +1941,7 @@
     const c = chatState.chats.find((x) => x.id === cid) || (chatState.activeChatId === cid ? chatState.activeChat : null);
     if ($('rc-id')) $('rc-id').value = cid;
     if ($('rc-title')) $('rc-title').value = c?.title || '';
+    $('rc-error').textContent = '';
     $('rename-chat-modal')?.classList.remove('hidden');
     setTimeout(() => {
       $('rc-title')?.focus();
@@ -1849,11 +1956,17 @@
     const cid = $('rc-id')?.value;
     const next = ($('rc-title')?.value || '').trim();
     if (!cid || !next) return;
-    $('rename-chat-modal')?.classList.add('hidden');
-    await api(`/api/chats/${cid}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ title: next }),
-    });
+    const button = e.currentTarget.querySelector('[type="submit"]');
+    if (button.disabled) return;
+    button.disabled = true;
+    $('rc-error').textContent = '';
+    try {
+      await api(`/api/chats/${cid}`, { method: 'PATCH', body: JSON.stringify({ title: next }) });
+    } catch (err) {
+      $('rc-error').textContent = err instanceof TypeError ? 'Ingen forbindelse. Prøv igen.' : err.message;
+      return;
+    } finally { button.disabled = false; }
+    if ($('rc-id').value === cid) $('rename-chat-modal').classList.add('hidden');
     if (chatState.activeChatId === cid && chatState.activeChat) {
       chatState.activeChat.title = next;
     }
@@ -1912,6 +2025,7 @@
       `<button type="button" class="ctx-item" onclick="window.__moveChatToProj('${esc(cid)}', '')"><span>💬</span><span>Uden projekt${curProj === '' ? ' ✓' : ''}</span></button>`,
     ].join('');
     showCtxMenu(ev.clientX, ev.clientY, `
+      <button type="button" class="ctx-item" onclick="window.__find.inChat('${esc(cid)}')"><span>⌕</span><span>Find i samtalen</span></button>
       ${/^https:\/\/claude\.ai\//.test(c?.app_url || '') ? `<a class="ctx-item" href="${esc(c.app_url)}" target="_blank" rel="noopener"><span>↗</span><span>Åbn i Claude-appen</span></a>` : ''}
       <button type="button" class="ctx-item" onclick="window.__pages?.pin('${esc(cid)}', ${!c?.pinned})"><span>📌</span><span>${c?.pinned ? 'Frigør' : 'Fastgør'} samtale</span></button>
       <button type="button" class="ctx-item" onclick="window.__renameChat('${esc(cid)}')"><span>✏️</span><span>Omdøb samtale</span></button>
@@ -2080,6 +2194,7 @@
 
   $('chat-input')?.addEventListener('input', updateSlashMenu);
   $('chat-input')?.addEventListener('keydown', (e) => {
+    if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || matchMedia('(hover:none) and (pointer:coarse)').matches) return;
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       sendMessage();
@@ -2166,7 +2281,7 @@
   // Projekter følger de andre apps.
   let lastSlowSync = 0;
   async function slowSync() {
-    if (document.hidden || Date.now() - lastSlowSync < 10000) return;
+    if (!loggedIn() || document.hidden || Date.now() - lastSlowSync < 10000) return;
     lastSlowSync = Date.now();
     try {
       const { projects } = await api('/api/chat-projects');
@@ -2180,7 +2295,7 @@
   document.addEventListener('visibilitychange', slowSync);
 
   // Automatisk live-synk af aktiv chat, igangværende server-proces (active_run) + samtaleliste (hvert 1,5 sek)
-  let syncing = false, skipped = 0;
+  let syncing = false;
   const pollSoon = window.__pollSoon = () => setTimeout(poll, 60);
   // Mens siden selv får svaret, hentes kun køen, for den kan være ændret på en anden enhed.
   async function syncQueue(cid) {
@@ -2193,9 +2308,7 @@
     renderQueue();
   }
   async function poll() {
-    if (document.hidden || syncing) return;
-    // Uden login spørges kun hvert 15. sekund.
-    if (!$('login-screen').classList.contains('hidden') && ++skipped % 10) return;
+    if (!loggedIn() || document.hidden || syncing) return;
     const chatView = $('view-chat');
     // I den nye opbygning er samtalelisten altid synlig og skal derfor altid holdes frisk.
     const listVisible = document.documentElement.classList.contains('shell');

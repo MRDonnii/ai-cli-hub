@@ -1,21 +1,16 @@
 """Det navn, brugeren selv giver sine konti, f.eks. "Arbejde". Uden et navn hedder de "Claude" og "Claude (Secondary)"."""
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 
-from app import accounts
+from app import accounts, filer
 
 FILE = Path(os.environ.get("AI_HUB_DATA_DIR", "/data")) / "account_names.json"
 
 
 def _load() -> dict[str, str]:
-    try:
-        data = json.loads(FILE.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    return filer.peek(FILE, {})
 
 
 def known(account_id: str) -> bool:
@@ -49,6 +44,4 @@ def taken(account_id: str, name: str) -> bool:
 
 def rename(account_id: str, name: str) -> None:
     names = {**_load(), accounts.key(account_id): clean(name)}
-    tmp = FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps({k: v for k, v in names.items() if v}, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(FILE)
+    filer.write(FILE, {k: v for k, v in names.items() if v})

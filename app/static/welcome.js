@@ -135,6 +135,7 @@
       if (!old.value) return wrong('Skriv også koden, du har nu.', old);
       if (fresh.value.length < 8) return wrong('Den nye kode skal være på mindst 8 tegn.', fresh);
       if (fresh.value === old.value) return wrong('Vælg en anden kode end den, du har nu.', fresh);
+      let wait = 0;
       said.textContent = '';
       save.disabled = true;
       try {
@@ -148,7 +149,8 @@
       } catch (err) {
         old.box.hidden = false;
         wrong(err.message, fresh);
-      } finally { save.disabled = false; }
+        wait = err.wait;
+      } finally { save.disabled = false; ui.pause(save, wait); }
     });
     return [form];
   }

@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import fcntl
 import json
 import os
 import secrets
@@ -15,7 +14,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterator
 
-from app import claude_live, handover, push
+from app import claude_live, filer, handover, push
 from app.chat_manager import create_chat, is_running, load_chat, save_changes, stream_chat_turn
 from app.cli_manager import start_cli_update
 
@@ -51,35 +50,21 @@ def busy() -> bool:
 
 
 def _load() -> dict[str, Any]:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    if SCHED_FILE.exists():
-        try:
-            data = json.loads(SCHED_FILE.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                data.setdefault("auto_update_clis", _default_data()["auto_update_clis"])
-                data.setdefault("tasks", [])
-                return data
-        except Exception:
-            pass
-    return _default_data()
+    """Rejser filer.FilFejl, hvis filen er der, men ikke kan læses. Ellers ville opgaverne blive skrevet over med ingenting."""
+    return _whole(filer.read(SCHED_FILE, {}))
+
+
+def _whole(data: dict[str, Any]) -> dict[str, Any]:
+    for key, value in _default_data().items():
+        data.setdefault(key, value)
+    return data
 
 
 @contextlib.contextmanager
 def _edit() -> Iterator[dict[str, Any]]:
     """Læs, ret og gem under lås. Under en opdatering kører to udgaver af hubben side om side."""
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    with open(f"{SCHED_FILE}.lock", "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        data = _load()
-        yield data
-        _save(data)
-
-
-def _save(data: dict[str, Any]) -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = SCHED_FILE.with_suffix(f".{os.getpid()}.tmp")  # udgaver til og med 4.18.2 bruger schedules.tmp uden lås
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(SCHED_FILE)
+    with filer.edit(SCHED_FILE, {}) as data:
+        yield _whole(data)
 
 
 def get_schedules() -> dict[str, Any]:
@@ -265,7 +250,8 @@ async def _run(t: dict[str, Any], chat_id: str, again: Any = None) -> None:
     finally:
         push.planned_chats.pop(chat_id, None)
         _running.pop(t["id"], None)
-    _change(t["id"], last_run_at=int(time.time()), last_status=status or "OK")
+    with contextlib.suppress(filer.FilFejl):  # svaret er der. Kun listen kan ikke læses, og det siger siden
+        _change(t["id"], last_run_at=int(time.time()), last_status=status or "OK")
 
 
 def gave_up(chat_id: str) -> None:
@@ -275,7 +261,11 @@ def gave_up(chat_id: str) -> None:
 
 def waiting_for(chat_id: str) -> dict[str, Any] | None:
     """Opgaven, der var i gang i samtalen, da hubben stoppede."""
-    return next((t for t in _load()["tasks"] if t.get("last_chat_id") == chat_id and t.get("last_status") == WORKING and t["id"] not in _running), None)
+    try:
+        tasks = _load()["tasks"]
+    except filer.FilFejl:
+        return None
+    return next((t for t in tasks if t.get("last_chat_id") == chat_id and t.get("last_status") == WORKING and t["id"] not in _running), None)
 
 
 async def carry_on(t: dict[str, Any], chat_id: str, again: Any) -> None:
@@ -345,14 +335,18 @@ async def tick(now: float | None = None) -> None:
 
 
 async def _scheduler_loop() -> None:
+    said = ""
     while True:
         if not handover.is_active() or handover.resting():
             await asyncio.sleep(1)
             continue
         try:
             await tick()
+            said = ""
         except Exception as exc:
-            print(f"[AI-CLI-Hub] Planlagte opgaver: {exc!r}", flush=True)
+            if said != repr(exc):
+                print(f"[AI-CLI-Hub] Planlagte opgaver: {exc!r}", flush=True)
+            said = repr(exc)
         await asyncio.sleep(20)
 
 

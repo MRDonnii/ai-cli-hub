@@ -306,12 +306,7 @@
         label: o.textContent, on: o.selected, color: st.chatProjects.find((p) => p.id === o.value)?.color || 'var(--faint)', run: () => { choose(selects['project-sel'], o.value); paint(); },
       })), 'Projekt');
     });
-    const inFolder = btn('sh-where', '', 'mappe', () => {
-      window.__pages.menu(under(inFolder), [...selects.cwd.options].map((o) => ({ label: folderName(o), on: o.selected, run: () => { choose(selects.cwd, o.value); paint(); } })), 'Mappe, der arbejdes i');
-    });
-    const allowed = btn('sh-where sh-allowed', '', null, () => chip.click());
-    const place = el('div', 'sh-place', inProject, inFolder, allowed);
-    shell.after(place);
+    const place = workPlace(shell, selects.cwd, selects.mode, inProject, chip);
     buildComposer({ shell, input, phone, chip, choices, selects, surfaceSwitch, labels, st });
 
     // Forsiden: hilsen, skrivefelt og få forslag
@@ -323,7 +318,7 @@
       starter('kode', () => write('/review Gennemgå de seneste ændringer i projektet'), 'Gennemgå kode'),
       starter('to', () => allBtn.click(), 'Spørg alle'));
     [2, 3].forEach((i) => starters.children[i].classList.add('sh-agent-only'));
-    place.after(starters);
+    (place.previousElementSibling === shell ? place : shell).after(starters);
     const hello = el('div', 'chat-empty', el('div', 'sh-hello'));
     hello.firstChild.innerHTML = `${$('star-mark').innerHTML}<h2></h2>`;
     hello.querySelector('svg').setAttribute('class', 'sh-star');
@@ -344,11 +339,7 @@
       const p = selects['project-sel'], where = st.chatProjects.find((x) => x.id === p.value);
       setText(inProject.firstChild, where?.name || 'Uden projekt');
       inProject.style.setProperty('--proj-color', where?.color || 'var(--faint)');
-      setText(inFolder.lastChild, selects.cwd.selectedOptions[0] ? folderName(selects.cwd.selectedOptions[0]) : 'Mappe');
-      inFolder.title = selects.cwd.value;
-      const free = inChat() || selects.mode.value === 'auto';
-      setText(allowed.firstChild, inChat() ? 'Chat uden adgang til filer' : MODES[selects.mode.value]?.[0] || '');
-      allowed.hidden = free && !inChat();
+      place.refresh();
 
       setText(hello.querySelector('h2'), [greeting(), person($('current-user').textContent)].filter(Boolean).join(', '));
       // Har man lige siddet ved en anden enhed, er det den samtale, man vil videre med.
@@ -366,7 +357,6 @@
       window.__forbrug?.paint();
     }
     window.__paintShell = paint;
-    selects.mode.addEventListener('change', paint);
     onSurface(paint);
     new MutationObserver(paint).observe($('chat-messages'), { childList: true });
     paint();
@@ -392,7 +382,45 @@
     const [, name, note = ''] = text.trim().match(/^(.*?)(?:\s*\((.*)\))?:?$/);
     return [name.replace(/^Claude (?=.)/, '').replace(/^gpt-([\d.]+)-?(.*)$/i, (_, v, x) => `GPT-${v}${x ? ` ${x[0].toUpperCase()}${x.slice(1)}` : ''}`), note];
   }
-  const folderName = (o) => o.textContent.replace(/^\[[^\]]*\]\s*/, '').replace(/^\/.*\//, '');
+  // Brug de samme valg ved skrivefeltet i begge udseender.
+  function workPlace(shell, cwd, mode, project, chip) {
+    const folder = (path) => path.split('/').filter(Boolean).at(-1) || path || 'Mappe';
+    const pick = (b, sel, title, label) => window.__pages.menu(under(b), [...sel.options].map((o) => ({
+      label: label(o.value), on: o.selected, run: () => choose(sel, o.value),
+    })), title);
+    const dir = btn('sh-where sh-dir', '', 'mappe', () => pick(dir, cwd, 'Mappe, der arbejdes i', folder));
+    const permission = (v) => MODES[v]?.[0] || mode.selectedOptions[0]?.textContent || 'Tilladelser';
+    const allowed = btn('sh-where sh-allowed', '', null, () => {
+      if (chip) chip.click();
+      else pick(allowed, mode, 'Tilladelser', permission);
+    });
+    const place = el('div', 'sh-place', dir, allowed);
+    if (project) place.prepend(project);
+    // På telefonen folder feltet sig ud, når noget i det får fokus. Så flytter knappen sig væk under fingeren.
+    place.addEventListener('mousedown', (e) => e.preventDefault());
+    place.addEventListener('focusin', (e) => e.stopPropagation());
+    const phone = matchMedia('(max-width:820px)');
+    // Over feltet på telefonen, så send og mikrofon bliver stående.
+    const position = () => { if (phone.matches) shell.before(place); else shell.after(place); };
+    position();
+    phone.addEventListener('change', position);
+    place.refresh = () => {
+      const chat = root.classList.contains('chat-surface');
+      setText(dir.lastChild, folder(cwd.value));
+      dir.title = cwd.value;
+      setText(allowed.firstChild, chat ? 'Chat uden adgang til filer' : permission(mode.value));
+      allowed.disabled = chat && !chip;
+    };
+    cwd.addEventListener('change', place.refresh);
+    mode.addEventListener('change', place.refresh);
+    new MutationObserver(place.refresh).observe(cwd, { childList: true });
+    if (!chip) {
+      onSurface(place.refresh);
+      new MutationObserver(place.refresh).observe($('chat-messages'), { childList: true });
+    }
+    place.refresh();
+    return place;
+  }
   function greeting() {
     const h = new Date().getHours();
     return h < 5 ? 'God nat' : h < 9 ? 'God morgen' : h < 12 ? 'God formiddag' : h < 18 ? 'God eftermiddag' : h < 23 ? 'God aften' : 'God nat';
@@ -650,7 +678,7 @@
     const d = el('dialog', 'sh-keys');
     const list = el('dl', '');
     for (const [label, ...combo] of [
-      ['Søg i alt', KEY, 'K'], ['Ny samtale', KEY, 'Skift', 'O'], ['Skjul eller vis siden', KEY, 'B'],
+      ['Søg i alt', KEY, 'K'], ['Find i samtalen', KEY, 'F'], ['Ny samtale', KEY, 'Skift', 'O'], ['Skjul eller vis siden', KEY, 'B'],
       ['Send', 'Enter'], ['Ny linje', 'Skift', 'Enter'], ['Send med det samme, mens der svares', KEY, 'Enter'], ['Stop svaret', 'Esc'],
       ['Indsæt et billede', KEY, 'V'], ['Brug en skill', '/'], ['Vis genveje', '?'],
     ]) list.append(el('dt', '', label), el('dd', '', ...combo.map((k) => el('kbd', '', k))));
@@ -925,5 +953,5 @@
   if (look !== 'klassisk') {
     root.classList.add('shell');
     build();
-  }
+  } else workPlace(document.querySelector('.composer-shell'), $('chat-cwd'), $('chat-mode'));
 })();

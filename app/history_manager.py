@@ -53,6 +53,14 @@ def _extract_claude_text(content: Any) -> str:
 
 # Det første i en samtalefil ændrer sig ikke, så mappe og første besked læses kun én gang pr. fil.
 _head_cache: dict[str, dict[str, Any]] = {}
+_HEADS = 20_000
+
+
+def _keep_head(path: Path, head: dict[str, Any]) -> dict[str, Any]:
+    while len(_head_cache) >= _HEADS:  # de ældste er oftest filer, der ikke findes mere
+        _head_cache.pop(next(iter(_head_cache)), None)
+    _head_cache[str(path)] = head
+    return head
 
 
 def _claude_head(path: Path, size: int) -> dict[str, Any]:
@@ -78,7 +86,7 @@ def _claude_head(path: Path, size: int) -> dict[str, Any]:
                     break
     except OSError:
         pass
-    head = _head_cache[str(path)] = {"size": size, "title": title, "custom": custom, "cwd": cwd}
+    head = _keep_head(path, {"size": size, "title": title, "custom": custom, "cwd": cwd})
     return head
 
 
@@ -191,7 +199,7 @@ def _scan_codex_dir(base_dir: Path, provider_id: str, label: str, color: str, ma
             continue
         seen_ids.add(sid)
         if title:
-            _head_cache[str(fpath)] = {"sid": sid, "cwd": cwd, "title": title, "origin": origin}
+            _keep_head(fpath, {"sid": sid, "cwd": cwd, "title": title, "origin": origin})
         th = threads.get(sid) or {}
         source = th.get("source") or origin
         has_user = bool(title)
@@ -230,7 +238,7 @@ def _agy_first_line(cid: str, base: Path) -> str:
         users = [m["content"] for m in _parse_messages("agy", lines, {"updated_at": 0}) if m["role"] == "user"]
         head = {"title": sources.clean_title(users[0]) if users else ""}
         if head["title"]:
-            _head_cache[str(path)] = head
+            _keep_head(path, head)
     return head["title"]
 
 
@@ -422,6 +430,7 @@ _MSG_CHARS = 100_000
 _MSG_MAX_BYTES = 96_000_000
 _msg_cache: dict[tuple[str, str], dict[str, Any]] = {}
 _msg_lock = threading.Lock()
+_MSG_ROOM = 150_000_000  # tegn i alt i _msg_cache. Den, der er brugt for længst siden, må gå først og læses igen, når den skal bruges
 
 
 def _read_from(src: Path, start: int, stop: int | None = None) -> tuple[list[str], int]:
@@ -441,11 +450,13 @@ def _read_from(src: Path, start: int, stop: int | None = None) -> tuple[list[str
 def _load_messages_from_source(item: dict[str, Any], max_messages: int = 30) -> list[dict[str, Any]]:
     src = Path(item.get("source_path") or "")
     provider = item["provider"]
+    key = (provider, str(src))
     try:
         st = src.stat()
     except OSError:
+        with _msg_lock:
+            _msg_cache.pop(key, None)
         return []
-    key = (provider, str(src))
     try:
         with _msg_lock:
             hit = _msg_cache.get(key)
@@ -453,6 +464,7 @@ def _load_messages_from_source(item: dict[str, Any], max_messages: int = 30) -> 
                 if st.st_size > hit["offset"]:
                     lines, hit["offset"] = _read_from(src, hit["offset"])
                     hit["msgs"] = flow.fold([*hit["msgs"], *_parse_messages(provider, lines, item)])[-_MSG_KEEP:]
+                    hit["size"] += sum(map(len, lines))
             else:
                 # Store værktøjssvar kan fylde det meste af filen, så gå længere tilbage, til der er beskeder nok.
                 span = 1_000_000
@@ -462,7 +474,11 @@ def _load_messages_from_source(item: dict[str, Any], max_messages: int = 30) -> 
                     if len(msgs) >= _MSG_KEEP or span >= min(st.st_size, _MSG_MAX_BYTES):
                         break
                     span *= 6
-                hit = _msg_cache[key] = {"inode": st.st_ino, "offset": offset, "msgs": msgs[-_MSG_KEEP:]}
+                hit = {"inode": st.st_ino, "offset": offset, "msgs": msgs[-_MSG_KEEP:], "size": sum(map(len, lines))}
+            _msg_cache.pop(key, None)
+            _msg_cache[key] = hit  # den, der er brugt sidst, står sidst
+            while len(_msg_cache) > 1 and sum(h["size"] for h in _msg_cache.values()) > _MSG_ROOM:
+                del _msg_cache[next(iter(_msg_cache))]
             return [dict(m) for m in hit["msgs"][-max_messages:]]
     except Exception:
         return []
@@ -883,6 +899,7 @@ def auto_categorize_and_sync_all(per_provider: int = 300, recategorize_all: bool
 
 
 async def _history_sync_loop() -> None:
+    said = ""
     await asyncio.sleep(1)
     while True:
         try:
@@ -891,8 +908,11 @@ async def _history_sync_loop() -> None:
                 from app import putaway
 
                 await asyncio.to_thread(putaway.purge)
+            said = ""
         except Exception as exc:
-            print(f"Synkronisering fejlede: {exc!r}", flush=True)
+            if said != repr(exc):  # den samme fejl kan komme hvert femte sekund, til brugeren har set den
+                print(f"Synkronisering fejlede: {exc!r}", flush=True)
+            said = repr(exc)
         await asyncio.sleep(5)
 
 

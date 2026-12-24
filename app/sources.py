@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
-from app import accounts, plain_text
+from app import accounts, filer, plain_text
 
 HOME = Path(os.environ.get("HOME", "/home/aihub"))
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
@@ -43,7 +43,7 @@ def _write_json(path: Path, value: Any) -> None:
 # --- Skjulte elementer: det, brugeren sletter i hubben, må ikke komme igen ved næste synkronisering ---
 
 def hidden() -> dict[str, list[str]]:
-    d = _read_json(HIDDEN_FILE, {})
+    d = filer.read(HIDDEN_FILE, {})  # ikke som tom, når den er ødelagt: så ville alt det slettede blive hentet ind igen
     return {"uids": list(d.get("uids") or []), "projects": list(d.get("projects") or [])}
 
 
@@ -51,7 +51,7 @@ def hide(kind: str, keys: list[str]) -> None:
     with _lock:
         d = hidden()
         d[kind] = sorted(set(d[kind]) | {k for k in keys if k})
-        _write_json(HIDDEN_FILE, d)
+        filer.write(HIDDEN_FILE, d)
 
 
 def unhide(kind: str, keys: list[str]) -> None:
@@ -60,7 +60,7 @@ def unhide(kind: str, keys: list[str]) -> None:
         left = [k for k in d[kind] if k not in keys]
         if left != d[kind]:
             d[kind] = left
-            _write_json(HIDDEN_FILE, d)
+            filer.write(HIDDEN_FILE, d)
 
 
 # --- Titler ---
@@ -245,21 +245,19 @@ def project_for_folder(cwd: str, items: list[dict[str, Any]]) -> str:
 
 def drop_unused_defaults(used_ids: set[str]) -> None:
     """Hubbens egne standardprojekter fjernes, når de er tomme og ikke findes i de andre apps."""
-    from app.chat_manager import DEFAULT_CHAT_PROJECTS, _save_chat_projects, list_chat_projects
+    from app.chat_manager import DEFAULT_CHAT_PROJECTS, edit_chat_projects
 
     defaults = {(d["id"], d["name"]) for d in DEFAULT_CHAT_PROJECTS}
-    with _lock:
-        items = list_chat_projects()
+    with _lock, edit_chat_projects() as items:
         if not any(i.get("sources") for i in items):
             return
         keep = [i for i in items if i.get("sources") or i["id"] in used_ids or (i["id"], i["name"]) not in defaults or i.get("instructions")]
-        if len(keep) != len(items):
-            _save_chat_projects(keep)
+        items[:] = keep
 
 
 def sync_projects(projects: list[dict[str, Any]]) -> dict[str, str]:
     """Opretter og omdøber projekter i hubben, så de svarer til de andre apps. Returnerer nøgle -> projekt-id."""
-    from app.chat_manager import _save_chat_projects, list_chat_projects
+    from app.chat_manager import edit_chat_projects
 
     groups: list[dict[str, Any]] = []
     for p in projects:
@@ -275,9 +273,7 @@ def sync_projects(projects: list[dict[str, Any]]) -> dict[str, str]:
         else:
             groups.append({"name": p["name"], "keys": [p["key"]], "roots": list(p["roots"])})
 
-    with _lock:
-        items = list_chat_projects()
-        before = json.dumps(items, sort_keys=True)
+    with _lock, edit_chat_projects() as items:
         skip = set(hidden()["projects"])
         taken: set[str] = set()
         mapping: dict[str, str] = {}
@@ -305,6 +301,4 @@ def sync_projects(projects: list[dict[str, Any]]) -> dict[str, str]:
             item["sources"] = sorted(g["keys"])
             taken.add(item["id"])
             mapping.update({k: item["id"] for k in g["keys"]})
-        if json.dumps(items, sort_keys=True) != before:
-            _save_chat_projects(items)
         return mapping

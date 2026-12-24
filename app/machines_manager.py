@@ -20,12 +20,11 @@ import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from app import unraid
+from app import filer, unraid
 
 HOME = Path(os.environ.get("HOME", "/home/aihub"))
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
@@ -64,23 +63,7 @@ class MachineError(RuntimeError):
 
 # --- Listen ---
 
-@contextmanager
-def edit_json(path: Path, default: Any):
-    """Læs, ret og gem en JSON-fil under lås, så to samtidige ændringer ikke overskriver hinanden."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path.with_name(path.name + ".lock"), "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            data = default
-        except ValueError:
-            raise RuntimeError(f"Filen {path.name} er ødelagt, så der blev ikke gemt noget")
-        yield data
-        tmp = path.with_name(path.name + ".tmp")
-        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-            f.write(json.dumps(data, indent=2, ensure_ascii=False))
-        tmp.replace(path)
+edit_json = filer.edit
 
 
 def _split(ssh: str) -> tuple[str, str]:
@@ -691,7 +674,10 @@ def sync_skill(skill_id: str, name: str, description: str, prompt: str) -> None:
     from app import skills_manager
 
     with _sync_lock:
-        current = next((s for s in skills_manager.list_skills() if s["id"] == skill_id), None)
+        try:
+            current = next((s for s in skills_manager.list_skills() if s["id"] == skill_id), None)
+        except filer.FilFejl:
+            return  # listen kan ikke læses. Siden fortæller det, og næste gang hubben starter, prøves der igen
         if not prompt:
             if current:
                 skills_manager.delete_skill(skill_id)

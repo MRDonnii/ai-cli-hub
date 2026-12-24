@@ -41,13 +41,3 @@
   border-color: var(--border-2);
   color: var(--text);
 }
-
-/* Live Preview / Artifact modal */
-.preview-frame {
-  width: 100%;
-  height: 68vh;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: #ffffff;
-}
-

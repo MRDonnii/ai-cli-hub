@@ -94,7 +94,7 @@ def _alive(pid: int) -> bool:
 
 
 def begin(chat_id: str, body: "dict[str, Any]") -> str:
-    from app.chat_manager import load_chat
+    from app.chat_manager import asked_by, load_chat
 
     chat = load_chat(chat_id) if re.fullmatch(r"[a-f0-9]{6,24}", chat_id) else None
     if not chat or chat.get("deleted"):
@@ -112,7 +112,7 @@ def begin(chat_id: str, body: "dict[str, Any]") -> str:
         raise Refused(f"Der arbejder allerede {MOST}. Vent, til en af dem er færdig")
     tidy()
     rid = secrets.token_hex(6)
-    row = {"id": rid, "provider": provider, "about": about, "since": time.time(), "run": ""}
+    row = {"id": rid, "provider": provider, "about": about, "since": time.time(), "run": "", "guest": asked_by(chat_id)}
     mine.append(row)
     _write(rid, {"state": "run", "chat": chat_id, "owner": os.getpid()})
     task = _tasks[rid] = asyncio.create_task(_run(chat, row, prompt, cwd, str(body.get("model") or ""), str(body.get("effort") or "")))
@@ -158,9 +158,9 @@ async def _run(parent: dict[str, Any], row: dict[str, Any], prompt: str, cwd: st
     try:
         extra = {"effort": effort} if effort in ("low", "medium", "high", "xhigh", "max") else {}
         tmp = chats.create_chat(title=row["about"], cwd=cwd, provider=row["provider"], model=model or None, mode=parent.get("mode") or "auto", project_id=parent.get("project_id") or "", **extra)["id"]
-        chats.save_changes(tmp, {"no_app": True, "sync_hidden": True, "part_of": parent["id"], "side": True, **({"guest": parent["guest"]} if parent.get("guest") else {})})
+        chats.save_changes(tmp, {"no_app": True, "sync_hidden": True, "part_of": parent["id"], "side": True, **({"guest": who} if (who := parent.get("guest") or row["guest"]) else {})})
         row["run"] = tmp
-        async for chunk in chats.stream_chat_turn(tmp, prompt, provider=row["provider"], model=model or None, mode=parent.get("mode") or "auto", cwd=cwd, **extra):
+        async for chunk in chats.stream_chat_turn(tmp, prompt, provider=row["provider"], model=model or None, mode=parent.get("mode") or "auto", cwd=cwd, guest=row["guest"], **extra):
             if '"type": "error"' in chunk:
                 problem = str(json.loads(chunk.strip()[5:]).get("message") or "")
     except asyncio.CancelledError:
@@ -243,6 +243,21 @@ def _short(text: str) -> str:
     return "" if line.startswith("-") or not re.search(r"\w+ \w+", line) else line[:70] + ("…" if len(line) > 70 else "")
 
 
+def end_left(chat_id: str) -> None:
+    """Stopper det, agenterne i samtalen har efterladt, fx en kommando i baggrunden. Kendes på samtalens nummer i dens miljø."""
+    mark = b"AI_HUB_CHAT=" + chat_id.encode()
+    for d in Path("/proc").iterdir():
+        try:
+            if not d.name.isdigit() or int(d.name) == os.getpid():
+                continue
+            env = (d / "environ").read_bytes().split(b"\0")
+            # tmux er fælles for hele hubben og arver miljøet fra den, der startede det først. Lukkes det, dør ejerens terminaler
+            if mark in env and not any(e.startswith(b"TMUX=") for e in env) and not (d / "comm").read_text().startswith("tmux"):
+                os.kill(int(d.name), signal.SIGTERM)
+        except OSError:
+            continue
+
+
 def _from_hub(pid: int) -> bool:
     """Startet af hubben selv: et svar, der allerede står på listen."""
     try:
@@ -291,7 +306,7 @@ def stop(chat_id: str, task: str = "") -> bool:
 # --- Kommandoen ---
 
 def _call(path: str, body: dict[str, Any]) -> dict[str, Any]:
-    req = urllib.request.Request(f"http://127.0.0.1:{os.environ.get('AI_HUB_PORT', '8560')}{path}", json.dumps(body).encode(), {"Content-Type": "application/json"})
+    req = urllib.request.Request(f"http://127.0.0.1:{os.environ.get('AI_HUB_PORT', '8560')}{path}", json.dumps(body).encode(), {"Content-Type": "application/json", "X-AI-Hub-Proof": os.environ.get("AI_HUB_PROOF", "")})
     try:
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=30) as res:
             return json.load(res)

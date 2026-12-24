@@ -3,7 +3,8 @@
   const EXT = '(?:png|jpe?g|gif|webp|avif|svg|html?|pdf|mmd|mermaid)';
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const fileUrl = (f) => `/api/media/file?path=${encodeURIComponent(f.path)}&v=${f.mtime}`;
-  const dataSvg = (svg) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  // Som billede skal en tegning sige, hvad den er. Det udelades tit, når den er skrevet til en side.
+  const dataSvg = (svg) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg.replace(/<svg(?=[\s>])(?![^>]*\sxmlns=)/, '<svg xmlns="http://www.w3.org/2000/svg"'))}`;
   const CSP = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'none'; form-action 'none'; script-src 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com; style-src 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://fonts.googleapis.com; font-src data: https://fonts.gstatic.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; img-src data: blob: https://cdn.jsdelivr.net; media-src data: blob:">`;
 
   // Filnavne, der nævnes i et svar: i `kode`, som mål for et link eller frit i teksten.

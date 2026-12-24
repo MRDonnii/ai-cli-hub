@@ -251,7 +251,7 @@
   // Skrivefeltet folder sig ud, når noget i det får fokus. Det skal knapperne her ikke sætte i gang.
   slot.addEventListener('mousedown', (e) => e.preventDefault());
   slot.addEventListener('focusin', (e) => e.stopPropagation());
-  const self = { path, pager, foot, userFoot, origin, verdict, editing: null, resend, shown, settle, again: answerAgain };
+  const self = { path, choose, pager, foot, userFoot, origin, verdict, editing: null, resend, shown, settle, again: answerAgain };
   function put(item) { input.value = ''; S.attachments = []; window.__fillInput(item); }
   function edit(row) {
     if (window.__chatBusy()) { toast('Vent, til svaret er færdigt'); return; }

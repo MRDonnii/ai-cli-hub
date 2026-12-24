@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from app import account_names, plain_text
+from app import account_names, filer, plain_text
 from app.auth import get_current_user
 from app.chat_mode import inline_files, own_files, system_prompt
 from app.ollama_chat import OllamaError, call as _call
@@ -54,10 +54,7 @@ def config() -> dict[str, Any]:
 
 
 def _save(data: dict[str, Any]) -> None:
-    CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
-    tmp = CONFIG_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(CONFIG_FILE)
+    filer.write(CONFIG_FILE, data)
 
 
 def _change(**values: Any) -> dict[str, Any]:

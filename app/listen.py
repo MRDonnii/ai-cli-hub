@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import json
 import os
 import re
 import struct
@@ -17,6 +16,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from app import filer
 from app.auth import get_current_user
 from app.voice_manager import WHISPER_INITIAL_PROMPT
 
@@ -36,21 +36,13 @@ class Trouble(Exception):
 
 
 def _read() -> dict[str, Any]:
-    try:
-        saved = json.loads(FILE.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        saved = {}
-    saved = saved if isinstance(saved, dict) else {}
+    saved = filer.peek(FILE, {})
     keys = saved.get("keys")
     return {"engine": saved.get("engine") or "hub", "words": str(saved.get("words") or ""), "keys": keys if isinstance(keys, dict) else {}}
 
 
 def _write(saved: dict[str, Any]) -> None:
-    part = FILE.with_suffix(".ny")
-    part.unlink(missing_ok=True)
-    with os.fdopen(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
-        json.dump(saved, f, ensure_ascii=False)
-    part.replace(FILE)
+    filer.write(FILE, saved)
 
 
 def words(saved: dict[str, Any] | None = None) -> list[str]:

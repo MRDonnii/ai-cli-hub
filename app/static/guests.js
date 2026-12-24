@@ -5,7 +5,10 @@
   const { el, api, row, group, note, button } = ui;
   const HOURS = [[1, '1 time'], [4, '4 timer'], [8, '8 timer'], [24, '24 timer'], [72, '3 dage'], [-1, 'Permanent']];
   const forever = (until) => until >= 4102444800;
-  const LEVELS = [['own', 'Kun egne samtaler (almindelig chat)'], ['help', 'Hjælp mig (kan se og styre det hele i chatten)']];
+  const LEVELS = [['own', 'Kun egne samtaler (almindelig chat)'], ['one', 'Kun én af mine samtaler (almindelig chat)'], ['help', 'Hjælp mig (kan se og styre det hele i chatten)']];
+  const LIMITS = [[0, 'Så mange, gæsten vil'], [5, '5'], [10, '10'], [25, '25'], [50, '50'], [100, '100']];
+  const may = (g) => (g.level === 'help' ? 'Hjælp mig' : g.chat ? 'Kun én samtale' : 'Kun egne samtaler');
+  const spent = (g) => (g.max ? `${Math.max(0, g.max - (g.used || 0))} af ${g.max} beskeder tilbage` : '');
   const keep = (k, v) => { try { if (v === undefined) return localStorage.getItem(k) || ''; localStorage.setItem(k, v); } catch {} return ''; };
   const left = (until) => {
     if (forever(until)) return 'permanent';
@@ -82,6 +85,7 @@
     const name = keep('aihub_gaest_som') || 'Gæst her';
     let drawn = '';
     document.body.classList.add('is-guest', `guest-${guest.level}`);
+    if (guest.chat) document.body.classList.add('guest-one');
     const goHome = (until) => location.assign(home ? `${home}/#${new URLSearchParams({ gaest: location.origin, til: String(until) })}` : '/gaest');
     const paint = () => {
       const text = forever(now.expires) ? name : `${name} · ${left(now.expires)}${now.extend ? ' · venter' : ''}`;
@@ -119,12 +123,14 @@
     }
     function menu() {
       const sheet = ui.sheet({ title: name, body: el('div', 'u-fields',
-        group('', [row({ title: forever(now.expires) ? 'Permanent adgang' : `${left(now.expires)} tilbage`, sub: `${location.hostname} · ${now.level === 'help' ? 'Hjælp' : 'Kun egne samtaler'}`, wrap: true })]),
+        group('', [row({ title: forever(now.expires) ? 'Permanent adgang' : `${left(now.expires)} tilbage`, sub: [location.hostname, now.level === 'help' ? 'Hjælp' : may(now), spent(now)].filter(Boolean).join(' · '), wrap: true })]),
         forever(now.expires) ? null : now.extend ? note('Du har søgt om forlængelse og venter på svar.', 'soft') : button('Søg om forlængelse', () => { sheet.close(); extend(); }, { cls: 'lead full' }),
         button('Forlad helt', () => { sheet.close(); leave(); }, { cls: 'danger full' })) });
     }
     // Gæster med kun egne samtaler har kun almindelig chat, så siden skal også se sådan ud.
     if (guest.level === 'own') setTimeout(() => document.querySelector('#chat-surface button[data-surface="chat"]')?.click(), 800);
+    // Lukket ind i én samtale: den åbnes med det samme, for der er ikke andre at vælge.
+    if (guest.chat) setTimeout(() => window.__openChat?.(guest.chat)?.catch?.(() => {}), 1000);
     paint();
     check();
     setInterval(check, 10000);
@@ -156,7 +162,7 @@
         : `Gæst: ${timed.map((g) => `${g.name} · ${left(g.expires)}`).join(', ')}`;
       entry?.querySelector('.u-v')?.replaceChildren(ask ? 'Venter på svar' : active().length ? `${active().length} inde` : data.open ? 'Åben' : 'Lukket');
       // Tegn kun om, når noget har ændret sig, ellers nulstilles valgene mens man sidder med dem.
-      const now = JSON.stringify([data.open, data.saved, data.guests.map((g) => [g.id, g.status, g.extend, g.expires, g.log.length])]);
+      const now = JSON.stringify([data.open, data.saved, data.guests.map((g) => [g.id, g.status, g.extend, g.expires, g.log.length, g.max])]);
       if (sheet?.open && now !== drawn) paint();
     }
     const act = (path, body) => async () => { await api(path, body || {}); await load(); };
@@ -168,18 +174,25 @@
       const hint = () => { always.hidden = hours.value !== '-1'; };
       hours.box.addEventListener('change', hint);
       hint();
+      const chat = ui.select('Hvilken samtale?', (window.__chatState?.chats || []).slice(0, 60).map((c) => [c.id, c.title || 'Uden navn']));
+      const most = ui.select('Hvor mange beskeder?', LIMITS, 0);
       const warn = note('', 'soft');
-      const tell = () => { warn.textContent = level.value === 'help' ? 'Gæsten kan se alle dine samtaler og få dine agenter til at køre kommandoer og læse filer på serveren. Vælg kun det til en, du stoler helt på.' : 'Gæsten kan ikke se dine samtaler, filer eller indstillinger. Forbruget går fra dine abonnementer.'; };
+      const tell = () => { chat.box.hidden = level.value !== 'one'; warn.textContent = level.value === 'one' ? 'Gæsten kan læse alt i samtalen og skrive i den, men agenten kan ikke røre filer eller systemer for gæsten. Samtalen kan ikke længere styre din computer eller browser.' : level.value === 'help' ? 'Gæsten kan se alle dine samtaler og få dine agenter til at køre kommandoer og læse filer på serveren. Vælg kun det til en, du stoler helt på.' : 'Gæsten kan ikke se dine samtaler, filer eller indstillinger. Forbruget går fra dine abonnementer.'; };
       level.addEventListener('change', tell);
       tell();
       return group(`${g.name} vil låne din hub`, [el('div', 'g-ask',
-        note(`Kode ${g.code}. Spørg gæsten, om de ser den samme.`), hours.box, always, level.box, warn,
+        note(`Kode ${g.code}. Spørg gæsten, om de ser den samme.`), hours.box, always, level.box, chat.box, most.box, warn,
         el('div', 'g-two', button('Afvis', act(`/api/guests/${g.id}/deny`), { cls: 'danger' }),
-          button('Giv adgang', async () => { await api(`/api/guests/${g.id}/approve`, { hours: Number(hours.value), level: level.value }); await load(); }, { cls: 'lead' })))]);
+          button('Giv adgang', async () => { await api(`/api/guests/${g.id}/approve`, { hours: Number(hours.value), level: level.value, max: Number(most.value), ...(level.value === 'one' && { chat: chat.value }) }); await load(); }, { cls: 'lead' })))]);
+    }
+
+    function limit(g) {
+      const most = ui.select('Hvor mange beskeder må gæsten sende fra nu af?', LIMITS, g.max || 0);
+      ui.form({ title: g.name, fields: [most.box], submitText: 'Gem', submit: async () => { await api(`/api/guests/${g.id}/limit`, { max: Number(most.value) }); await load(); } });
     }
 
     function paint() {
-      drawn = JSON.stringify([data.open, data.saved, data.guests.map((g) => [g.id, g.status, g.extend, g.expires, g.log.length])]);
+      drawn = JSON.stringify([data.open, data.saved, data.guests.map((g) => [g.id, g.status, g.extend, g.expires, g.log.length, g.max])]);
       const address = ui.field('Den andens adresse', { value: keep('aihub_gaest_til'), placeholder: 'fx hub.eksempel.dk', inputMode: 'url' });
       const label = ui.field('Kald den', { value: keep('aihub_gaest_navn'), placeholder: 'fx Bror', maxLength: 16, autocapitalize: 'words' });
       const said = note('', 'bad');
@@ -209,7 +222,8 @@
       sheet.body.replaceChildren(el('div', 'u-fields',
         ...data.guests.filter((g) => g.status === 'pending').map(asking),
         ...active().map((g) => group(`${g.name} er gæst`, [
-          row({ title: forever(g.expires) ? 'Permanent adgang' : `${left(g.expires)} tilbage`, sub: g.level === 'help' ? 'Hjælp mig' : 'Kun egne samtaler' }),
+          row({ title: forever(g.expires) ? 'Permanent adgang' : `${left(g.expires)} tilbage`, sub: may(g) + (g.chat ? `: ${g.chat_title || 'slettet'}` : '') }),
+          row({ title: 'Beskeder', value: spent(g) || 'Ingen grænse', arrow: true, run: () => limit(g) }),
           g.extend && el('div', 'g-ask', note(g.extend === -1 ? 'Vil have permanent adgang' : `Vil have ${g.extend === 1 ? '1 time' : `${g.extend} timer`} mere`), el('div', 'g-two',
             button('Nej', act(`/api/guests/${g.id}/extend`, { hours: 0 }), { cls: 'danger' }),
             button('Ja, forlæng', act(`/api/guests/${g.id}/extend`, { hours: g.extend }), { cls: 'lead' }))),

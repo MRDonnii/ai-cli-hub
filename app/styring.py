@@ -5,16 +5,20 @@ Pc-programmet passes af companion_manager.py og browseren af browser_link.py. He
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import os
+import secrets
+import threading
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from app import companion_manager as pcs
-from app import guests
+from app import guests, handover
 from app.auth import get_current_user, is_direct_local
-from app.chat_manager import load_chat
+from app.chat_manager import DATA_DIR, load_chat
 from app.companion_manager import Refused
 
 try:
@@ -28,6 +32,49 @@ COMMANDS = ("pc", "browser", "udbyder")
 
 def _parts() -> list[Any]:
     return [part for part in (pcs, browser_link) if part]
+
+
+# --- Hvem spørger ---
+
+# Agenten får et bevis med i sit miljø, som kun gælder dens egen samtale. Navnet er uden "key" og "token", for den slags fjerner Codex fra miljøet.
+PROOF = "AI_HUB_PROOF"
+NOT_YOURS = "Kommandoen virker kun i den samtale, du selv arbejder i. Er hubben lige blevet opdateret, så virker den igen i dit næste svar"
+_secret = b""
+_secret_lock = threading.Lock()
+
+
+def _own_secret() -> bytes:
+    """Ligger i /data, så en ny udgave af hubben også kender de agenter, den forrige satte i gang."""
+    global _secret
+    with _secret_lock:
+        if not _secret:
+            path = DATA_DIR / "agent-bevis"
+            try:
+                _secret = path.read_bytes()
+            except OSError:
+                pass
+            if len(_secret) != 32:
+                _secret = secrets.token_bytes(32)
+                tmp = path.with_name(f".agent-bevis.{secrets.token_hex(4)}")
+                try:
+                    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+                        f.write(_secret)
+                    tmp.replace(path)
+                except OSError as exc:  # så gælder den kun, til hubben genstartes
+                    print(f"[AI-CLI-Hub] Agenternes bevis kunne ikke gemmes: {exc}", flush=True)
+        return _secret
+
+
+def proof_for(chat_id: str) -> str:
+    return hmac.new(_own_secret(), chat_id.encode(), hashlib.sha256).hexdigest()
+
+
+def is_from(request: Request, chat_id: str) -> bool:
+    """Kommer kaldet fra en agent i netop den samtale, den selv skriver?"""
+    proof = request.headers.get("x-ai-hub-proof") or ""
+    if not proof:
+        return handover.without_proof(chat_id)
+    return hmac.compare_digest(proof.encode(), proof_for(chat_id).encode())
 
 
 # --- Hvem må ---
@@ -127,6 +174,8 @@ async def use_pc(request: Request, body: dict[str, Any]):
     own, action = str(body.get("chat") or ""), str(body.get("action") or "")
     args = body.get("args") if isinstance(body.get("args"), dict) else {}
     try:
+        if not is_from(request, own):
+            raise Refused("chat", NOT_YOURS)
         chat = await asyncio.to_thread(chat_for, own)
         cid = chat["id"]
         if action == "list":

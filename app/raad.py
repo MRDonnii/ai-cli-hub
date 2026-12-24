@@ -14,7 +14,7 @@ import time
 from collections.abc import AsyncGenerator
 from typing import Any
 
-from app import branch, handover, plain_text, push, side
+from app import branch, filer, handover, plain_text, push, side
 from app import chat_manager as chats
 
 Row = dict[str, Any]
@@ -58,7 +58,7 @@ async def stream(
     chat_id: str, raw_prompt: str, panel: list[str], provider: str | None = None, model: str | None = None, effort: str | None = None,
     mode: str | None = None, cwd: str | None = None, skill_ids: list[str] | None = None, attachments: list[dict[str, Any]] | None = None,
     surface: str | None = None, message_id: str | None = None, pick: dict[str, Any] | None = None, from_queue: bool = False,
-    spoken: bool | None = False, ultracode: str | None = None,
+    spoken: bool | None = False, ultracode: str | None = None, guest: str | None = None,
 ) -> AsyncGenerator[str, None]:
     await asyncio.to_thread(chats.get_model_catalog)  # herfra ventes der ikke på noget, før det hele er sat i gang
     chat = chats.load_chat(chat_id)
@@ -80,11 +80,18 @@ async def stream(
         yield _error("refused", "Der skal være mindst to agenter, der er logget ind")
         return
 
+    try:
+        skills = chats.resolve_skills_for_prompt(raw_prompt, skill_ids)[1]
+    except filer.FilFejl as exc:
+        yield _error("refused", str(exc))
+        return
+
     now = int(time.time())
     question = {
         "id": secrets.token_hex(4), "mid": message_id or "", "role": "user", "content": raw_prompt.strip(), "attachments": attachments or [],
-        "skills": [{k: s[k] for k in ("id", "slug", "name")} for s in chats.resolve_skills_for_prompt(raw_prompt, skill_ids)[1]],
+        "skills": [{k: s[k] for k in ("id", "slug", "name")} for s in skills],
         "provider": own, "model": model or "", "effort": effort or "", "mode": mode or "", "surface": surface or chat.get("surface", "agent"), "created_at": now,
+        **({"guest": guest} if guest else {}),
     }
     branch.follow(chat, pick)
     history = branch.plain(branch.visible(chat))
@@ -109,7 +116,7 @@ async def stream(
 
     run: dict[str, Any] = {
         "provider": own, "model": model or "", "effort": effort or "", "mode": "plan", "surface": "chat", "started_at": time.time(), "status": _status(rows),
-        "thinking": "", "phases": [], "tasks": [], "partial_text": "", "parts": [], "panel": {"of": question["id"], "agents": rows},
+        "thinking": "", "phases": [], "tasks": [], "partial_text": "", "parts": [], "panel": {"of": question["id"], "agents": rows}, "guest": guest or "",
     }
     with chats.CHAT_LOCK:  # under ét, så settle aldrig ser spørgsmålet, før det er i gang
         saved, gone = chats.receive(chat_id, message_id, from_queue, changes, place)
@@ -117,7 +124,7 @@ async def stream(
             chats._ACTIVE_RUNS[chat_id] = run
     if gone:
         _forget(rows)
-        yield _error("gone", gone)
+        yield chats.refusal(gone)
         return
     sub_q: asyncio.Queue[str | None] = asyncio.Queue()
     chats._RUN_SUBSCRIBERS.setdefault(chat_id, []).append(sub_q)

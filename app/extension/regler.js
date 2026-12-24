@@ -21,8 +21,9 @@ export function blockedWhy(url, hubs = []) {
   const site = siteOf(url);
   if (!site) return 'Siden er en del af browseren selv og kan ikke bruges af en agent';
   const host = new URL(site).hostname.toLowerCase().replace(/\.$/, '');
-  if (hubs.some((h) => h && new URL(h).hostname === host && new URL(h).port === new URL(site).port)) return 'Det er selve hubben. Den må en agent ikke styre gennem browseren';
+  if (hubs.some((h) => siteOf(h) && new URL(h).hostname === host && new URL(h).port === new URL(site).port)) return 'Det er selve hubben. Den må en agent ikke styre gennem browseren';
   if (!list) return 'Reglerne er ikke læst endnu';
+  if (list.fri?.includes(host)) return ''; // åbne opslag på en side, der ellers er spærret
   if (list.sider.some((d) => host === d || host.endsWith(`.${d}`)) || host.split('.').some((label) => list.ord.some((w) => new RegExp(w).test(label)))) return `${host} er spærret for agenter`;
   return '';
 }

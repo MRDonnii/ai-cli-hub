@@ -592,11 +592,11 @@
       const last = new Map(S.chatProjects.map((p) => [p.id, chatsIn(p.id)[0]?.updated_at || 0]));
       const list = S.chatProjects.filter((p) => !leaving.has(p.id) && (!q || p.name.toLowerCase().includes(q))).sort((a, b) => last.get(b.id) - last.get(a.id));
       place(root, grid, cards(list));
-      const why = list.length ? (S.chats.some(used) ? '' : 'new') : q ? 'q' : 'none';
+      const why = list.length ? (S.chats.some(used) ? '' : 'new') : q ? 'q' : S.projectsError || 'none';
       if (none.dataset.why === why) return;
       none.dataset.why = why;
       none.replaceChildren(...(!why ? [] : [why === 'new' ? h('p', 'pg-quiet-text', 'Et projekt samler samtaler, filer og en fast vejledning. Åbn et af disse, eller lav dit eget.') : why === 'q' ? empty('soeg', 'Intet projekt hedder det.', 'Vis alle', () => { field.value = q = ''; paint(); })
-        : empty('projekt', 'Et projekt samler samtaler, filer og en fast vejledning.', 'Nyt projekt', newProject)]));
+        : S.projectsError ? empty('projekt', S.projectsError, 'Hvad kan jeg gøre?', () => window.__brokenFiles()) : empty('projekt', 'Et projekt samler samtaler, filer og en fast vejledning.', 'Nyt projekt', newProject)]));
     }
     return { root, paint, enter, back };
   }
