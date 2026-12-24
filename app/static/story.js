@@ -382,7 +382,7 @@
 
   // --- Rulning. Man følger med det nyeste, til man selv ruller op. Så står teksten helt stille ---
   const box = document.getElementById('chat-messages');
-  let stick = true, touching = false, gliding = 0, seen = {};
+  let stick = true, touching = false, gliding = 0, seen = {}, grip = 0;
   const left = () => box.scrollHeight - box.clientHeight - box.scrollTop;
   const note = () => { seen = { top: box.scrollTop, all: box.scrollHeight, view: box.clientHeight }; };
   function toEnd(smooth) { stick = true; if (smooth) { follow(); return; } box.scrollTop = box.scrollHeight; note(); }
@@ -402,13 +402,20 @@
     if (box.scrollTop > top) gliding = requestAnimationFrame((next) => glide(next, ts));
   }
   box.addEventListener('scroll', () => {
-    if (left() < 24) stick = true;
-    // Kun en, der ruller, flytter teksten op, uden at indhold eller højde er ændret.
-    else if (box.scrollTop < seen.top - 2 && box.scrollHeight >= seen.all - 1 && box.clientHeight === seen.view) stick = false;
+    const top = box.scrollTop, same = box.scrollHeight >= seen.all - 1 && box.clientHeight === seen.view;
+    // Fingerens eget startpunkt: der kan blive tegnet om midt i et langsomt træk.
+    if (touching) grip = Math.max(grip, top);
+    if (left() < 1) stick = true;
+    else if (touching && top < grip - 2) stick = false;
+    // Kun en, der ruller, flytter teksten op, uden at indhold eller højde er ændret. Det gælder også helt nede ved bunden,
+    // ellers trækker siden ned, mens fingeren trækker op.
+    else if (same && top < seen.top - 2) stick = false;
+    else if (left() < 24 && top > seen.top) stick = true;
+    else if (stick && same && top < seen.top) return; // et langsomt træk tælles sammen, til det er tydeligt
     note();
   }, { passive: true });
   box.addEventListener('wheel', (e) => { if (e.deltaY < 0 && box.scrollTop > 0) stick = false; }, { passive: true });
-  box.addEventListener('touchstart', () => { touching = true; }, { passive: true });
+  box.addEventListener('touchstart', () => { touching = true; grip = box.scrollTop; }, { passive: true });
   for (const ev of ['touchend', 'touchcancel']) box.addEventListener(ev, () => { touching = false; follow(); }, { passive: true });
   new ResizeObserver(() => { if (stick) { note(); follow(); } }).observe(box);
 
@@ -427,14 +434,32 @@
   // Læser man længere oppe, skal den øverste synlige tekst blive, hvor den er, når noget over den ændrer højde.
   function hold() {
     const edge = box.getBoundingClientRect().top;
-    const texts = () => [...box.querySelectorAll('.md-body, .live-work, .wk')];
-    const el = texts().find((n) => n.getBoundingClientRect().bottom > edge + 4);
+    const TEXT = '.md-body, .live-work, .wk', texts = () => box.querySelectorAll(`${TEXT}, .md-body > *`);
+    const seenIn = (list) => [...list].find((n) => n.getClientRects().length && n.getBoundingClientRect().bottom > edge + 4);
+    let el = null;
+    for (const row of box.children) {
+      if (row.getBoundingClientRect().bottom <= edge + 4 || !(el = seenIn(row.querySelectorAll(TEXT)))) continue;
+      if (el.matches('.md-body')) el = seenIn(el.children) || el; // afsnittet, ikke hele svaret: det kan vokse oven over det, man læser
+      break;
+    }
     if (!el) return () => {};
     const at = el.getBoundingClientRect().top;
     const start = el.textContent.slice(0, 60);
+    // Er teksten tegnet på ny, er det den nærmeste med samme begyndelse. Den samme tekst kan også stå i en helt anden besked.
+    const again = () => {
+      let best = null, off = box.clientHeight;
+      if (start.trim()) for (const n of texts()) {
+        if (!n.getClientRects().length || !n.textContent.startsWith(start)) continue;
+        const far = Math.abs(n.getBoundingClientRect().top - at);
+        if (far < off) { best = n; off = far; }
+      }
+      return best;
+    };
     return () => {
-      const now = el.isConnected ? el : texts().find((n) => n.getClientRects().length && n.textContent.startsWith(start));
-      if (now) box.scrollTop += now.getBoundingClientRect().top - at;
+      const now = el.isConnected ? el : again();
+      const moved = now ? now.getBoundingClientRect().top - at : 0;
+      // Skrives der til rulningen uden grund, går den i stå under fingeren på en iPhone.
+      if (Math.abs(moved) >= 1) box.scrollTop += moved;
       note();
     };
   }
@@ -515,6 +540,11 @@
     return String(run.status || 'Tænker').replace(/(\.\.\.|…)$/, '');
   }
 
+  function paintLive(el, run) {
+    const still = stick ? null : hold();
+    syncLive(el, run);
+    still?.();
+  }
   function syncLive(el, run) {
     const { old, rest, cut } = liveItems(run.parts || [], 'live');
     setHtml(el.querySelector('.live-old'), old);
@@ -706,5 +736,5 @@
     }
   });
 
-  window.__story = { copyText, keyOf, rows, paint, paintLive: syncLive, finish, follow, steady, toEnd, letGo: () => { stick = false; }, spark, time, svg, ICON, COPY, doing, now, past, summary };
+  window.__story = { copyText, keyOf, rows, paint, paintLive, finish, follow, sticks: () => stick && !touching, steady, toEnd, letGo: () => { stick = false; }, spark, time, svg, ICON, COPY, doing, now, past, summary };
 })();

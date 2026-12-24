@@ -920,7 +920,7 @@
     const sizeNow = () => `${box.clientWidth}x${box.clientHeight}`;
     box.addEventListener('scroll', () => {
       if (sizeNow() !== size) return;
-      atNewest = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+      atNewest = window.__story.sticks() && box.scrollHeight - box.scrollTop - box.clientHeight < 60;
       syncAway();
     }, { passive: true });
     new ResizeObserver(() => {
@@ -933,7 +933,7 @@
     new ResizeObserver(() => {
       cancelAnimationFrame(sizing);
       sizing = requestAnimationFrame(() => {
-        const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+        const atEnd = window.__story.sticks() && box.scrollHeight - box.scrollTop - box.clientHeight < 60;
         chatMain.style.setProperty('--composer-h', `${wrap.offsetHeight}px`);
         if (atEnd) box.scrollTop = box.scrollHeight;
         syncAway();

@@ -164,8 +164,9 @@ details[open] > summary > .chev { transform:rotate(90deg); }
 .think-body { padding:4px 0 6px 14px; border-left:1px solid var(--border-2, var(--border)); white-space:pre-wrap; color:var(--muted); }
 
 /* Det, der sker lige nu */
-.live-parts > * { margin-bottom:10px; }
-.live-parts > .live-work:empty { display:none; }
+/* Samme afstande som i det færdige svar. Ellers hopper alt på skærmen, hver gang et ældre trin flytter over i .live-old. */
+.live-parts > :last-child { margin-bottom:10px; }
+.live-parts > :is(.live-work, .md-body):empty { display:none; }
 .live-foot { display:flex; align-items:center; gap:10px; min-height:36px; margin-top:4px; font-size:15px; color:var(--muted); }
 #live-status { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 #live-timer { flex:none; font-size:13px; font-variant-numeric:tabular-nums; color:var(--faint); }
@@ -204,7 +205,6 @@ details[open] > summary > .chev { transform:rotate(90deg); }
   .msg-foot .spark { margin-left:14px; }
   .code-copy.ic { height:36px; min-height:0; position:relative; }
   .code-copy.ic::after { content:""; position:absolute; inset:-4px 0; }
-  .live-parts > .live-work { margin-block:-6px 4px; }
 }
 @media (prefers-reduced-motion:reduce) {
   .shine { background:none; color:inherit; }
