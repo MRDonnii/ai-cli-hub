@@ -640,6 +640,7 @@
   ui.onView('voice', () => { api('/api/listen').then((s) => { listen = s; paintListen(); }).catch(() => {}); });
   async function tryVoice(b) {
     if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) throw new Error(window.isSecureContext ? 'Denne browser kan ikke optage lyd.' : 'Mikrofonen virker kun, når siden åbnes med en adresse, der begynder med https.');
+    fetch('/api/voice/ready', { method: 'POST' }).catch(() => {});
     const label = b.lastChild;
     let stream;
     try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch (err) {

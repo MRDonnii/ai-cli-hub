@@ -80,7 +80,7 @@ from app.chat_manager import (
     update_chat_settings,
     upsert_chat_project,
 )
-from app import account_names, accounts, advisor, app_projects, backup, branch, browser_link, changes, chat_manager, claude_live, downloads, filer, gallery, guests, handover, links, listen, machines_api, media, ollama_manager, pictures, prefs, push, putaway, raad, ram_guard, rooms, rooms_api, search, since, speech, spoerg, sprog, styring, tailscale_manager, vms, waiting, welcome, working
+from app import account_names, accounts, advisor, app_projects, backup, branch, browser_link, changes, chat_manager, claude_live, downloads, filer, gallery, guests, handover, links, listen, machines_api, media, ollama_manager, pictures, prefs, push, putaway, raad, ram_guard, rooms, rooms_api, search, since, speech, spoerg, sprog, styring, tailscale_manager, vms, voice_worker, waiting, welcome, working
 from app.companion_manager import (
     close_logged_out,
     handle_companion_message,
@@ -99,7 +99,6 @@ from app.history_manager import (
 )
 from app.skills_manager import delete_skill, list_skills, sync_skills_to_clis, upsert_skill
 from app.usage_manager import forget as forget_usage, get_usage_overview
-from app.voice_manager import prewarm_whisper_model, transcribe_audio_bytes
 from app.scheduler_manager import (
     busy as scheduler_busy,
     delete_task as delete_scheduled_task,
@@ -185,6 +184,7 @@ def _watch_memory() -> None:
 
     def tidy() -> None:
         asyncio.run_coroutine_threadsafe(claude_live.close_spare(), loop)
+        voice_worker.close()
         if ram_guard.supervised:
             asyncio.run_coroutine_threadsafe(asyncio.to_thread(rooms.close_unused), loop)
 
@@ -218,7 +218,7 @@ async def start_background(first: bool = True) -> None:
     app.state.room_task = asyncio.create_task(rooms_api.watch())
     # Pre-warm tunge caches i baggrundstråd så første sidevisning er lynhurtig (<20ms)
     warm = [asyncio.create_task(asyncio.to_thread(get_model_catalog, False)), asyncio.create_task(get_usage_overview(force_refresh=False)),
-            asyncio.create_task(asyncio.to_thread(prewarm_whisper_model)), asyncio.create_task(asyncio.to_thread(search.refresh))]
+            asyncio.create_task(asyncio.to_thread(voice_worker.first)), asyncio.create_task(asyncio.to_thread(search.refresh))]
     try:
         await agents
     except Exception as exc:
@@ -1184,6 +1184,12 @@ async def api_chats_cancel(chat_id: str, _user: str = Depends(get_current_user))
     return {"cancelled": await cancel_and_wait(chat_id)}
 
 
+@app.post("/api/voice/ready")
+async def api_voice_ready(_user: str = Depends(get_current_user)):
+    voice_worker.ready()
+    return {"ok": True}
+
+
 @app.post("/api/voice/transcribe")
 async def api_voice_transcribe(
     file: UploadFile = File(...),
@@ -1203,7 +1209,7 @@ async def api_voice_transcribe(
     if final and (text := await listen.write(data, name)):
         return {"text": speech.heard(text), "better": True}
     try:
-        result = {**await asyncio.to_thread(transcribe_audio_bytes, data, name, language, before[-300:], listen.words()), "better": better}
+        result = {**await asyncio.to_thread(voice_worker.transcribe, data, name, language, before[-300:], listen.words()), "better": better}
         return {**result, "text": speech.heard(result["text"])} if talk else result
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Transskription fejlede: {exc}")

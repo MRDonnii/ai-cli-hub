@@ -53,6 +53,7 @@
       toast('Mikrofonen virker kun, når hubben er åbnet med en adresse, der begynder med https.');
       return;
     }
+    fetch('/api/voice/ready', { method: 'POST' }).catch(() => {}); // gøres klar, mens der tales
     // Lyden skal vækkes i selve trykket, ellers er den tavs på iPhone.
     const ctx = new (window.AudioContext || window.webkitAudioContext)();
     const me = now = {

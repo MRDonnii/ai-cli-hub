@@ -86,6 +86,8 @@ Keep `--stop-timeout 100` (Unraid: put it in **Extra Parameters**). Docker other
 
 The hub itself needs about 0.5 GB, and each open agent a few hundred MB more. What the agents start (tests, builds, data jobs) can use any amount. The hub watches this: it cleans up when memory gets tight, holds back new tasks, and stops a program that is about to use up the server's memory. The agent is told why. See **Settings → Memory** (*Hukommelse*).
 
+Speech recognition runs as its own program. It starts when you press the microphone and closes after 10 minutes without speech, which frees about 0.7 GB (and 2 GB on a graphics card). Change the time with `AI_HUB_VOICE_IDLE_MIN` in `.env`.
+
 Set a hard limit too, so nothing else on the server can be hit: `--memory 8g --memory-swap 8g` with `docker run` (Unraid: in **Extra Parameters**), or `mem_limit` in `docker-compose.yml`. 8 GB suits a server with 32 GB. Test machines count, so add their memory. On a running hub, without a restart: `docker update --memory 8g --memory-swap 8g ai-cli-hub`. If you cannot set a limit on the container, put `AI_HUB_MEMORY_GB=8` in `.env`, and the hub keeps to it on its own.
 
 ## Images and diagrams

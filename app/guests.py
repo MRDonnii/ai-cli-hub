@@ -157,7 +157,7 @@ _ALWAYS = [
     ("GET", r"/|/sw\.js|/static/[^\\]*|/gaest|/favicon\.ico|/static-ext/mermaid\.js|/apple-touch-icon[\w-]*\.png|/api/health|/api/auth/me"),
     ("GET|POST", r"/api/gaest/(ping|request|status|extend|leave)"),
     ("GET", r"/api/(chats|chat/models|search)"),
-    ("POST", r"/api/chats|/api/voice/transcribe"),
+    ("POST", r"/api/chats|/api/voice/(transcribe|ready)"),
     ("GET", _CHAT + r"(/stream|/queue|/ask|/files/[\w.-]+)?"),
     ("POST", _CHAT + r"/(message|queue|queue/[\w-]+/now|cancel|upload|ask)"),
     ("PATCH", _CHAT),

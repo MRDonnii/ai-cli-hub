@@ -778,6 +778,7 @@
       ui.star.disabled = true;
       return;
     }
+    fetch('/api/voice/ready', { method: 'POST' }).catch(() => {}); // gøres klar, mens der tales
     try {
       // Lyden skal vækkes i selve trykket. Ellers er telefonen tavs bagefter.
       ctx ||= new (window.AudioContext || window.webkitAudioContext)();
