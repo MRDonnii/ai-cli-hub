@@ -68,7 +68,7 @@ from app.chat_manager import (
     update_chat_settings,
     upsert_chat_project,
 )
-from app import account_names, accounts, app_projects, branch, browser_link, changes, chat_manager, claude_live, downloads, gallery, guests, handover, listen, machines_api, media, ollama_manager, pictures, prefs, push, putaway, raad, rooms_api, search, since, speech, spoerg, styring, tailscale_manager, vms, waiting, welcome, working
+from app import account_names, accounts, advisor, app_projects, branch, browser_link, changes, chat_manager, claude_live, downloads, gallery, guests, handover, listen, machines_api, media, ollama_manager, pictures, prefs, push, putaway, raad, rooms_api, search, since, speech, spoerg, styring, tailscale_manager, vms, waiting, welcome, working
 from app.companion_manager import (
     close_logged_out,
     handle_companion_message,
@@ -343,6 +343,7 @@ class ChatMessageBody(BaseModel):
     pick: dict[str, str] | None = None
     ultracode: str | None = None  # kun når valget endnu ikke er gemt på samtalen
     spoken: bool | None = None  # sagt højt i stedet for skrevet
+    advise: bool = False  # rådgiveren må se på den, før den sendes
 
 
 class ChatProjectBody(BaseModel):
@@ -872,10 +873,19 @@ async def api_chats_queue_add(chat_id: str, body: ChatMessageBody, request: Requ
     def add() -> list[dict[str, Any]] | None:
         with CHAT_LOCK:  # samtalen må ikke blive slettet imellem de to
             putaway.wake(chat_id)
-            return waiting.add(chat_id, body.model_dump(), first)
+            data = body.model_dump()
+            if body.advise and body.message_id and not guests.current(request) and advisor.wanted(load_chat(chat_id) or {}, data):
+                data["advice"] = {"state": "think", "until": time.time() + advisor.THINK_S}
+                line = waiting.add(chat_id, data, first)
+                asked.append(any(q["id"] == body.message_id for q in line or []))
+                return line
+            return waiting.add(chat_id, data, first)
 
+    asked: list[bool] = []
     try:
         line = await asyncio.to_thread(add)
+        if any(asked):
+            advisor.begin(chat_id, body.message_id or "")
         if not guests.current(request):
             await asyncio.to_thread(_count_pick, chat_id, body)
     except ValueError as exc:
@@ -966,7 +976,7 @@ async def api_chats_get(chat_id: str, have: str = "", following: bool = False, _
     last = msgs[-1] if msgs else {}
     sig = "-".join(str(x) for x in (
         chat.get("updated_at"), len(msgs), last.get("id"), len(str(last.get("content") or "")), len(last.get("work") or []),
-        sum(1 for w in last.get("work") or [] if w.get("done")), "/".join(q["id"] + str(bool(q.get("error"))) for q in chat.get("queue") or []), chat.get("title"), chat.get("rev"),
+        sum(1 for w in last.get("work") or [] if w.get("done")), "/".join(q["id"] + str(bool(q.get("error"))) + (q.get("advice") or {}).get("state", "") for q in chat.get("queue") or []), chat.get("title"), chat.get("rev"),
         chat.get("provider"), chat.get("model"), chat.get("effort"), chat.get("ultracode"),  # kan skiftes to gange i samme sekund
         chat.get("deleted") or 0, chat.get("archived") or 0,
     ))
@@ -1417,6 +1427,7 @@ app.include_router(styring.router)
 app.include_router(machines_api.router)
 app.include_router(rooms_api.router)
 app.include_router(media.router)
+app.include_router(advisor.router)
 app.include_router(gallery.router)
 app.include_router(changes.router)
 app.include_router(browser_link.router)

@@ -3,6 +3,7 @@
 // og det virker ens på http derhjemme, på https og gennem Tailscale.
 import { blockedWhy, hostOf, hubAddresses, loadRules, patternOf, siteOf } from './regler.js';
 import { el, markdown } from './tekst.js';
+import { dictation } from './tale.js';
 
 const $ = (id) => document.getElementById(id);
 const main = $('main'), text = $('text'), agentPick = $('agent'), modelPick = $('model');
@@ -10,6 +11,7 @@ const ICON = {
   back: '<path d="m14.5 6-6 6 6 6"/>', plus: '<path d="M12 5.5v13M5.5 12h13"/>', more: '<circle cx="5.5" cy="12" r=".9"/><circle cx="12" cy="12" r=".9"/><circle cx="18.5" cy="12" r=".9"/>',
   globe: '<circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4c2.3 2.2 3.4 4.900 3.400 8S14.300 17.800 12 20c-2.300-2.200-3.400-4.900-3.400-8S9.700 6.200 12 4z"/>',
   file: '<path d="M7 3.5h6.500L18.500 8.500V18.500a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2zM13.500 3.500v5h5"/>', text: '<path d="M5 7V5.500h14V7M12 5.500v13M9.500 18.500h5"/>',
+  mic: '<rect x="9" y="3.500" width="6" height="11" rx="3"/><path d="M5.500 11.500a6.500 6.500 0 0 0 13 0M12 18v2.500"/>', no: '<path d="M6.500 6.500l11 11M17.500 6.500l-11 11"/>', ok: '<path d="m5.500 12.500 4.500 4.500 8.500-9.500"/>',
   hand: '<path d="m6 4 5.500 14 2-5.500L19 10.500z"/>', up: '<path d="M12 19V5M6 11l6-6 6 6"/>', stop: '<rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/>',
 };
 const svg = (name) => { const t = document.createElement('template'); t.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${ICON[name]}</svg>`; return t.content.firstChild; };
@@ -19,7 +21,7 @@ const id = () => crypto.randomUUID().replaceAll('-', '').slice(0, 16);
 const plain = (p) => String(p.chat_name || p.name).replace(/^[^\p{L}]+/u, '').replace(/ \(Konto (\d+)\)/, ' $1');
 
 let S = {}, link = null, port = null, view = 'start', chats = [], providers = [], hubTab = null;
-let chat = null, sig = '', live = null, follow = null, sending = false, made = null, files = [], turn = 0, wantControl = null, myWindow = 0, tab = null;
+let chat = null, sig = '', live = null, follow = null, sending = false, made = null, files = [], turn = 0, starting = false, taken = '', myWindow = 0, tab = null;
 
 // --- Hubben ---
 async function api(path, { body, method, signal } = {}) {
@@ -45,6 +47,7 @@ function listen() {
   port.onMessage.addListener(async (m) => {
     const was = S;
     S = m;
+    if (taken && (m.control?.tab || m.last)) { note(m.control?.tab ? `Taget med: ${taken}` : ''); taken = ''; }
     if (was.linked !== m.linked || !link && m.linked) { ({ link = null } = await chrome.storage.local.get('link')); if (m.linked) await enter(); else connectView(); }
     where();
     cards();
@@ -55,7 +58,7 @@ function listen() {
 
 // Efter billeder af en side er alle tilladelser givet tilbage. Dem, brugeren har valgt for altid, tages igen ved næste klik
 addEventListener('click', () => {
-  if (S.missing?.length && !S.card && !S.ask && !wantControl) chrome.permissions.request({ origins: S.missing.splice(0) }).then(() => tell({ type: 'regained' }), () => {});
+  if (S.missing?.length && !S.card && !S.ask && !starting) chrome.permissions.request({ origins: S.missing.splice(0) }).then(() => tell({ type: 'regained' }), () => {});
 }, true);
 
 // --- Forbind ---
@@ -145,29 +148,33 @@ function where() {
 }
 const cardBox = (title, words, ...btns) => el('section', 'card', el('h3', '', title), ...(Array.isArray(words) ? words : [el('p', '', words)]), el('div', 'btns', btns));
 const allow = async (site) => chrome.permissions.request({ origins: [patternOf(site)] });
+// Ét ja til det hele. Browseren spørger selv den ene gang, og det skal ske i selve trykket
+const always = async () => { if (!await chrome.permissions.request({ origins: ['<all_urls>'] })) return false; tell({ type: 'free', on: true }); return true; };
+const noMore = (then) => button('Spørg ikke mere', async () => { if (await always()) then(); });
 // Må agenten få en ny fane eller den, man står på?
 function choice(title, words, yes, no) {
   const site = siteOf(tab?.url), free = site && !blockedWhy(tab.url, [link.hub]);
   return cardBox(title, words,
-    button('Ja, i sin egen fane', () => yes(null), 'btn lead'),
-    free && button(`Ja, også i denne fane (${hostOf(site)})`, async () => { const t = tab.id; if (await allow(site)) yes(t); }),
+    free && button(`Ja, også i denne fane (${hostOf(site)})`, async () => { const t = tab.id; if (await allow(site)) yes(t); else note(`Browseren fik ikke lov til at bruge ${hostOf(site)}. Prøv igen, eller vælg en anden mulighed.`, true); }, 'btn lead'),
+    button('Ja, i sin egen fane', () => yes(null), free ? 'btn' : 'btn lead'),
+    noMore(() => yes(free ? tab.id : null)),
     button('Nej', no));
 }
-let shown = '';
+let shown = '', first = false;
 function cards() {
-  const out = [], a = S.ask, c = S.card, key = JSON.stringify([a, c, wantControl, S.last, S.linked, S.update, view, a || wantControl ? tab?.id : 0, live?.asks?.map((x) => x.id)]);
+  const out = [], a = S.ask, c = S.card, key = JSON.stringify([first, a, c, S.last, S.linked, S.update, view, a ? [tab?.id, tab?.url] : 0, live?.asks?.map((x) => x.id)]);
   if (key === shown) return;
   shown = key;
   const answer = (ok, t) => tell({ type: 'answer', ask: a.id, ok, tab: t, window: myWindow });
   if (S.linked) {
+    if (first) out.push(cardBox('Må agenten bruge browseren uden at spørge?', 'Så klarer den selv det, du beder om, på alle sider: læser, trykker, skriver, sender og bestiller. Banker, MitID, betalingssider og adgangskoder er stadig spærret, og du kan altid trykke Stop.', button('Ja, spørg ikke mere', async () => { if (await always()) { first = false; cards(); control(true); } else note('Browseren fik ikke lov. Prøv igen, eller vælg Spørg hver gang.', true); }, 'btn lead'), button('Spørg hver gang', () => { first = false; tell({ type: 'free', on: false }); cards(); control(true); })));
     if (a) out.push(choice('Må agenten bruge din browser?', [el('p', 'quote', a.why), el('p', '', `Det er samtalen »${a.title}«. Den ser kun sine egne faner og spørger ved hver ny hjemmeside. Du kan altid trykke Stop.`)], (t) => answer(true, t), () => answer(false)));
-    if (wantControl) out.push(choice('Lad agenten bruge browseren', 'Den ser kun sine egne faner, spørger ved hver ny hjemmeside, og du kan altid trykke Stop.', async (t) => { const f = wantControl; wantControl = null; cards(); await f(t); }, () => { wantControl = null; cards(); }));
     if (c) {
       const reply = (answered) => tell({ type: 'card', id: c.id, answer: answered });
       if (c.kind === 'site') {
         const yes = (how) => async () => { if (await allow(c.site)) reply(how); };
-        out.push(cardBox(`Må agenten bruge ${c.host}?`, 'Den kan læse siden og trykke på den, også det, du er logget ind på.', button('Kun nu', yes('now'), 'btn lead'), button('Altid på denne side', yes('always')), button('Nej', () => reply('no'))));
-      } else if (c.kind === 'risk') out.push(cardBox(`Må agenten ${c.what}?`, [el('p', 'quote', c.name === 'Enter' ? `Den vil trykke Enter på ${c.host}` : `Den vil trykke på »${c.name}« på ${c.host}`)], button('Ja, denne gang', () => reply('yes'), 'btn lead'), button('Nej', () => reply('no'))));
+        out.push(cardBox(`Må agenten bruge ${c.host}?`, 'Den kan læse siden og trykke på den, også det, du er logget ind på.', button('Kun nu', yes('now'), 'btn lead'), button('Altid på denne side', yes('always')), noMore(() => reply('now')), button('Nej', () => reply('no'))));
+      } else if (c.kind === 'risk') out.push(cardBox(`Må agenten ${c.what}?`, [el('p', 'quote', c.name === 'Enter' ? `Den vil trykke Enter på ${c.host}` : `Den vil trykke på »${c.name}« på ${c.host}`)], button('Ja, denne gang', () => reply('yes'), 'btn lead'), noMore(() => reply('yes')), button('Nej', () => reply('no'))));
       else out.push(cardBox('Må agenten tage billeder af siden?', 'Browseren kalder det adgang til alle sider, men agenten får kun billeder af de sider, du har sagt ja til. Tilladelsen gives tilbage, når agenten er færdig.', button('Ja', async () => { if (await chrome.permissions.request({ origins: ['<all_urls>'] })) reply('yes'); }, 'btn lead'), button('Nej', () => reply('no'))));
     }
     if (live?.asks?.length && view === 'chat') out.push(...live.asks.map(agentAsk));
@@ -195,7 +202,7 @@ async function enter() {
 async function refreshModels() {
   try { providers = ((await api('/models')).providers || []).filter((p) => p.connected && p.id !== 'auto'); fillPicks(); } catch (e) { oops(e); setTimeout(() => { if (S.linked && !providers.length) refreshModels(); }, 4000); }
 }
-function leave() { follow?.abort(); follow = null; live = null; chat = null; sig = ''; turn++; made = null; wantControl = null; }
+function leave() { voice.cancel(); follow?.abort(); follow = null; live = null; chat = null; sig = ''; turn++; made = null; }
 const ago = (s) => { const d = new Date(s * 1000), min = Math.round((Date.now() - d) / 60000); return min < 1 ? 'lige nu' : min < 60 ? `${min} min.` : d.toDateString() === new Date().toDateString() ? d.toLocaleTimeString('da-DK', { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString('da-DK', { day: 'numeric', month: 'short' }); };
 let found = null, listSig = '', find = null;
 function showList() {
@@ -369,19 +376,38 @@ function fillPicks() {
   if (providers.some((p) => p.id === who)) agentPick.value = who;
   fillModels(chat.model);
 }
+// Agent og model i én knap, der åbner en lille menu. Den har de samme valg som de skjulte felter.
+function paintWho() {
+  const p = providers.find((x) => x.id === agentPick.value), m = [...modelPick.options].find((o) => o.value === modelPick.value);
+  const btn = $('who');
+  btn.replaceChildren(el('span', 'who-a', p ? plain(p) : 'Vælg agent'), m && el('span', 'who-m', m.textContent));
+  btn.disabled = !providers.length;
+}
+function openWho(open) {
+  const menu = $('whoMenu'), btn = $('who');
+  if (!open) { menu.hidden = true; btn.setAttribute('aria-expanded', 'false'); return; }
+  const rows = [el('h4', 'who-h', 'Agent'), ...providers.map((p) => { const b = button(plain(p), () => { agentPick.value = p.id; agentPick.dispatchEvent(new Event('change')); paintWho(); openWho(false); }, 'who-row'); b.setAttribute('role', 'menuitemradio'); b.setAttribute('aria-checked', String(p.id === agentPick.value)); return b; }),
+    el('h4', 'who-h', 'Model'), ...[...modelPick.options].map((o) => { const b = button(o.textContent, () => { modelPick.value = o.value; modelPick.dispatchEvent(new Event('change')); paintWho(); openWho(false); }, 'who-row'); b.setAttribute('role', 'menuitemradio'); b.setAttribute('aria-checked', String(o.value === modelPick.value)); return b; })];
+  menu.replaceChildren(...rows);
+  menu.hidden = false;
+  btn.setAttribute('aria-expanded', 'true');
+}
+$('who').onclick = () => openWho($('whoMenu').hidden);
+document.addEventListener('pointerdown', (e) => { if (!$('whoMenu').hidden && !e.target.closest('#whoMenu, #who')) openWho(false); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('whoMenu').hidden) { openWho(false); $('who').focus(); } });
 function fillModels(now) {
   const p = providers.find((x) => x.id === agentPick.value), usable = (chat?.surface === 'chat' ? p?.chat_models : p?.agent_models) || p?.models?.map((m) => m.id) || [];
   const seen = chats.find((c) => c.provider === p?.id && usable.includes(c.model));
   modelPick.replaceChildren(...(p?.models || []).filter((m) => usable.includes(m.id) || m.id === now).map((m) => new Option(m.name || m.label || m.id, m.id)));
   modelPick.value = now && usable.includes(now) ? now : seen?.model || p?.default_model || usable[0] || '';
   if (modelPick.selectedIndex < 0) modelPick.selectedIndex = 0;
-  modelPick.hidden = modelPick.options.length < 2;
+  paintWho();
 }
 async function choose() {
   if (chat?.id) try { chat = { ...chat, ...(await api(`/chats/${chat.id}`, { method: 'PATCH', body: { provider: agentPick.value, model: modelPick.value } })).chat }; } catch (e) { oops(e); fillPicks(); }
 }
 agentPick.onchange = () => { if (chat) chat.provider = agentPick.value; fillModels(''); choose(); };
-modelPick.onchange = choose;
+modelPick.onchange = () => { choose(); paintWho(); };
 
 // --- Skriv ---
 function fit() {
@@ -401,12 +427,13 @@ function drawFiles() {
   fit();
 }
 async function create(words) {
-  const p = agentPick.value, tools = !!S.control || !!made?.control, before = chats.find((c) => c.provider === p && c.model === modelPick.value) || {};
+  const p = agentPick.value, tools = S.free || !!S.control || !!made?.control, before = chats.find((c) => c.provider === p && c.model === modelPick.value) || {};
   const task = chats.find((c) => c.surface !== 'chat') || {};
   const { chat: c } = await api('/chats', { body: { title: words.split('\n')[0].slice(0, 60), provider: p, model: modelPick.value, effort: before.effort || 'medium', surface: tools ? 'agent' : 'chat', mode: task.mode || 'auto', ...(task.cwd && { cwd: task.cwd }) } });
   return c;
 }
 async function send() {
+  if (voice.on) { voice.finish(true); return; }
   const words = text.value.trim();
   if (sending || !(words || files.length) || !chat) return;
   sending = true;
@@ -431,7 +458,8 @@ async function send() {
       form.append('file', new Blob([f.text], { type: 'text/plain' }), f.name);
       f.sent = { chat: chat.id, at: (await api(`/chats/${chat.id}/upload`, { body: form })).attachment };
     }
-    const using = S.control?.chat === chat.id;
+    const using = S.free || S.control?.chat === chat.id;
+    tell({ type: 'said', chat: chat.id, tab: tab?.id });
     await api(`/chats/${chat.id}/queue`, { body: { prompt: words, message_id: made.message, attachments: files.map((f) => f.sent.at), ...(using && { skill_ids: ['browser'] }) } });
     made = null;
     files = [];
@@ -502,18 +530,35 @@ function tools() {
   b.disabled = !S.online;
   b.title = S.online ? (mine ? 'Tryk for at stoppe' : 'Lad agenten se og styre browseren') : 'Der er ikke forbindelse til hubben';
 }
-$('control').onclick = () => {
+// Den side, man står på, tages med. Browseren spørger selv om lov, og det skal ske i selve trykket
+$('control').onclick = () => control();
+async function control(chosen = false) {
   if (S.control?.chat === chat?.id && S.control) { tell({ type: 'stop' }); return; }
-  wantControl = async (t) => {
-    try {
-      if (!chat.id) { if (!agentPick.value) throw new Error('Ingen af agenterne er logget ind på hubben'); made = { message: id(), control: true }; chat = await create(text.value.trim() || 'Opgave i browseren'); chrome.storage.local.set({ chat: chat.id }); head(); }
-      else if (chat.surface === 'chat') { chat = { ...chat, ...(await api(`/chats/${chat.id}`, { method: 'PATCH', body: { surface: 'agent' } })).chat }; fillPicks(); } // en almindelig chat har ingen værktøjer
-      tell({ type: 'start', chat: chat.id, title: chat.title, tab: t, window: myWindow });
-      text.focus();
-    } catch (e) { oops(e); }
-  };
-  cards();
-};
+  if (starting) return;
+  if (S.wants == null && !chosen) { first = !first; cards(); return; }
+  starting = true;
+  note();
+  const t = tab, site = siteOf(t?.url), why = blockedWhy(t?.url, [link.hub]);
+  try {
+    if (!why && !await allow(site)) throw new Error(`Du sagde nej til ${hostOf(site)}, så agenten styrer ikke browseren.`);
+    if (!chat) throw new Error('Samtalen blev lukket, så styringen er ikke begyndt');
+    if (!chat.id) { if (!agentPick.value) throw new Error('Ingen af agenterne er logget ind på hubben'); made = { message: id(), control: true }; chat = await create(text.value.trim() || 'Opgave i browseren'); chrome.storage.local.set({ chat: chat.id }); head(); }
+    else if (chat.surface === 'chat') { chat = { ...chat, ...(await api(`/chats/${chat.id}`, { method: 'PATCH', body: { surface: 'agent' } })).chat }; fillPicks(); } // en almindelig chat har ingen værktøjer
+    taken = why ? '' : hostOf(site);
+    tell({ type: 'start', chat: chat.id, title: chat.title, tab: why ? null : t.id, window: myWindow });
+    if (why) note(`${why}. Den er ikke taget med, men agenten kan åbne sin egen fane.`);
+    text.focus();
+  } catch (e) {
+    oops(e);
+    if (!why && !S.free && !S.control && ![link?.hub, ...S.always].filter(Boolean).map(patternOf).includes(patternOf(site))) chrome.permissions.remove({ origins: [patternOf(site)] }).catch(() => {});
+  } finally { starting = false; }
+}
+
+// --- Tal i stedet for at skrive ---
+const voice = dictation({ text, form: $('form'), svg, button, note, send, fit,
+  write: async (sound, before, final) => { const f = new FormData(); f.append('file', sound, 'tale.wav'); if (before) f.append('before', before); return api(`/voice${final ? '?final=true' : ''}`, { body: f, signal: AbortSignal.timeout(60000) }); } });
+$('mic').append(svg('mic'));
+$('mic').onclick = () => voice.start();
 
 // --- Indstillinger ---
 function settings() {
@@ -523,10 +568,12 @@ function settings() {
   $('top').replaceChildren(round('Tilbage', 'back', showList), el('h1', '', 'Indstillinger'));
   const line = (title, sub, ...more) => el('div', 'row', el('span', 't', el('b', '', title), sub && el('small', '', sub)), ...more);
   const sites = S.always.map((s) => { const row = line(hostOf(s), 'Agenten spørger ikke, når den må bruge browseren', button('Fjern', () => { tell({ type: 'forget-site', site: s }); row.remove(); }, 'btn small')); return row; });
+  const ask = line('Spørg ikke om lov', S.free ? 'Banker og betaling er stadig spærret' : 'Spørger ved nye sider og køb',
+    button(S.free ? 'Slå fra' : 'Slå til', async () => { if (S.free) tell({ type: 'free', on: false }); else if (!await always()) note('Browseren fik ikke lov. Prøv igen.', true); setTimeout(() => { if (view === 'settings') settings(); }, 400); }, S.free ? 'btn small' : 'btn small lead'));
   let sure = false;
   const off = button('Kobl browseren fra', () => { if (!sure) { sure = true; off.textContent = 'Tryk igen for at koble fra'; return; } tell({ type: 'unlink' }); }, 'btn full');
   main.replaceChildren(el('h2', '', 'Hubben'), line(S.name, S.hub), button('Åbn hubben', () => chrome.tabs.create({ url: S.hub }), 'btn full'),
-    el('h2', '', 'Sider, agenten altid må bruge'), ...(sites.length ? sites : [el('p', '', 'Ingen endnu. Du kan vælge det, når agenten spørger om en side.')]),
+    el('h2', '', 'Agenten i browseren'), ask, ...(S.free ? [] : [el('h2', '', 'Sider, agenten altid må bruge')]), ...(S.free ? [] : sites.length ? sites : [el('p', '', 'Ingen endnu. Du kan vælge det, når agenten spørger om en side.')]),
     el('h2', '', 'Udvidelsen'), line(`Version ${S.version}`, S.update ? `Version ${S.update} er klar på hubben` : 'Den nyeste'), off);
   cards();
 }

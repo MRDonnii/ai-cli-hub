@@ -1,0 +1,4 @@
+#!/bin/sh
+# En agent fra en anden udbyder til en del af opgaven, til brug for agenterne. Brugeren kan se den arbejde og stoppe den.
+D=${AI_HUB_RUN_DIR:-/run/ai-hub}/active; [ -f "$D/app/side.py" ] || D=/opt/ai-cli-hub
+PYTHONPATH=$D exec /opt/ai-cli-hub/venv/bin/python -P -m app.side "$@"

@@ -288,6 +288,13 @@
     const from = acts?.origin();
     if (from) out.unshift(from);
     for (const q of queue || []) {
+      if (q.advice && !q.now) { // rådgiveren ser på den. Den er sendt, så den ligner en almindelig besked
+        const acts = `<div class="q-foot">${q.advice.state === 'think' ? '<span class="ad-think">Finder den bedste til opgaven</span><button type="button" data-q="now">Spring over</button>' : ''}<button type="button" data-q="edit">Ret</button></div>`;
+        out.push({ key: `u${q.id}`, cls: 'user', q: q.id, html: userHtml({ content: q.prompt, attachments: q.attachments }, acts) });
+        const offer = window.__advisor?.row(q);
+        if (offer) out.push(offer);
+        continue;
+      }
       const acts = `<div class="q-foot">${q.error ? `<span class="q-bad">Blev ikke sendt: ${esc(q.error)}</span>` : `<span>${q.now ? 'Sendes nu' : q.panel ? 'I kø til alle' : q.given && run ? 'Sendt. Claude læser den om lidt' : 'I kø'}</span>`}`
         + `${(q.now && !q.error) || q.pending ? '' : `<button type="button" data-q="now"><svg class="q-play" aria-hidden="true" viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><path d="M7 4.5v15l12-7.500z"/></svg>${q.error ? 'Prøv igen' : q.given && run ? 'Stop og send nu' : 'Send nu'}</button><button type="button" data-q="edit">Ret</button><button type="button" data-q="drop">Fjern</button>`}</div>`;
       out.push({ key: `u${q.id}`, cls: 'user queued', q: q.id, html: userHtml({ content: q.prompt, attachments: q.attachments }, acts) });

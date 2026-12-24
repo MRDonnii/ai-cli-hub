@@ -14,7 +14,7 @@ import time
 from collections.abc import AsyncGenerator
 from typing import Any
 
-from app import branch, handover, plain_text, push
+from app import branch, handover, plain_text, push, side
 from app import chat_manager as chats
 
 Row = dict[str, Any]
@@ -293,6 +293,7 @@ def tidy() -> None:
     """Samler det, en genstart afbrød, og fjerner skjulte samtaler, som ingen skal bruge mere."""
     if not handover.is_active():
         return
+    side.tidy()
     for path in list(chats.CHATS_DIR.glob("*.json")):
         try:
             text = path.read_text(encoding="utf-8")

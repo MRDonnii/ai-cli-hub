@@ -7,7 +7,7 @@
   // --- Rækkerne ---
   const ROWS = [
     ['Konti og kvote', [['usage', 'Forbrug', 'meter'], ['accounts', 'Konti', 'key'], ['models', 'Egne modeller', 'chip']]],
-    ['Appen', [['look', 'Udseende', 'look'], ['push', 'Beskeder', 'bell'], ['appsync', 'Samtaler i Claude-appen', 'chat'], ['voice', 'Stemme', 'mic']]],
+    ['Appen', [['look', 'Udseende', 'look'], ['push', 'Beskeder', 'bell'], ['appsync', 'Samtaler i Claude-appen', 'chat'], ['advisor', 'Rådgiver', 'share'], ['voice', 'Stemme', 'mic']]],
     ['Maskiner og adgang', [['machines', 'Maskiner', 'machines'], ['vmidle', 'Sluk testmaskiner efter', 'clock', () => window.__vmIdle.edit()], ['control', 'Styr din computer', 'screen', () => window.__styring.open()], ['browser', 'Browser', 'screen'], ['remote', 'Remote Control', 'remote'], ['access', 'Adgang udefra', 'globe']]],
     ['Hubben', [['updates', 'Opdateringer', 'updates'], ['about', 'Om', 'info']]],
   ];

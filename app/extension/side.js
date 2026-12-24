@@ -207,29 +207,76 @@
   }
 
   // --- Gør ---
-  function click(nr) {
+  const up = (n) => n.assignedSlot || n.parentNode || n.host || null;
+  const inside = (outer, n) => { for (; n; n = up(n)) if (n === outer) return true; return false; };
+  function topAt(doc, x, y) {
+    let top = doc.elementFromPoint(x, y);
+    for (let s = top && shadowOf(top); s; s = top && shadowOf(top)) { const deeper = s.elementFromPoint(x, y); if (!deeper || deeper === top) break; top = deeper; }
+    return top;
+  }
+  const ACTS = 'a[href], button, input, select, textarea, summary, iframe, frame, object, embed, [role="button"], [role="link"], [role="menuitem"], [role="checkbox"], [role="switch"]';
+  // Rammer et tryk her det rigtige? { ok }, { near } når kun boksen udenom rammes, eller { bad } med det, der ligger i vejen
+  function hits(el, x, y) {
+    const top = topAt(el.ownerDocument, x, y);
+    if (!top) return {};
+    const label = [...(el.labels || [])].find((l) => inside(l, top));
+    if (!inside(el, top) && !label) return inside(top, el) ? { near: true } : { bad: top };
+    for (let n = top; n && n !== el && n !== label; n = up(n)) { // en knap inde i knappen må ikke få trykket, hvis den gør noget andet
+      if (n.nodeType !== 1 || !n.matches(ACTS)) continue;
+      if (/^(IFRAME|FRAME|OBJECT|EMBED)$/.test(n.tagName)) return { bad: n };
+      if (root(n) !== root(el)) continue;
+      const risk = riskOf(n);
+      if (secret(n) || (n.tagName === 'A' && n.href !== el.href) || (risk && risk !== riskOf(el))) return { bad: n };
+    }
+    return { ok: true };
+  }
+  function* spots(el) {
+    const view = el.ownerDocument.defaultView, of = (list) => list.flatMap((n) => [...n.getClientRects()]);
+    const own = of([el]);
+    for (const r of [...(own.length ? own : of([...el.children])), ...of([...(el.labels || [])])]) {
+      const a = Math.max(0, r.left), b = Math.min(view.innerWidth, r.right), c = Math.max(0, r.top), d = Math.min(view.innerHeight, r.bottom);
+      if (b <= a || d <= c) continue;
+      const y = (c + d) / 2, edge = Math.min(8, (b - a) / 4);
+      yield [(a + b) / 2, y];
+      yield [a + edge, y];
+      yield [b - edge, y];
+    }
+  }
+  // Hvor musen skal hen. Selve trykket kommer fra browseren, så siden ser det som et rigtigt tryk
+  function aim(nr, now) {
     const el = element(nr), kind = kindOf(el);
     if (secret(el)) throw new Error('Feltet er spærret');
     if (el.disabled || el.getAttribute('aria-disabled') === 'true') throw new Error('Den er slået fra lige nu');
     if (kind === 'filvælger') throw new Error('Filer skal brugeren selv vælge');
-    el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
-    const doc = el.ownerDocument, r = [...el.getClientRects()].find((x) => x.width && x.height) || el.getBoundingClientRect();
-    const x = r.left + r.width / 2, y = r.top + r.height / 2;
-    let top = doc.elementFromPoint(x, y);
-    for (let s = top && shadowOf(top); s; s = top && shadowOf(top)) { const deeper = s.elementFromPoint(x, y); if (!deeper || deeper === top) break; top = deeper; }
-    const same = !top || el.contains(top) || top.contains(el) || [...(el.labels || [])].some((l) => l.contains(top)) || root(top) !== root(el);
-    if (!same) throw new Error(`Noget ligger ovenpå: »${tidy(mask(nameOf(top)), 40) || top.tagName.toLowerCase()}«. Er det en besked, så luk den først.`);
+    if (el.tagName === 'SELECT') throw new Error(`Det er en liste. Vælg med browser type ${nr} "<valget>"`);
     if (el.tagName === 'A' && /^https?:/.test(el.href) && /^_?(blank|new)/i.test(el.target)) return { open: el.href };
-    const at = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, view: doc.defaultView, button: 0 };
-    el.dispatchEvent(new PointerEvent('pointerover', at));
-    el.dispatchEvent(new MouseEvent('mouseover', at));
-    el.dispatchEvent(new PointerEvent('pointerdown', { ...at, buttons: 1, pointerId: 1, isPrimary: true }));
-    el.dispatchEvent(new MouseEvent('mousedown', { ...at, buttons: 1 }));
-    el.focus?.({ preventScroll: true });
-    el.dispatchEvent(new PointerEvent('pointerup', { ...at, pointerId: 1, isPrimary: true }));
-    el.dispatchEvent(new MouseEvent('mouseup', at));
-    el.click();
-    return {};
+    el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+    mine(true); // bjælken nederst må ikke være i vejen
+    try {
+      let near = null, bad = null;
+      for (const [x, y] of spots(el)) {
+        const h = hits(el, x, y);
+        bad ||= h.bad;
+        if (h.ok) return outside(el, x, y);
+        if (h.near) near ||= [x, y];
+      }
+      if (near && !bad) return outside(el, ...near);
+      throw bad ? inTheWay(bad) : new Error('Den kan ikke ses på siden lige nu, så der kan ikke trykkes på den. Læs siden igen med browser read.');
+    } catch (e) { mine(false); throw e; } finally { if (!now) mine(false); }
+  }
+  const inTheWay = (top) => new Error(`Noget ligger ovenpå: »${tidy(mask(nameOf(top)), 40) || top.tagName.toLowerCase()}«. Er det en besked, så luk den først.`);
+  // Fra en ramme på siden til hele siden
+  function outside(el, x, y) {
+    for (let doc = el.ownerDocument; doc !== document;) {
+      const f = doc.defaultView.frameElement, r = f.getBoundingClientRect(), s = getComputedStyle(f);
+      x += r.left + f.clientLeft + parseFloat(s.paddingLeft);
+      y += r.top + f.clientTop + parseFloat(s.paddingTop);
+      doc = f.ownerDocument;
+      const top = topAt(doc, x, y);
+      if (top !== f) throw top ? inTheWay(top) : new Error('Den kan ikke ses på siden lige nu');
+    }
+    spot(x, y);
+    return { x, y };
   }
   const fire = (el, ...types) => { for (const t of types) el.dispatchEvent(t === 'input' ? new InputEvent('input', { bubbles: true, composed: true, inputType: 'insertText' }) : new Event(t, { bubbles: true })); };
   function type(nr, text) {
@@ -249,20 +296,33 @@
       return { value: tidy(pick.textContent, 80) };
     }
     if (el.isContentEditable) {
-      const range = document.createRange();
+      const range = el.ownerDocument.createRange();
       range.selectNodeContents(el);
       const s = el.ownerDocument.getSelection();
       s.removeAllRanges();
       s.addRange(range);
-      if (!el.ownerDocument.execCommand('insertText', false, text)) { el.textContent = text; fire(el, 'input'); }
-    } else if (/^(input|textarea)$/i.test(el.tagName) && !/^(checkbox|radio|button|submit|reset|image|range)$/.test(el.type)) {
-      const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-      // Siden (React o.l.) skal selv opdage ændringen, så værdien sættes uden om dens egen udgave
-      Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, el.maxLength > 0 ? text.slice(0, el.maxLength) : text);
+    } else if (/^(date|time|month|week|datetime-local|color)$/.test(el.type)) { // felter med browserens egen vælger tager ikke imod løs tekst
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, text);
       fire(el, 'input', 'change');
       if (text && !el.value) throw new Error(el.type === 'date' ? 'Datoen skal skrives som 2026-12-24' : 'Feltet tog ikke imod teksten');
-    } else throw new Error('Det er ikke et felt, der kan skrives i');
+      typed = true;
+      return {};
+    } else if (/^(input|textarea)$/i.test(el.tagName) && !/^(checkbox|radio|button|submit|reset|image|range)$/.test(el.type)) el.select();
+    else throw new Error('Det er ikke et felt, der kan skrives i');
     typed = true;
+    mine(true);
+    return { insert: true }; // det gamle er markeret, og browseren skriver det nye hen over
+  }
+  // Lige før der skrives: står markøren stadig i feltet?
+  function ready(nr) {
+    const el = byNumber.get(nr)?.ref.deref(), at = focused();
+    if (!el?.isConnected || !(inside(el, at) || inside(at, el) && at.isContentEditable) || secret(at)) throw new Error('Siden flyttede markøren væk fra feltet, så der blev ikke skrevet noget. Læs siden igen.');
+    mine(true);
+    return {};
+  }
+  function typedIn(nr, text) {
+    const el = byNumber.get(nr)?.ref.deref();
+    if (text.trim() && el?.isConnected && !(el.isContentEditable ? el.innerText : el.value)) throw new Error('Feltet tog ikke imod teksten');
     return {};
   }
 
@@ -270,46 +330,32 @@
   const CODES = { Enter: 13, Tab: 9, Escape: 27, ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39, PageUp: 33, PageDown: 34, Home: 36, End: 35, ' ': 32, Backspace: 8, Delete: 46 };
   function focused() {
     let el = document.activeElement || document.body;
-    for (let s = shadowOf(el); s?.activeElement; s = shadowOf(el)) el = s.activeElement;
+    for (let next = el; next; next = shadowOf(el)?.activeElement || (/^I?FRAME$/.test(el.tagName) && insideOf(el)?.ownerDocument.activeElement)) el = next;
     return el;
   }
-  // Et opdigtet tastetryk gør ikke selv noget ved siden. Det, tasten plejer at gøre, sker derfor her bagefter.
-  function keyRisk({ key }) {
+  // Tasten rammer det, markøren står i, også inde i en ramme på siden
+  function keyRisk({ key, with: held = [] }) {
     const el = focused();
+    if (held.some((h) => /^(ctrl|meta|cmd)$/.test(h)) && /^[cvx]$/.test(key)) throw new Error('Udklipsholderen er brugerens egen. Skriv teksten med browser type.');
+    if (/^(IFRAME|FRAME|OBJECT|EMBED)$/.test(el.tagName) && !insideOf(el) && !/^(tab|esc|escape)$/.test(key)) throw new Error('Markøren står i en ramme fra et andet sted, som du ikke må skrive i');
     if (secret(el) && !/^(tab|esc|escape)$/.test(key)) throw new Error('Markøren står i et felt til en adgangskode, en kode eller et kort');
     if (key !== 'enter' && key !== 'space') return { risk: '', name: '' };
     const kind = kindOf(el);
-    if (/^(knap|link|menupunkt)$/.test(kind)) return { risk: riskOf(el), name: nameOf(el) || 'en knap uden navn', href: key === 'enter' && el.tagName === 'A' && /^https?:/.test(el.href) ? el.href : '' };
+    if (kind === 'filvælger') throw new Error('Filer skal brugeren selv vælge');
+    if ((key === 'space' ? /^(knap|link|menupunkt|fane|punkt|valgmulighed|afkrydsning|kontakt|valg)$/ : /^(knap|link|menupunkt|fane|punkt|valgmulighed)$/).test(kind)) return { risk: riskOf(el), name: nameOf(el) || 'en knap uden navn', href: key === 'enter' && el.tagName === 'A' && /^https?:/.test(el.href) ? el.href : '' };
     if (key === 'space') return { risk: '', name: '' };
     if (el.form) return { risk: formRisk(el.form), name: 'Enter' };
     return { risk: (el.tagName === 'TEXTAREA' || el.isContentEditable) && (el.value || el.innerText || '').trim() ? 'sende noget' : '', name: 'Enter' };
   }
-  function key({ key: name, with: held = [] }) {
-    const el = focused(), k = NAMES[name] || name;
-    if (secret(el) && !/^(Tab|Escape)$/.test(k)) throw new Error('Feltet er spærret');
-    const init = { key: k, code: k === ' ' ? 'Space' : k.length === 1 ? (/\d/.test(k) ? `Digit${k}` : `Key${k.toUpperCase()}`) : k, keyCode: CODES[k] || k.toUpperCase().charCodeAt(0), which: CODES[k] || k.toUpperCase().charCodeAt(0),
-      ctrlKey: held.includes('ctrl'), shiftKey: held.includes('shift'), altKey: held.includes('alt'), metaKey: held.some((h) => h === 'meta' || h === 'cmd'), bubbles: true, cancelable: true, composed: true };
-    const go = el.dispatchEvent(new KeyboardEvent('keydown', init));
-    if (go && (k === 'Enter' || k === ' ')) el.dispatchEvent(new KeyboardEvent('keypress', init));
-    if (go && held.includes('ctrl') && k === 'a') { if (el.select) el.select(); else getSelection().selectAllChildren(el); }
-    if (go && !held.length) {
-      const text = /^(input|textarea)$/i.test(el.tagName) && /^(text|search|email|url|tel|textarea)$/.test(el.type);
-      if (k === 'Enter') {
-        if (el.tagName === 'TEXTAREA') { el.setRangeText('\n', el.selectionStart, el.selectionEnd, 'end'); fire(el, 'input'); }
-        else if (el.isContentEditable) document.execCommand('insertLineBreak');
-        else if (/^(knap|link|menupunkt)$/.test(kindOf(el))) el.click();
-        else if (el.form) { const b = [...el.form.elements].find((x) => x.type === 'submit' && !x.disabled); if (b) b.click(); else el.form.requestSubmit(); }
-      } else if (k === 'Tab') {
-        const all = [...document.querySelectorAll('a[href], button, input:not([type=hidden]), select, textarea, [tabindex], [contenteditable=true]')].filter((x) => x.tabIndex >= 0 && !x.disabled && visible(x));
-        all[(all.indexOf(el) + 1) % all.length]?.focus();
-      } else if ((k === 'Backspace' || k === 'Delete') && text) {
-        const [a, b] = [el.selectionStart, el.selectionEnd];
-        el.setRangeText('', a === b && k === 'Backspace' ? Math.max(0, a - 1) : a, a === b && k === 'Delete' ? b + 1 : b, 'end');
-        fire(el, 'input');
-      } else if (!text && /^(PageUp|PageDown|Home|End|ArrowUp|ArrowDown)$/.test(k)) scroll({ to: { PageUp: 'op', PageDown: 'ned', Home: 'top', End: 'bund', ArrowUp: 'lidtop', ArrowDown: 'lidtned' }[k] });
-    } else if (go && held.join() === 'shift' && k === 'Enter' && el.isContentEditable) document.execCommand('insertLineBreak');
-    el.dispatchEvent(new KeyboardEvent('keyup', init));
-    return {};
+  // Gør klar til tasten og giver browseren det, der skal trykkes. was: det, brugeren blev spurgt om
+  function key(a, was) {
+    const is = keyRisk(a), held = a.with || [], k = NAMES[a.key] || a.key, ctrl = held.includes('ctrl'), meta = held.some((h) => h === 'meta' || h === 'cmd'), alt = held.includes('alt'), shift = held.includes('shift');
+    if (is.risk && (is.risk !== was.risk || is.name !== was.name)) throw new Error('Siden ændrede sig imens, så der blev ikke trykket. Læs den igen.');
+    mine(true);
+    const one = k.length === 1 && k !== ' ', out = one && shift ? k.toUpperCase() : k;
+    const text = ctrl || meta || alt ? '' : k === 'Enter' ? '\r' : k.length === 1 ? out : '';
+    return { key: out, code: k === ' ' ? 'Space' : one ? (/\d/.test(k) ? `Digit${k}` : `Key${k.toUpperCase()}`) : k, windowsVirtualKeyCode: CODES[k] || k.toUpperCase().charCodeAt(0),
+      modifiers: (alt ? 1 : 0) + (ctrl ? 2 : 0) + (meta ? 4 : 0) + (shift ? 8 : 0), ...(text && { text }), ...((ctrl || meta) && k === 'a' && { commands: ['selectAll'] }) };
   }
   function scroll({ to, nr }) {
     if (nr) { element(nr, false).scrollIntoView({ block: 'center', behavior: 'instant' }); return {}; }
@@ -324,10 +370,24 @@
   const hasText = (text) => document.body?.innerText.toLowerCase().includes(text.toLowerCase()) || false;
 
   // --- Rammen, brugeren ser ---
-  let host = null, cover = null, port = null, said = 0, moved = null;
+  let host = null, cover = null, port = null, said = 0, moved = null, acting = false, over = 0;
   const tell = (m) => { try { port?.postMessage(m); } catch {} };
+  // Mens agenten trykker, er det ikke brugeren, der rører siden, og agenten kan ikke ramme sin egen Stop-knap
+  function mine(on) {
+    clearTimeout(over);
+    acting = on;
+    if (host) host.bar.style.pointerEvents = on ? 'none' : '';
+    if (on) over = setTimeout(mine, 3000, false);
+    return {};
+  }
+  // Vis brugeren, hvor der trykkes
+  function spot(x, y) {
+    if (!host || !acting) return;
+    Object.assign(host.dot.style, { left: `${x}px`, top: `${y}px` });
+    host.dot.animate([{ opacity: 1, transform: 'translate(-50%,-50%) scale(.5)' }, { opacity: 0, transform: 'translate(-50%,-50%) scale(1.6)' }], { duration: 700, easing: 'ease-out' });
+  }
   function touched(e) {
-    if (!e.isTrusted || e.composedPath().includes(host)) return;
+    if (acting || !e.isTrusted || e.composedPath().includes(host)) return;
     if (e.type === 'mousemove') { // et lille ryk tæller ikke
       const from = moved && Date.now() - moved.at < 1000 ? moved : (moved = { x: e.clientX, y: e.clientY, at: Date.now() });
       if (Math.hypot(e.clientX - from.x, e.clientY - from.y) < 40) return;
@@ -362,16 +422,19 @@
       .bar { position:fixed; left:50%; bottom:18px; transform:translateX(-50%); display:flex; align-items:center; gap:10px; padding:6px 6px 6px 16px; border-radius:999px; background:#262624; color:#faf9f5; box-shadow:0 6px 24px rgba(0,0,0,.4); font:500 14px/1.3 system-ui, sans-serif; pointer-events:auto; white-space:nowrap; }
       button { min-height:36px; padding:0 16px; border:0; border-radius:999px; background:#d97757; color:#1f1e1d; font:inherit; font-weight:600; cursor:pointer; }
       button:hover { background:#e68a6b; } button:focus-visible { outline:2px solid #fff; outline-offset:2px; }
+      .dot { position:fixed; width:34px; height:34px; border-radius:50%; background:rgba(217,119,87,.55); border:2px solid #d97757; box-sizing:border-box; opacity:0; pointer-events:none; }
       .cover { position:fixed; background:#3a3937; border-radius:4px; }`);
     shadow.adoptedStyleSheets = [sheet];
     const make = (tag, cls, words) => Object.assign(document.createElement(tag), { className: cls, textContent: words || '' });
     const stop = make('button', '', 'Stop'), bar = make('div', 'bar');
     host.words = make('span', '', text);
     cover = make('div', '');
+    host.bar = bar;
+    host.dot = make('div', 'dot');
     stop.type = 'button';
     stop.addEventListener('click', (e) => { if (e.isTrusted) { tell({ type: 'stop' }); frame(false); } });
     bar.append(host.words, stop);
-    shadow.append(make('div', 'ring'), cover, bar);
+    shadow.append(make('div', 'ring'), host.dot, cover, bar);
     for (const t of HEARD) addEventListener(t, touched, { capture: true, passive: true });
     port = chrome.runtime.connect({ name: 'side' });
     port.onDisconnect.addListener(() => { port = null; frame(false); });
@@ -431,7 +494,7 @@
   }
 
   const isHub = () => document.querySelector('meta[name="apple-mobile-web-app-title"]')?.content === 'AI CLI Hub';
-  const DO = { back: () => { if (history.length < 2) throw new Error('Der er ingen side at gå tilbage til'); setTimeout(() => history.back(), 0); return {}; }, read, check, click, type, key, keyRisk, scroll, hasText, frame, covered, here, selection: () => ({ text: mask(String(getSelection())).slice(0, 20000), ...here() }), page: () => ({ text: mask(lines(document.body).join('\n')).replace(/^\[\d+\] /gm, '').slice(0, 200_000), ...here() }) };
+  const DO = { back: () => { if (history.length < 2) throw new Error('Der er ingen side at gå tilbage til'); setTimeout(() => history.back(), 0); return {}; }, read, check, aim, mine, type, ready, typed: typedIn, key, keyRisk, scroll, hasText, frame, covered, here, selection: () => ({ text: mask(String(getSelection())).slice(0, 20000), ...here() }), page: () => ({ text: mask(lines(document.body).join('\n')).replace(/^\[\d+\] /gm, '').slice(0, 200_000), ...here() }) };
   // site: den side, brugeren har sagt ja til. Er fanen nået videre imens, sker der ingenting.
   globalThis.__aihub = async (site, what, ...given) => {
     if (location.origin !== site) return { error: 'moved' };

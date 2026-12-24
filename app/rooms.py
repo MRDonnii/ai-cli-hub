@@ -703,7 +703,9 @@ def _settle(root: Path) -> None:
                 link.unlink()
                 link.symlink_to(os.path.relpath(root / to.lstrip("/"), folder))
     arch = root / "usr/lib" / f"{os.uname().machine}-linux-gnu"
-    _do("", [str(arch / "glib-2.0/glib-compile-schemas"), str(root / "usr/share/glib-2.0/schemas")], env={**os.environ, "LD_LIBRARY_PATH": str(arch)})  # uden dem kan WebKit ikke gå på nettet
+    tool = next((t for t in (arch / "glib-2.0/glib-compile-schemas", Path("/", arch.relative_to(root), "glib-2.0/glib-compile-schemas")) if t.is_file()), None)  # er den i systemet i forvejen, bliver den ikke hentet
+    if tool and (root / "usr/share/glib-2.0/schemas").is_dir():
+        _do("", [str(tool), str(root / "usr/share/glib-2.0/schemas")], env={**os.environ, "LD_LIBRARY_PATH": str(arch)})  # uden dem kan WebKit ikke gå på nettet
     home = STORE / "bibliotek"  # den endelige plads
     (root / "fonts.conf").write_text(
         '<?xml version="1.0"?>\n<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">\n<fontconfig>\n'

@@ -215,14 +215,16 @@ def _from_inside(conn: HTTPConnection) -> bool:
     if not os.path.exists(TAILSCALED_SOCKET):
         return True
     addr = f"[{client.host}]:{client.port}" if ":" in client.host else f"{client.host}:{client.port}"
-    ts = _Tailscaled("local-tailscaled.sock", timeout=2)
-    try:
-        ts.request("GET", f"/localapi/v0/whois?addr={addr}&proto=tcp")
-        return ts.getresponse().status == 404
-    except (OSError, http.client.HTTPException):
-        return False
-    finally:
-        ts.close()
+    for _ in range(3):  # har serveren travlt, kan Tailscale være længe om at svare. Uden svar er det altid et nej
+        ts = _Tailscaled("local-tailscaled.sock", timeout=2)
+        try:
+            ts.request("GET", f"/localapi/v0/whois?addr={addr}&proto=tcp")
+            return ts.getresponse().status == 404
+        except (OSError, http.client.HTTPException):
+            continue
+        finally:
+            ts.close()
+    return False
 
 
 # Headers som en proxy (Tailscale Serve, Caddy, Nginx) sætter. Findes en af dem, er kaldet

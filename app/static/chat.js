@@ -59,6 +59,8 @@
       ...opts,
     });
     if (res.status === 401) window.__showLogin?.();
+    const clock = Date.parse(res.headers.get('date'));
+    if (clock) window.__skew = clock + 500 - Date.now(); // så en nedtælling passer, selv om uret på enheden går forkert
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw Object.assign(new Error(data.detail || `HTTP ${res.status}`), { status: res.status });
     return data;
@@ -79,7 +81,7 @@
     const m = url.replace(/(?:[?#]|&amp;).*$/, '').match(/^https?:\/\/([^/]+)\/(?:.*\/)?([^/]+\.([a-z0-9]{2,8}))$/i), ext = m?.[3].toLowerCase();
     if (!m || !Object.hasOwn(FILES, ext) || /\/(?:blob|tree)\//.test(url)) return ''; // blob og tree er GitHubs sider om filen, ikke filen selv
     let file = m[2];
-    try { file = esc(decodeURIComponent(m[2].replace(/&amp;/g, '&').replace(/&#39;/g, "'"))); } catch {}
+    try { file = esc(decodeURIComponent(m[2].replace(/&amp;/g, '&').replace(/&#39;/g, "'")).replace(/[\x00-\x1f\x7f]/g, '')); } catch {} // et skjult tegn her kunne ellers sætte et andet links HTML ind i titlen
     const said = label || file, sub = [FILES[ext], label ? file : '', m[1].replace(/^www\./, '')].filter(Boolean).join(' · ');
     return `<a class="dl${alone ? ' alone' : ''}" href="${url}" target="_blank" rel="noopener" title="Hent ${file}"><span class="dl-ic">${HENT}</span><span class="dl-t"><span class="dl-n">${said}</span>${alone ? `<span class="dl-s">${sub}</span>` : ''}</span>${alone ? '<span class="dl-go">Hent</span>' : ''}</a>`;
   }
@@ -1019,6 +1021,7 @@
       : rows);
     window.__spoerg?.fill();
     window.__agenter?.fill();
+    window.__advisor?.fill();
   }
   const PAGE = 200;
   const older = { chat: null, shown: PAGE };
@@ -1230,6 +1233,14 @@
     }
 
     if (!spoken && !payload.variant && payload.chatId === targetChatId) payload.panel = fromHome ? home : window.__raad?.take(targetChatId);
+
+    // Ligger der en besked, som rådgiveren ser på, kommer den næste bagefter.
+    if (!payload.variant && window.__advisor?.holding(payload.chatId)) { await enqueue(targetChatId, payload); return; }
+    if (!isChatBusy(payload.chatId) && window.__advisor?.wants(payload, chatState.activeChat?.id === payload.chatId && chatState.activeChat.messages?.length)) {
+      await enqueue(targetChatId, { ...payload, advise: true });
+      pollSoon();
+      return;
+    }
 
     if (isChatBusy(payload.chatId)) {
       const id = await enqueue(targetChatId, payload, forceNow);
@@ -2170,7 +2181,7 @@
 
   // Automatisk live-synk af aktiv chat, igangværende server-proces (active_run) + samtaleliste (hvert 1,5 sek)
   let syncing = false, skipped = 0;
-  const pollSoon = () => setTimeout(poll, 60);
+  const pollSoon = window.__pollSoon = () => setTimeout(poll, 60);
   // Mens siden selv får svaret, hentes kun køen, for den kan være ændret på en anden enhed.
   async function syncQueue(cid) {
     const chat = chatState.activeChat, had = chat?.queue;

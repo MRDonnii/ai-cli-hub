@@ -104,11 +104,13 @@
   };
   function who(a, chat) {
     const model = modelName(a.provider || chat.provider, a.model);
+    if (a.other) return [ui.agentName(a.provider), model]; // fra en anden udbyder
     if (a.kind === 'helper') return [a.name || (a.lead ? 'Hold' : 'Hjælper'), a.lead ? 'Hold' : model];
     const agent = ui.agentName(a.provider);
     return a.role ? [a.role, agent] : [agent, model];
   }
-  function doing(a) {
+  const doing = (a) => (a.other && a.name ? `${a.name} · ${step(a)}` : step(a)); // det, den er sat til, og det, den gør lige nu
+  function step(a) {
     if (a.wait) return 'Venter på sin tur';
     if (a.lead) return [a.about, a.say].filter(Boolean).join(' · ');
     const now = a.step ? story.now(a.step) : a.say || 'Tænker', quiet = a.at ? Date.now() / 1000 + skew - a.at : 0;
@@ -138,7 +140,7 @@
   function line(a, chat) {
     const top = el('span', 'ag-who', el('b', ''), el('span', ''), el('time', ''));
     const node = el('div', `ag-line ag-${a.kind}${a.wait ? ' wait' : ''}${a.ask ? ' ask' : ''}`, el('i', 'ag-dot'), el('div', 'ag-text', top, el('span', 'ag-do', '')),
-      a.task && chat.stop ? stop(`Stop hjælperen: ${a.name}`, chat, a.task) : null);
+      a.task && chat.stop ? stop(`Stop hjælperen: ${a.other ? ui.agentName(a.provider) : a.name}`, chat, a.task) : null);
     node.firstChild.style.setProperty('--agent', color(a.provider || chat.provider));
     return node;
   }

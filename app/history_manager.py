@@ -308,13 +308,24 @@ def get_history_index(force_refresh: bool = False) -> list[dict[str, Any]]:
     for it in all_items:
         if "project_key" not in it:
             it["project_key"] = sources.project_key_for_path(it["cwd"], it.get("project_prefix") or "", projects)
+        if _throwaway(it["cwd"]):
+            it["auto_import"] = False
     all_items.sort(key=lambda x: x["updated_at"], reverse=True)
     _INDEX_CACHE = (now, all_items)
     return all_items
 
 
+def _throwaway(cwd: str) -> bool:
+    """Er samtalen ført i en midlertidig mappe? Dér prøver agenterne ting af, og det er ikke noget, brugeren leder efter."""
+    if str(CHATS_DIR).startswith("/tmp/"):  # en prøvehub ligger der selv
+        return False
+    return cwd == "/tmp" or cwd.startswith("/tmp/") or "/antigravity-cli/brain/" in cwd
+
+
 def query_history(source: str = "all", q: str = "", limit: int = 80, refresh: bool = False) -> dict[str, Any]:
-    items = get_history_index(force_refresh=refresh)
+    # Det, brugeren har slettet, står under "Slettet for nylig" og skal ikke også stå her.
+    gone = {uid for m in _chat_metas() if m["deleted"] for uid in m["uids"]} | set(sources.hidden()["uids"])
+    items = [it for it in get_history_index(force_refresh=refresh) if it["uid"] not in gone and not _throwaway(it["cwd"])]
     counts: dict[str, int] = {
         "all": len(items),
     }

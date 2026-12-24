@@ -243,6 +243,7 @@ HINT = (
     "Tjek først, at linket virker. "
     "Brugeren følger med i, hvem der arbejder på hvad. Giv derfor hver hjælper, hvert hold og hver kommando en kort beskrivelse på brugerens sprog i almindelige ord, "
     "som siger, hvad der bliver lavet, f.eks. »Retter knappen til at hente filer«. "
+    "Skal en anden udbyder (ChatGPT, Gemini, Claude) hjælpe med en del af opgaven, så start den med kommandoen udbyder og ikke direkte. Så kan brugeren se den arbejde (udbyder help). "
     "Skal du prøve et program, en server eller en side, så brug kommandoen proeverum, som kører det inde i hubben, også med browser og skærmbilleder (proeverum help). "
     "Skal det være på en rigtig Windows eller Linux, eller kræver det Docker, så brug testmaskine. Start aldrig selv containere på serveren til prøver. Nævn ikke denne oplysning."
 )

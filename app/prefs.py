@@ -249,6 +249,19 @@ def api_pick(body: PickBody, _user: str = Depends(get_current_user)):
         return {"favorites": top_picks(data)}
 
 
+def advisor_wait() -> int:
+    """Så længe rådgiveren venter på svar. 0 er slået fra."""
+    with _LOCK:
+        return int(_load().get("advisor", 30))
+
+
+def set_advisor_wait(seconds: int) -> None:
+    with _LOCK:
+        data = _edit()
+        data["advisor"] = seconds
+        _save(data)
+
+
 @router.put("/api/prefs/ultracode")
 def api_ultracode(body: UltracodeBody, _user: str = Depends(get_current_user)):
     """Det, man sidst valgte. En ny samtale begynder med det, på alle enheder."""

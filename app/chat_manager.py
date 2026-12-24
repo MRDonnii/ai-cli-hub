@@ -395,6 +395,7 @@ def _discover_codex_models(home: Path) -> list[dict[str, Any]]:
                 items_by_id[slug] = {
                     "id": slug,
                     "label": str(entry.get("display_name") or slug).strip(),
+                    "about": str(entry.get("description") or "").strip(),
                     "efforts": effs,
                     "default_effort": def_eff,
                 }
@@ -791,7 +792,9 @@ def _save_draft(chat_id: str, carry_on: bool = False) -> None:
             if chat.get("app"):
                 changes["app_offset"] = claude_live.file_end({**chat, **changes}) or None
             save_changes(chat_id, changes)
-            if chat.get("part_of"):
+            if chat.get("side"):
+                pass  # den, der bad om hjælpen, er også væk
+            elif chat.get("part_of"):
                 _append_message(chat["part_of"], {**msg, "agent_role": chat["title"], "sid": ""})
             elif not again and not chat.get("sync_hidden"):
                 push.mark(chat_id, failed=True)

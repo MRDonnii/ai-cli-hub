@@ -30,6 +30,8 @@ def add(chat_id: str, body: dict[str, Any], first: bool = False) -> list[dict[st
             if len(line) >= MAX:
                 raise ValueError("Der er for mange beskeder i kø")
             item = {"id": mid, "created_at": int(time.time()), **{k: body.get(k) for k in FIELDS}}
+            if body.get("advice"):  # rådgiveren ser på den først (advisor.py)
+                item["advice"] = body["advice"]
             line = [item, *line] if first else [*line, item]
             changes: dict[str, Any] = {"queue": line}
             if body.get("ultracode") is not None:  # hører til samtalen. Fulgte det med beskeden, kunne det skrive over et nyere valg
@@ -37,6 +39,10 @@ def add(chat_id: str, body: dict[str, Any], first: bool = False) -> list[dict[st
             save_changes(chat_id, changes)
     _wake.set()
     return line
+
+
+def wake() -> None:
+    _wake.set()
 
 
 def take(chat_id: str, message_id: str) -> dict[str, Any] | None:
@@ -159,6 +165,8 @@ def _ready(chat_id: str, busy: dict[str, Any]) -> dict[str, Any] | None:
         return None
     item = line[0]
     if item.get("error"):
+        return None
+    if (advice := item.get("advice")) and not item.get("now") and time.time() < advice["until"]:
         return None
     if chat_id not in handover.behind() and not item.get("now") and busy_in_app(chat, busy):
         return None

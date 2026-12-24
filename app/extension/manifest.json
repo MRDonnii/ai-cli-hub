@@ -1,14 +1,14 @@
 {
   "manifest_version": 3,
   "name": "AI CLI Hub",
-  "version": "1.0.0",
+  "version": "1.2.2",
   "description": "Dine samtaler fra AI CLI Hub ved siden af siden, du er på. Agenten kan se og styre browseren, når du siger ja.",
   "minimum_chrome_version": "116",
   "icons": { "16": "ikon-16.png", "32": "ikon-32.png", "48": "ikon-48.png", "128": "ikon-128.png" },
   "action": { "default_title": "Åbn AI CLI Hub", "default_icon": { "16": "ikon-16.png", "32": "ikon-32.png" } },
   "background": { "service_worker": "baggrund.js", "type": "module" },
   "side_panel": { "default_path": "panel.html" },
-  "permissions": ["sidePanel", "storage", "tabs", "tabGroups", "scripting", "activeTab", "idle"],
+  "permissions": ["sidePanel", "storage", "tabs", "tabGroups", "scripting", "activeTab", "idle", "debugger"],
   "optional_host_permissions": ["<all_urls>"],
   "content_security_policy": {
     "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self' http: https: ws: wss:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"

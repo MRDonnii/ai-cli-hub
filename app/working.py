@@ -14,11 +14,11 @@ import time
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
-from app import accounts, claude_live, flow, handover, resume, spoerg
-from app.auth import get_current_user
+from app import accounts, claude_live, flow, handover, resume, side, spoerg
+from app.auth import get_current_user, is_direct_local
 from app.chat_manager import _ACTIVE_RUNS, RUN_HELPERS, cancel_and_wait, is_running, list_chats, list_row, load_chat, run_line
 
 router = APIRouter()
@@ -150,6 +150,7 @@ def _build() -> list[dict[str, Any]]:
             agents = [_outside(there, elsewhere[there], c["provider"]), *_helpers(cid)]
         else:
             agents = _helpers(cid)
+        agents += side.rows(cid)  # fra de andre udbydere
         if c["resume"] and not agents:  # det kan vare lidt, når det gamle program stadig er i gang
             agents = [{"kind": "main", "provider": c["provider"], "model": "", "say": "Fortsætter om lidt", "since": None}]
         if c.get("ask"):  # der arbejdes ikke, før brugeren har svaret
@@ -214,6 +215,21 @@ def _full() -> list[dict[str, Any]]:
     return chats
 
 
+@router.post("/api/udbyder")
+async def api_side(request: Request, body: dict[str, Any]):
+    # Kun agenternes egne processer. En side i en browser inde i hubben sender altid Origin med.
+    if request.headers.get("origin") or request.headers.get("sec-fetch-site") or not await asyncio.to_thread(is_direct_local, request):
+        raise HTTPException(status_code=403, detail="Kun for agenter i hubben")
+    if body.get("cmd") == "list":
+        return {"rows": await asyncio.to_thread(side.ready)}
+    if body.get("cmd") == "answer":
+        return side.answer(str(body.get("chat") or ""), str(body.get("id") or ""))
+    try:
+        return {"id": side.begin(str(body.get("chat") or ""), body)}
+    except side.Refused as exc:
+        return {"error": str(exc)}
+
+
 @router.get("/api/working")
 async def api_working(have: str = "", _user: str = Depends(get_current_user)):
     chats = await asyncio.to_thread(_full)
@@ -230,6 +246,12 @@ class StopBody(BaseModel):
 async def api_stop(chat_id: str, body: StopBody, _user: str = Depends(get_current_user)):
     """Stopper alt, hvad hubben har i gang i samtalen, eller kun én hjælper."""
     global _made
+    if body.task.startswith(("s:", "p:")):  # en agent fra en anden udbyder
+        if not side.stop(chat_id, body.task):
+            raise HTTPException(status_code=409, detail="Den er allerede færdig")
+        await asyncio.sleep(0.5)
+        _made = (-9.0, [])
+        return {"ok": True}
     live = claude_live.live_of(chat_id)
     tasks = [h["task"] for h in (live.helpers.list() if live else ()) if h["task"] and body.task in ("", h["task"])]
     if body.task and not tasks:
@@ -238,6 +260,7 @@ async def api_stop(chat_id: str, body: StopBody, _user: str = Depends(get_curren
         live.ask("hjaelper", {"subtype": "stop_task", "task_id": task})
     stopped = bool(tasks)
     if not body.task:
+        stopped = side.stop(chat_id) or stopped
         if (load_chat(chat_id) or {}).get("resume"):  # det venter på at fortsætte
             resume.drop(chat_id)
             stopped = True

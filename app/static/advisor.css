@@ -1,0 +1,17 @@
+/* Rådgiverens forslag med nedtælling. Hører sammen med advisor.js. */
+.ad-row { margin-top:4px; }
+.ad-box { display:flex; flex-direction:column; gap:14px; padding:18px; border-radius:20px; background:var(--panel); box-shadow:inset 0 0 0 1px var(--border), 0 2px 12px color-mix(in srgb, var(--shadow-c) 35%, transparent); font:400 15px/1.45 system-ui, sans-serif; animation:sp-in .25s ease-out; }
+.ad-top { display:flex; align-items:center; gap:16px; }
+.ad-ring { flex:none; display:grid; place-items:center; width:58px; height:58px; border-radius:50%; background:radial-gradient(closest-side, var(--panel) 84%, transparent 86%), conic-gradient(var(--accent) calc(var(--left, 1) * 360deg), var(--active) 0); }
+.ad-ring b { font-size:20px; font-weight:600; font-variant-numeric:tabular-nums; }
+.ad-words { flex:1; min-width:0; overflow-wrap:anywhere; }
+.ad-words p { margin:0; }
+.ad-tag, .ad-why, .ad-left { color:var(--muted); font-size:13.5px; }
+.ad-tag { font-weight:500; }
+.ad-q { font-size:17px; font-weight:600; line-height:1.35; }
+.ad-go { display:flex; flex-wrap:wrap; gap:8px; }
+.ad-go .u-btn { flex:1 1 200px; min-height:46px; }
+.ad-left { font-variant-numeric:tabular-nums; }
+.ad-think::before { content:""; display:inline-block; width:8px; height:8px; margin-right:8px; border-radius:50%; background:var(--accent); animation:ad-puls 1.2s ease-in-out infinite; }
+@keyframes ad-puls { 50% { opacity:.25; } }
+@media (prefers-reduced-motion:reduce) { .ad-box, .ad-think::before { animation:none; } }

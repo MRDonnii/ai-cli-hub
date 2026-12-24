@@ -4,7 +4,7 @@ import { IDLE_MS, QUIET_MS, blockedWhy, hostOf, loadRules, newer, patternOf, sit
 
 const VERSION = chrome.runtime.getManifest().version;
 const panels = new Set();
-let link = null, always = [], socket = null, online = false, latest = '', tries = 0, again = 0;
+let link = null, always = [], wants = null, free = false, socket = null, online = false, latest = '', tries = 0, again = 0;
 let control = null, ask = null, card = null, last = ''; // last: hvorfor styringen sluttede
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -12,12 +12,13 @@ const ready = (async () => {
   // Sider, udvidelsen er lagt ind i, må ikke kunne læse nøglen
   await chrome.storage.local.setAccessLevel?.({ accessLevel: 'TRUSTED_CONTEXTS' });
   await loadRules();
-  ({ link = null, always = [] } = await chrome.storage.local.get(['link', 'always']));
+  ({ link = null, always = [], wants = null } = await chrome.storage.local.get(['link', 'always', 'wants']));
+  await lookup();
 })();
 
 // --- Panelet ---
 const shape = () => ({
-  type: 'state', linked: !!link, online, name: link?.name || '', hub: link?.hub || '', always, ask, card: card && { ...card, done: undefined }, last, missing,
+  type: 'state', linked: !!link, online, name: link?.name || '', hub: link?.hub || '', always, wants, free, ask, card: card && { ...card, done: undefined }, last, missing,
   update: newer(latest, VERSION) ? latest : '', version: VERSION,
   control: control && { chat: control.chat, title: control.title, tab: control.current, paused: control.paused, tabs: [...control.tabs.keys()], since: control.since },
 });
@@ -48,10 +49,13 @@ async function fromPanel(m) {
   else if (m.type === 'answer' && ask?.id === m.ask) {
     const was = ask;
     ask = null;
-    if (m.ok) await begin(was.chat, was.title, m.window, m.tab);
-    say({ type: 'answer', ask: was.id, ok: !!m.ok });
-  } else if (m.type === 'start') { await begin(m.chat, m.title, m.window, m.tab); say({ type: 'control', state: 'active', chat: m.chat }); }
-  else if (m.type === 'stop') await end('Du stoppede den');
+    if (m.ok) await halt(was.chat, false);
+    const ok = !!m.ok && await begin(was.chat, was.title, m.window, m.tab);
+    say({ type: 'answer', ask: was.id, ok });
+  } else if (m.type === 'start') { await halt(m.chat, false); if (await begin(m.chat, m.title, m.window, m.tab)) say({ type: 'control', state: 'active', chat: m.chat }); }
+  else if (m.type === 'stop') { await halt(control?.chat); await end('Du stoppede den'); }
+  else if (m.type === 'free') await setFree(m.on);
+  else if (m.type === 'said') await said(m.chat, m.tab);
   else if (m.type === 'card' && card?.id === m.id) card.done(m.answer);
   else if (m.type === 'show' && control?.current) { const t = await chrome.tabs.update(control.current, { active: true }); chrome.windows.update(t.windowId, { focused: true }); }
   else if (m.type === 'forget-site') { always = always.filter((s) => s !== m.site); await chrome.storage.local.set({ always }); await giveBack([m.site]); }
@@ -112,9 +116,9 @@ async function heard(m) {
     latest = m.extension || '';
     if (link && link.name !== m.name) { link.name = m.name; await chrome.storage.local.set({ link }); }
   } else if (m.type === 'gone') { await forget(false); last = 'Hubben kender ikke browseren mere. Forbind den igen.'; }
-  else if (m.type === 'ask') { if (control) say({ type: 'answer', ask: m.ask, ok: false }); else ask = { id: m.ask, chat: m.chat, title: m.title, why: m.why }; }
+  else if (m.type === 'ask') { if (control) say({ type: 'answer', ask: m.ask, ok: false }); else if (!await yesAlready(m)) ask = { id: m.ask, chat: m.chat, title: m.title, why: m.why }; }
   else if (m.type === 'ask_end') { if (ask?.id === m.ask) ask = null; }
-  else if (m.type === 'stop') { ask = null; if (control) await end(m.why, false); }
+  else if (m.type === 'stop') { if (/^(Du stoppede|Der blev logget ud)/.test(m.why)) await halt(control?.chat || ask?.chat); ask = null; if (control) await end(m.why, false); if (free && m.why === 'Agenten er færdig') last = ''; }
   else if (m.type === 'command') return command(m);
   else return;
   paint();
@@ -125,8 +129,11 @@ async function forget(tell = true) {
   link = null;
   online = false;
   always = [];
-  await chrome.storage.local.remove(['link', 'chat', 'always']);
-  await giveBack([...sites, was?.hub].filter(Boolean));
+  const all = free;
+  wants = null;
+  free = false;
+  await chrome.storage.local.remove(['link', 'chat', 'always', 'wants']);
+  await giveBack([...sites, was?.hub].filter(Boolean), all);
   if (tell && was) await fetch(`${was.hub}/api/browser/me`, { method: 'DELETE', credentials: 'omit', headers: { Authorization: `Bearer ${was.key}` } }).catch(() => {});
   const s = socket;
   socket = null;
@@ -134,39 +141,45 @@ async function forget(tell = true) {
 }
 
 // --- Styringen begynder og slutter ---
+// tabId: den fane, brugeren selv har taget med. Kan den ikke bruges, begynder styringen slet ikke.
 async function begin(chat, title, windowId, tabId) {
-  await end('En anden samtale tog over');
+  const tab = tabId ? await chrome.tabs.get(tabId).catch(() => null) : null, site = tab ? siteOf(tab.url) : '', wide = !!site && !!control?.wide;
+  await end('En anden samtale tog over', true, site);
   last = '';
-  const c = control = { chat, title: title || 'Samtale', window: windowId, tabs: new Map(), made: new Set(), current: null, group: null, now: new Set(), since: Date.now(), last: Date.now(), touched: 0, acted: 0, paused: false, nr: 1, wide: false };
   if (tabId) {
-    const tab = await chrome.tabs.get(tabId);
-    const site = siteOf(tab.url);
-    if (!blockedWhy(tab.url, [link?.hub]) && await chrome.permissions.contains({ origins: [patternOf(site)] })) {
-      c.now.add(site);
-      await take(c, tab);
-      c.current = tab.id;
-    }
+    const why = !tab ? 'Fanen er lukket' : blockedWhy(tab.url, [link?.hub]) || (await chrome.permissions.contains({ origins: [patternOf(site)] }) ? '' : `Browseren gav ikke lov til at bruge ${hostOf(site)}`);
+    if (why) { last = `${why}. Styringen er ikke begyndt.`; return false; }
+  }
+  const c = control = { chat, title: title || 'Samtale', window: windowId, tabs: new Map(), made: new Set(), current: null, group: null, now: new Set(), since: Date.now(), last: Date.now(), touched: 0, acted: 0, paused: false, nr: 1, wide, wired: new Set() };
+  if (tab) {
+    c.now.add(site);
+    c.current = tab.id;
+    await take(c, tab);
   }
   connect();
+  return c === control;
 }
-async function end(why, tell = true) {
+// keep: en side, den næste samtale har fået lov til i samme øjeblik
+async function end(why, tell = true, keep = '') {
   const c = control;
   if (!c) return;
   control = null;
   last = why;
   if (tell) say({ type: 'control', state: 'off', chat: c.chat });
   card?.done('no');
+  for (const id of [...c.wired]) unwire(c, id);
   for (const id of c.tabs.keys()) {
     try { await chrome.scripting.executeScript({ target: { tabId: id }, func: () => globalThis.__aihub?.(location.origin, 'frame', false) }); } catch {} // fanen er lukket eller et andet sted
     if (!c.made.has(id)) await chrome.tabs.ungroup(id).catch(() => {}); // brugerens egen fane
   }
   if (c.group) await chrome.tabGroups.update(c.group, { title: 'Agenten er færdig', color: 'grey' }).catch(() => {});
-  await giveBack([...c.now].filter((s) => !always.includes(s)), c.wide);
+  await giveBack([...c.now].filter((s) => s !== keep && !always.includes(s)), c.wide && !keep);
   if (!panels.size) connect();
   paint();
 }
 // Tilladelser, der kun gjaldt nu, gives tilbage til browseren. Hubbens egen og de faste bliver.
 async function giveBack(sites, wide = false) {
+  if (free) return; // der er givet lov til alle sider én gang for alle
   const kept = new Set([link?.hub, ...always].filter(Boolean).map(patternOf));
   const origins = [...new Set(sites.map(patternOf))].filter((p) => !kept.has(p));
   if (wide) origins.push('<all_urls>'); // tager også de faste med sig. Panelet henter dem igen ved næste klik, uden at browseren spørger
@@ -177,7 +190,38 @@ let missing = [];
 async function lookup() {
   const wanted = [...new Set([link?.hub, ...always].filter(Boolean).map(patternOf))];
   missing = [];
+  free = wants === true && await chrome.permissions.contains({ origins: ['<all_urls>'] });
   for (const p of wanted) if (!await chrome.permissions.contains({ origins: [p] })) missing.push(p);
+}
+// Lov én gang for alle: agenten bruger alle sider uden at spørge. Banker, betaling og adgangskoder er stadig spærret.
+async function setFree(on) {
+  const had = free;
+  wants = !!on;
+  free = false;
+  await chrome.storage.local.set({ wants });
+  if (!wants && had) await giveBack([], true);
+  await lookup();
+}
+for (const e of [chrome.permissions.onAdded, chrome.permissions.onRemoved]) e.addListener(() => ready.then(lookup).then(paint)); // kan også slås fra i browserens egne indstillinger
+// Et tryk på Stop gælder, til brugeren selv skriver igen. Ellers kunne agenten bare begynde forfra.
+async function halt(chat, on = true) {
+  if (!chat) return;
+  const { halted = [] } = await chrome.storage.session.get('halted');
+  await chrome.storage.session.set({ halted: [...halted.filter((c) => c !== chat), ...(on ? [chat] : [])].slice(-50) });
+}
+const usable = (tab) => tab && siteOf(tab.url) && !blockedWhy(tab.url, [link?.hub]);
+async function yesAlready(m) {
+  if (!free || (await chrome.storage.session.get('halted')).halted?.includes(m.chat) || await chrome.idle.queryState(60) === 'locked') return false;
+  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  const ok = await begin(m.chat, m.title, tab?.windowId, usable(tab) ? tab.id : null);
+  if (ok) say({ type: 'answer', ask: m.ask, ok });
+  return ok;
+}
+// Brugeren skrev i panelet. Den side, han står på, følger med, så »den her side« også er agentens.
+async function said(chat, tabId) {
+  await halt(chat, false);
+  const c = control, tab = tabId && await chrome.tabs.get(tabId).catch(() => null);
+  if (free && c?.chat === chat && usable(tab) && !c.tabs.has(tab.id)) await take(c, tab);
 }
 chrome.idle.onStateChanged.addListener((state) => { if (state === 'locked') end('Skærmen blev låst'); });
 
@@ -192,7 +236,7 @@ async function take(c, tab, made = false) {
   reframe(tab.id);
 }
 const words = (c) => (c.paused ? 'Agenten venter, mens du bruger siden' : 'Agenten arbejder her');
-const may = (c, site) => site && (c.now.has(site) || always.includes(site));
+const may = (c, site) => site && (free || c.now.has(site) || always.includes(site));
 async function reframe(tabId, say) {
   const c = control;
   try {
@@ -205,6 +249,7 @@ chrome.tabs.onCreated.addListener((tab) => { // en ny fane, som agentens tryk å
   if (c && c.tabs.has(tab.openerTabId) && Date.now() - c.acted < 3000) take(c, tab, true).then(() => { c.current = tab.id; paint(); });
 });
 chrome.tabs.onRemoved.addListener((id) => {
+  control?.wired.delete(id);
   if (!control?.tabs.delete(id)) return;
   if (control.current === id) control.current = [...control.tabs.keys()].at(-1) || null;
   paint();
@@ -212,8 +257,11 @@ chrome.tabs.onRemoved.addListener((id) => {
 chrome.tabs.onUpdated.addListener((id, change) => {
   const c = control;
   if (!c?.tabs.has(id)) return;
+  // Er fanen gået videre til en side uden et ja, må musen ikke være knyttet til den
+  if (change.url && (!may(c, siteOf(change.url)) || blockedWhy(change.url, [link?.hub]))) unwire(c, id);
   if ('groupId' in change && c.group && change.groupId !== c.group) { // brugeren trak fanen ud af gruppen og tog den dermed tilbage
     chrome.scripting.executeScript({ target: { tabId: id }, func: () => globalThis.__aihub?.(location.origin, 'frame', false) }).catch(() => {});
+    unwire(c, id);
     c.tabs.delete(id);
     if (c.current === id) c.current = [...c.tabs.keys()].at(-1) || null;
     paint();
@@ -228,7 +276,7 @@ function fromPage(port) {
   port.onMessage.addListener((m) => {
     const c = control;
     if (!c?.tabs.has(id)) return;
-    if (m.type === 'stop') end('Du stoppede den på siden');
+    if (m.type === 'stop') halt(control?.chat).then(() => end('Du stoppede den på siden'));
     else if (m.type === 'touched') {
       c.touched = Date.now();
       if (!c.paused) pause(c, true);
@@ -248,6 +296,65 @@ async function quiet(c) {
     if (c !== control) throw new Error('Styringen er slut');
     if (Date.now() > until) throw new Error('Brugeren bruger selv siden lige nu. Vent lidt, og læs den igen.');
   }
+}
+
+// --- Rigtig mus og rigtigt tastatur ---
+// Mange sider overser tryk, som et program har fundet på. Gennem browserens debugger kommer de som brugerens egne.
+// Browseren viser selv en gul besked imens. Kan den ikke knyttes til fanen, siges det. Der trykkes aldrig på en anden måde i stedet.
+const OVER = 'Styringen er slut';
+async function wire(c, id) {
+  if (c.wired.has(id)) return;
+  try { await chrome.debugger.attach({ tabId: id }, '1.3'); } catch (e) {
+    throw new Error(`Der blev ikke trykket: browseren gav ikke lov til at bruge mus og tastatur i fanen. En anden udvidelse på siden eller en regel på computeren kan spærre for det. Browseren skrev: ${String(e.message).slice(0, 150)}`);
+  }
+  if (c !== control || !c.tabs.has(id)) { chrome.debugger.detach({ tabId: id }).catch(() => {}); throw new Error(OVER); }
+  c.wired.add(id);
+  await input(c, id, 'Emulation.setFocusEmulationEnabled', { enabled: true }); // virker også, mens brugeren skriver i panelet
+  await wait(300); // den gule besked skubber siden ned
+}
+function unwire(c, id) { if (c.wired.delete(id)) chrome.debugger.detach({ tabId: id }).catch(() => {}); }
+async function input(c, id, method, params) {
+  if (c !== control || !c.wired.has(id)) throw new Error(OVER);
+  let timer;
+  const late = new Promise((r) => { timer = setTimeout(r, 10000, 'late'); });
+  const r = await Promise.race([chrome.debugger.sendCommand({ tabId: id }, method, params).then(() => '', (e) => String(e.message || e)), late]);
+  clearTimeout(timer);
+  if (c !== control) throw new Error(OVER);
+  if (r && !c.wired.has(id)) return; // trykket lukkede selv fanen eller gik videre til en anden side
+  if (r === 'late') throw new Error('Siden svarede ikke på trykket. Måske viser den en besked, som brugeren skal svare på.');
+  if (r) throw new Error(`Browseren kunne ikke trykke i fanen: ${r.slice(0, 150)}`);
+}
+// Siden skal ikke tro, at det er brugeren, der har taget over, mens agenten trykker
+const letGo = (id) => { chrome.scripting.executeScript({ target: { tabId: id }, func: () => globalThis.__aihub?.(location.origin, 'mine', false) }).catch(() => {}); };
+chrome.debugger.onDetach.addListener(({ tabId }, reason) => {
+  if (control?.wired.delete(tabId) && reason === 'canceled_by_user') halt(control.chat).then(() => end('Du stoppede den i browserens gule besked'));
+});
+async function press(c, tab, site, nr) {
+  let at = await exec(c, tab, site, 'aim', nr, false);
+  if (at.open) return at;
+  await wire(c, tab.id);
+  await quiet(c);
+  const mouse = (type, more) => input(c, tab.id, 'Input.dispatchMouseEvent', { type, x: at.x, y: at.y, button: 'none', pointerType: 'mouse', ...more });
+  try {
+    at = await exec(c, tab, site, 'aim', nr, true);
+    for (let i = 0; ; i++) { // siden kan flytte sig eller folde noget ud, når musen kommer
+      await mouse('mouseMoved');
+      const now = await exec(c, tab, site, 'aim', nr, true), still = Math.hypot(now.x - at.x, now.y - at.y) < 2;
+      at = now;
+      if (still) break;
+      if (i === 4) throw new Error('Siden flytter sig hele tiden, så der blev ikke trykket. Prøv igen.');
+      await wait(150);
+    }
+    c.acted = Date.now();
+    await mouse('mousePressed', { button: 'left', buttons: 1, clickCount: 1 });
+    if (c.wired.has(tab.id)) await mouse('mouseReleased', { button: 'left', buttons: 0, clickCount: 1 });
+  } finally { letGo(tab.id); }
+  return {};
+}
+async function tap(c, id, k) {
+  await input(c, id, 'Input.dispatchKeyEvent', { type: k.text ? 'keyDown' : 'rawKeyDown', ...k });
+  const { text, commands, ...up } = k;
+  if (c.wired.has(id)) await input(c, id, 'Input.dispatchKeyEvent', { type: 'keyUp', ...up });
 }
 
 // --- Det, agenten beder om ---
@@ -308,7 +415,7 @@ async function mayStep(c, windowId) {
   return !c.tabs.size || c.tabs.has(front?.id);
 }
 async function confirmRisk(c, tab, site, risk, name) {
-  if (!risk) return;
+  if (!risk || free) return;
   await question(c, 'risk', { what: risk, name, host: hostOf(site) });
   await quiet(c);
 }
@@ -326,7 +433,7 @@ const COMMANDS = {
     const rows = [];
     for (const [id, n] of c.tabs) {
       const tab = await chrome.tabs.get(id).catch(() => null);
-      if (tab) rows.push(`${n}. ${may(c, siteOf(tab.url)) ? `${String(tab.title).slice(0, 100)} (${hostOf(siteOf(tab.url))})` : hostOf(siteOf(tab.url)) || 'en tom fane'}${id === c.current ? ' ← her er du' : ''}`);
+      if (tab) rows.push(`${n}. ${may(c, siteOf(tab.url)) ? `${String(tab.title).slice(0, 100)} (${hostOf(siteOf(tab.url))})` : hostOf(siteOf(tab.url)) || 'en tom fane'}${id === c.current ? ' ← her er du' : ''}${tab.active ? ' (fremme i vinduet)' : ''}`);
     }
     return rows.length ? { page: rows.join('\n') } : { text: 'Du har ingen faner endnu. Åbn en side med browser open <adresse>.' };
   },
@@ -375,17 +482,28 @@ const COMMANDS = {
     if (why) throw new Error(`${why}. Brugeren må selv trykke på det.`);
     await confirmRisk(c, tab, site, risk, name);
     c.acted = Date.now();
-    const r = await exec(c, tab, site, 'click', nr);
+    const r = await press(c, tab, site, nr);
     if (r.open) return COMMANDS.open(c, { url: r.open, fresh: true });
     c.acted = Date.now();
-    await settle(c, c.current);
+    if (c.current) await settle(c, c.current); // trykket kan have lukket fanen
     return { text: `Trykkede på ${nr}`, ...await where(c) };
   },
   async type(c, { nr, text, enter }) {
     const tab = await current(c), site = await allowed(c, tab.url);
     await quiet(c);
     await exec(c, tab, site, 'check', nr);
-    const r = await exec(c, tab, site, 'type', nr, text);
+    await wire(c, tab.id);
+    await quiet(c);
+    let r;
+    try {
+      r = await exec(c, tab, site, 'type', nr, text);
+      if (r.insert) {
+        await wait(50); // siden når at opdage, at det gamle er markeret
+        await exec(c, tab, site, 'ready', nr);
+        if (text) await input(c, tab.id, 'Input.insertText', { text }); else await tap(c, tab.id, { key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8, modifiers: 0 });
+        await exec(c, tab, site, 'typed', nr, text);
+      }
+    } finally { letGo(tab.id); }
     if (enter) return COMMANDS.key(c, { key: 'enter', with: [] });
     return { text: r.value ? 'Valget er sat' : 'Teksten er skrevet' };
   },
@@ -396,8 +514,13 @@ const COMMANDS = {
     const why = href && blockedWhy(href, [link?.hub]);
     if (why) throw new Error(`${why}. Brugeren må selv trykke på det.`);
     await confirmRisk(c, tab, site, risk, name);
-    c.acted = Date.now();
-    await exec(c, tab, site, 'key', a);
+    await wire(c, tab.id);
+    await quiet(c);
+    try {
+      const k = await exec(c, tab, site, 'key', a, { risk, name });
+      c.acted = Date.now();
+      await tap(c, tab.id, k);
+    } finally { letGo(tab.id); }
     await settle(c, tab.id, 250);
     return { text: 'Tasten er trykket', ...await where(c) };
   },
