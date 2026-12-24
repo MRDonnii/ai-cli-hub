@@ -14,14 +14,15 @@ import re
 import struct
 import time
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, AsyncIterator, Iterator
 from urllib.parse import urlparse
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
+from app import handover
 from app.auth import get_current_user
 from app.plain_text import clean
 
@@ -31,6 +32,10 @@ STATE_FILE = DATA_DIR / "push.json"
 LONG_ENOUGH = 20  # sekunder, før et færdigt svar er en besked værd
 SEEN_FOR = 40  # siden melder sig hvert 15. sekund
 MAX_DEVICES = 20
+# iPhone-appen: så længe holdes et kald åbent, når der ikke sker noget. Det næste begynder i baggrunden, og det udskyder iOS.
+# Derfor næsten så længe, som appen selv giver det (24 timer).
+HOLD = 22 * 3600
+BEAT = 50  # et tegn undervejs, så en proxy ikke lukker et stille kald
 _tasks: set[asyncio.Task[Any]] = set()
 
 
@@ -164,10 +169,16 @@ def _unseen(data: dict[str, Any]) -> list[str]:
     return [c for c in data.get("unread") or [] if c not in watched]
 
 
-def _add(data: dict[str, Any], chat_id: str, failed: bool, asks: bool, at: int) -> None:
+def _add(data: dict[str, Any], chat_id: str, failed: bool, asks: bool, at: int, note: dict[str, Any] | None = None) -> None:
+    """`note` er beskeden til telefonen, hvis der er en. Den får et nummer, der altid stiger, også hvis filen er gået tabt."""
     data["unread"] = [*(c for c in data["unread"] if c != chat_id), chat_id]
-    first = data.setdefault("news", {}).get(chat_id, {}).get("at", at)
-    data["news"][chat_id] = {"at": first, "last": at, "failed": failed, "asks": asks}
+    old = data.setdefault("news", {}).get(chat_id, {})
+    if note:
+        data["n"] = max(data.get("n", 0) + 1, int(time.time() * 1000))
+        note = {**note, "n": data["n"]}
+    else:
+        note = old.get("note")
+    data["news"][chat_id] = {"at": old.get("at", at), "last": at, "failed": failed, "asks": asks, **({"note": note} if note else {})}
 
 
 def mark(chat_id: str, failed: bool = False) -> None:
@@ -237,18 +248,21 @@ async def notify(chat_id: str, title: str, answer: dict[str, Any], failed: bool 
     asked = spoerg.in_text(str(answer.get("content") or ""))
     asks = bool(asked) or (bool(steps) and steps[-1].get("kind") == "ask" and not steps[-1].get("qa"))
     at = int(answer.get("created_at") or time.time())
-    with _state() as data:
-        _add(data, chat_id, failed, asks, at)
-        first = _watched(data)
-    long_enough = planned or (answer.get("duration_ms") or 0) >= LONG_ENOUGH * 1000
-    if not (failed or asks or long_enough) or not available():
-        return
     text = first_line(answer.get("content", ""))
     if failed:
         text = f"Noget gik galt. {first_line(str(answer.get('content', '')).replace('⚠️', ''), 110)}".strip()
     elif asks:
         text = f"Venter på dit svar. {asked or text}".strip()
     message = {"title": first_line(title, 60) or "AI CLI Hub", "body": text or "Svaret er klar", "chat": chat_id}
+    worth_it = failed or asks or planned or (answer.get("duration_ms") or 0) >= LONG_ENOUGH * 1000
+    with _state() as data:
+        _add(data, chat_id, failed, asks, at, message if worth_it else None)
+        first = _watched(data)
+    if not worth_it:
+        return
+    _wake()
+    if not available():
+        return
     # Står samtalen fremme på en skærm, siger den til, når svaret er set. Er en skærm faldet ud, får den beskeden lidt senere.
     done: set[str] = set()
     while True:
@@ -272,6 +286,69 @@ async def notify(chat_id: str, title: str, answer: dict[str, Any], failed: bool 
         for err in (r for r in results if isinstance(r, Exception)):
             print(f"[AI-CLI-Hub] Beskeden kunne ikke sendes: {err}", flush=True)
         await asyncio.sleep(2)
+
+
+# --- iPhone-appen ---
+# Den kan ikke få web push. I stedet holder telefonen ét kald åbent, som får svar, når der er noget at fortælle.
+
+_waiting: dict[str, asyncio.Event] = {}  # én pr. enhed
+
+
+def _wake() -> None:
+    for event in _waiting.values():
+        event.set()
+
+
+def hang_up() -> None:
+    """Hubben skifter udgave. Telefonen ringer selv op igen til den nye."""
+    for device in list(_waiting):
+        _waiting.pop(device).set()
+
+
+def _notes_after(after: int) -> tuple[dict[str, Any], bool, bool]:
+    """Det, telefonen skal have nu, om nummeret var ukendt, og om en skærm er ved at vise noget, der så ikke gives besked om endnu."""
+    with _state() as data:
+        unseen, n = _unseen(data), data.get("n", 0)
+        if after < 0 or after > n:  # telefonen er ny her og begynder ved det nyeste
+            return {"cursor": n, "unread": unseen, "notices": []}, True, False
+        notes = [x["note"] for x in data.get("news", {}).values() if x.get("note", {}).get("n", 0) > after]
+        ready = sorted((dict(x) for x in notes if x["chat"] in unseen), key=lambda x: x["n"])
+        held = [x for x in notes if x["chat"] not in unseen]
+        cursor = n
+        if held and ready:  # det, der venter, får et nyt nummer, så det ikke springes over
+            for note in held:
+                data["n"] = note["n"] = data["n"] + 1
+        elif held:
+            cursor = min(x["n"] for x in held) - 1
+    return {"cursor": cursor, "unread": unseen, "notices": ready}, False, bool(held)
+
+
+async def _until_news(request: Request, device: str, after: int, hold: bool) -> AsyncIterator[str]:
+    end, mine = time.monotonic() + HOLD, asyncio.Event()
+    if hold:
+        if old := _waiting.get(device):
+            old.set()  # telefonen har skiftet net og ringet op igen
+        _waiting[device] = mine
+    try:
+        while True:
+            mine.clear()
+            try:  # er der logget ud imens, får telefonen ikke mere at vide
+                await asyncio.to_thread(get_current_user, request)
+            except HTTPException:
+                yield json.dumps({"stop": True})
+                return
+            answer, new_here, held = await asyncio.to_thread(_notes_after, after)
+            left = end - time.monotonic()
+            if new_here or answer["notices"] or not hold or left <= 0 or _waiting.get(device) is not mine:
+                yield json.dumps(answer, ensure_ascii=False)
+                return
+            # En skærm kan falde ud, og en ældre udgave af hubben kan være ved at gøre svar færdige. Ingen af dem siger til her.
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(mine.wait(), min(5 if held or handover.old_alive() else BEAT, left))
+            yield " "
+    finally:
+        if _waiting.get(device) is mine:
+            del _waiting[device]
 
 
 # Planlagte opgaver, der er i gang: skal der kun gives besked, hvis der er noget at sige, og gik det galt?
@@ -402,3 +479,13 @@ async def api_push_test(body: EndpointBody, _user: str = Depends(get_current_use
 @router.post("/api/push/seen")
 def api_push_seen(body: SeenBody, _user: str = Depends(get_current_user)):
     return {"unread": seen(body.device[:40], body.chat_id[:40], body.visible, body.upto)}
+
+
+@router.get("/api/push/wait")
+async def api_push_wait(request: Request, device: str, after: int = -1, hold: bool = True, _user: str = Depends(get_current_user)):
+    """Svarer, når der er noget nyt efter `after`. `cursor` i svaret er det næste `after`."""
+    device = device[:40]
+    if hold and device not in _waiting and len(_waiting) >= MAX_DEVICES:
+        raise HTTPException(status_code=503, detail="Der er allerede for mange telefoner, der venter")
+    return StreamingResponse(_until_news(request, device, after, hold), media_type="application/json",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})

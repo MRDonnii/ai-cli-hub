@@ -192,9 +192,19 @@
   const supported = window.isSecureContext && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
   let on = supported && store.get('aihub_push') === '1';
   let server = null, registration = null;
+  // I iPhone-appen kan siden ikke selv få beskeder. Appen henter og viser dem, og siden siger kun, hvad der er valgt.
+  const app = window.webkit?.messageHandlers?.aihubNotices;
+  let refused = false;
+  const tellApp = async (message) => {
+    const state = await app.postMessage(message);
+    [on, refused] = [state.on, state.refused];
+    store.set('aihub_push', on ? '1' : '');
+    paint();
+  };
 
   // Hvorfor beskeder ikke kan slås til her. Tom, når de kan.
   function hindrance() {
+    if (app) return refused ? 'Der er sagt nej til beskeder. Tillad dem i telefonens indstillinger under AI CLI Hub, og prøv igen.' : '';
     if (!window.isSecureContext) return 'Beskeder virker kun, når siden åbnes med en adresse, der begynder med https.';
     if (ios && !installed()) return 'Læg først siden på hjemmeskærmen: tryk på Del-knappen, og vælg "Føj til hjemmeskærm". Åbn den derfra, og slå beskeder til her. Det kræver iOS 16.4 eller nyere.';
     if (!supported) return 'Denne browser kan ikke modtage beskeder.';
@@ -246,6 +256,7 @@
     note.textContent = message ?? why;
   }
   async function turn(next) {
+    if (app) return tellApp({ turn: next }).catch(() => {});
     try {
       if (next) {
         // Spørgsmålet skal stilles direkte på trykket, ellers viser iPhone det ikke.
@@ -268,6 +279,7 @@
   }
   panel.querySelector('.push-choice').addEventListener('click', (e) => { const b = e.target.closest('[data-push]'); if (b && Boolean(b.dataset.push) !== on) turn(Boolean(b.dataset.push)); });
   panel.querySelector('.push-test').addEventListener('click', async () => {
+    if (app) return tellApp({ test: true }).catch(() => {});
     paint('Sender ...');
     try {
       await subscribe();
@@ -277,9 +289,10 @@
       paint(err.message);
     }
   });
+  if (app) panel.querySelector('.muted').append(' Er appen lukket længe, bestemmer iPhone, hvor hurtigt beskeden kommer. Har du også hubben som genvej på hjemmeskærmen, så slå kun beskeder til ét af stederne.');
   $('view-settings')?.prepend(panel);
   paint();
-  $('logout-btn')?.addEventListener('click', () => { if (on) turn(false); }, true);
+  $('logout-btn')?.addEventListener('click', () => { if (app) tellApp({ out: true }).catch(() => {}); else if (on) turn(false); }, true);
 
   // ==================== Hvad der er fremme på skærmen ====================
   // Der sendes ikke besked om en samtale, man sidder og ser på. Tallet på app-ikonet er de ulæste.
@@ -295,7 +308,11 @@
     told = now;
     toldAt = Date.now();
     api('/api/push/seen', { device, chat_id: chat, visible, upto }, { keepalive: true })
-      .then(({ unread }) => { if (on) (unread ? navigator.setAppBadge?.(unread) : navigator.clearAppBadge?.())?.catch(() => {}); })
+      .then(({ unread }) => {
+        // `busy`: der ventes på et svar lige nu. Det er her, appen første gang spørger, om den må give besked.
+        if (app) tellApp({ unread, busy: Boolean(busy) }).catch(() => {});
+        else if (on) (unread ? navigator.setAppBadge?.(unread) : navigator.clearAppBadge?.())?.catch(() => {});
+      })
       .catch(() => { told = ''; });
   }
   setInterval(report, 2000);

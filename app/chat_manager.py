@@ -150,6 +150,11 @@ def is_running(chat_id: str) -> bool:
     return chat_id in _RUNNING_PROCS or chat_id in _ACTIVE_RUNS or chat_id in handover.runs_elsewhere()
 
 
+def active_here() -> list[str]:
+    """Samtaler, denne udgave af hubben selv svarer i lige nu."""
+    return list(_ACTIVE_RUNS)
+
+
 async def stop_runs() -> None:
     """Når hubben lukkes: gem det, der er skrevet indtil nu. Den næste hub fortsætter arbejdet, ikke denne."""
     handover.leave()
@@ -880,6 +885,14 @@ def _preview(chat: dict[str, Any]) -> str:
     return ""
 
 
+def _asked(chat: dict[str, Any]) -> str:
+    """Det sidste, brugeren har bedt om. Vises ved dem, der arbejder på det."""
+    for m in reversed(chat.get("messages") or []):
+        if m.get("role") == "user" and (text := " ".join(plain_text.clean(str(m.get("content") or "")[:4000]).split())):
+            return text[:240]
+    return ""
+
+
 def _question(chat: dict[str, Any]) -> str:
     """Det spørgsmål, agenten sluttede med, og som brugeren ikke har svaret på endnu."""
     last = next(iter((chat.get("messages") or [])[-1:]), {})
@@ -977,6 +990,7 @@ def _list_rows() -> list[dict[str, Any]]:
                     "sids": [*(c.get("provider_sessions") or {}).values(), str(c.get("imported_uid") or "").rsplit(":", 1)[-1]],
                     "preview": _preview(c),
                     "question": _question(c),
+                    "asked": _asked(c),
                 })
         except Exception:
             continue
@@ -994,12 +1008,13 @@ def list_chats(archived: bool = False) -> list[dict[str, Any]]:
     for row in _list_rows():
         if row["deleted"] or (row["archived"] and not archived):
             continue
-        item = {k: v for k, v in row.items() if k not in ("sids", "deleted", "archived", "next")}
+        item = {k: v for k, v in row.items() if k not in ("sids", "deleted", "archived", "next", "asked")}
         run = _ACTIVE_RUNS.get(item["id"])
         there = next((s for s in row["sids"] if s in elsewhere), None)
         item["running"] = is_running(item["id"]) or bool(there)
-        # Et program, hubben ikke selv har startet, og derfor ikke kan stoppe.
-        item["outside"] = bool(there) and "sessionId" in elsewhere[there] and not is_running(item["id"])
+        # Et program, hubben ikke selv har startet, og derfor ikke kan stoppe. Den udgave, der kørte før en opdatering, er også hubben.
+        item["outside"] = bool(there) and "sessionId" in elsewhere[there] and not is_running(item["id"]) \
+            and item["id"] not in handover.runs_elsewhere() and item["id"] not in handover.behind()
         # Svaret er færdigt, men noget, det satte i gang, arbejder videre
         item["behind"] = 0 if item["running"] else behind.get(item["id"], 0)
         item["ask"] = spoerg.waiting(item["id"]) or handover.runs_elsewhere().get(item["id"], {}).get("ask")
@@ -1366,7 +1381,7 @@ def receive(chat_id: str, message_id: str | None, from_queue: bool, changes: dic
             return {}, "Arbejdet skal ikke fortsætte"
         if message_id:
             changes["received_ids"] = [*(fresh.get("received_ids") or []), message_id]
-        if from_queue:
+        if any(q["id"] == message_id for q in queue):  # også når den nye udgave af hubben sender den hertil fra køen
             changes["queue"] = [q for q in queue if q["id"] != message_id]
         if fresh.get("archived") and not again:
             changes["archived"] = 0

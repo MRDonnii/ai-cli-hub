@@ -42,7 +42,7 @@ class Helpers:
         name, given = str(blk.get("name") or ""), blk.get("input")
         step = flow.step(name, given)
         if mine:
-            mine["step"] = {"kind": step["kind"], "label": step["label"]}
+            mine.update(step={"kind": step["kind"], "label": step["label"]}, at=time.time())
         key = str(blk.get("id") or "")
         if step["kind"] == "agent" and key:
             model = str(given.get("model") or "") if isinstance(given, dict) else ""
@@ -50,7 +50,7 @@ class Helpers:
 
     def _end(self, blk: dict[str, Any], mine: dict[str, Any] | None) -> None:
         if mine:
-            mine["step"] = None
+            mine.update(step=None, at=time.time())
         key = str(blk.get("tool_use_id") or "")
         if key in self.at and not self.at[key]["bg"]:  # i baggrunden betyder svaret kun, at den er sat i gang
             self._keep(lambda h, gone=self.at[key]: h is not gone)
@@ -66,6 +66,7 @@ class Helpers:
         elif sub == "task_progress" and isinstance(ev.get("workflow_progress"), list):
             for h in self.list():
                 if h["task"] == task:
+                    h["about"] = str(ev.get("summary") or h["about"])[:flow.LABEL]
                     self._crew(h, ev["workflow_progress"])
         elif sub == "task_updated":
             patch = ev.get("patch") or {}
@@ -83,7 +84,7 @@ class Helpers:
 
     @staticmethod
     def _new(name: str) -> dict[str, Any]:
-        return {"name": name, "model": "", "task": "", "bg": False, "step": None, "since": time.time(), "parent": "", "crew": {}}
+        return {"name": name, "model": "", "task": "", "bg": False, "step": None, "at": time.time(), "about": "", "since": time.time(), "parent": "", "crew": {}}
 
     @staticmethod
     def _crew(h: dict[str, Any], told: list[Any]) -> None:
@@ -96,7 +97,8 @@ class Helpers:
                 h["crew"].pop(a.get("index"), None)
                 continue
             label = str(a.get("lastToolSummary") or "")[:flow.LABEL]
-            h["crew"][a.get("index")] = {"name": str(a.get("label") or "")[:flow.LABEL], "model": str(a.get("model") or ""), "since": start / 1000,
+            last = a.get("lastProgressAt")
+            h["crew"][a.get("index")] = {"at": (last if isinstance(last, (int, float)) else start) / 1000, "about": str(a.get("phaseTitle") or "")[:60], "name": str(a.get("label") or "")[:flow.LABEL], "model": str(a.get("model") or ""), "since": start / 1000,
                                          "step": {"kind": flow.kind_of(tool), "label": label or flow.step(tool)["label"]} if tool else None}
 
     def _stays(self, h: dict[str, Any]) -> bool:

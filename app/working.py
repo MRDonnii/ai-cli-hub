@@ -37,7 +37,7 @@ def _helpers(chat_id: str) -> list[dict[str, Any]]:
     for own, stop in ((RUN_HELPERS.get(chat_id), False), (live.helpers if live else None, True)):
         for h in own.list() if own else ():
             crew = list(h["crew"].values())
-            out.append({"kind": "helper", "name": h["name"], "model": h["model"], "since": h["since"], "step": h["step"],
+            out.append({"kind": "helper", "name": h["name"], "model": h["model"], "since": h["since"], "step": h["step"], "at": h["at"], "about": h["about"],
                         # Et hold tæller ikke selv med, når dets agenter står for sig
                         **({"lead": True, "step": None, "say": "Styrer 1 agent" if len(crew) == 1 else f"Styrer {len(crew)} agenter"} if crew else {}),
                         **({"task": h["task"]} if stop and h["task"] else {})})
@@ -159,7 +159,7 @@ def _build() -> list[dict[str, Any]]:
             first.pop("step", None)
             first.update(say=spoerg.WAIT, ask=True)
         if agents or c["queued"]:
-            out.append({"id": cid, "title": c["title"], "provider": c["provider"], "agents": agents, "queued": c["queued"], "next": row.get("next"),
+            out.append({"id": cid, "title": c["title"], "provider": c["provider"], "asked": row.get("asked", ""), "agents": agents, "queued": c["queued"], "next": row.get("next"),
                         # Et program, hubben ikke selv har startet, kan den heller ikke stoppe.
                         "outside": bool(c["outside"]), "stop": bool(agents) and not c["outside"] and (is_running(cid) or c["resume"] or bool(there) or bool(c.get("ask")) or any(a.get("task") for a in agents))})
     for sid, there in elsewhere.items():

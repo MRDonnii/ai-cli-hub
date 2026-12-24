@@ -239,5 +239,7 @@ HINT = (
     "så du skal ikke lede efter billedets adresse. Brug kun sider, du har fundet i søgningen, helst producentens eller en butiks side om netop den vare, aldrig en manual, en forside eller en oversigt, og højst 8. "
     "Skriv også links til kilderne og prisen, når du kender den. "
     "Er der en fil, brugeren skal hente, så link direkte til selve filen og ikke kun til siden om den, ét link pr. linje: [Mac med Apple-chip](https://…/app.dmg). Det bliver til en knap. "
-    "Tjek først, at linket virker. Nævn ikke denne oplysning."
+    "Tjek først, at linket virker. "
+    "Brugeren følger med i, hvem der arbejder på hvad. Giv derfor hver hjælper, hvert hold og hver kommando en kort beskrivelse på brugerens sprog i almindelige ord, "
+    "som siger, hvad der bliver lavet, f.eks. »Retter knappen til at hente filer«. Nævn ikke denne oplysning."
 )

@@ -10,6 +10,7 @@ import json
 import os
 import re
 import time
+from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -77,6 +78,11 @@ def follow(old: str) -> None:
     _client = httpx.AsyncClient(transport=httpx.AsyncHTTPTransport(uds=old), base_url="http://hub", timeout=httpx.Timeout(10, read=None)) if old else None
 
 
+def old_alive() -> bool:
+    """Gør en ældre udgave stadig svar færdige?"""
+    return _client is not None
+
+
 def still_running() -> str:
     """En udgave, der stadig gør svar færdige, efter at den, der tog over fra den, er gået ned. Vagten nævner den ikke."""
     import socket
@@ -124,6 +130,31 @@ async def first_answer(patience: float = 20) -> bool:
 async def watch() -> None:
     while await refresh() is not False:
         await asyncio.sleep(1)
+
+
+async def send(chat_id: str, body: dict[str, Any]) -> AsyncGenerator[str, None]:
+    """Sender en besked fra køen til den gamle udgave, der har samtalens agenter i gang. Giver ikke noget, når den er lukket."""
+    await refresh()  # er agenterne lige blevet færdige, svarer denne udgave selv om lidt
+    if not _client or chat_id not in _behind or chat_id in _elsewhere:
+        return
+    try:
+        async with _client.stream("POST", f"/api/chats/{quote(chat_id)}/message", json=body) as res:
+            if res.status_code != 200:
+                return
+            async for line in res.aiter_lines():
+                if line.startswith("data:"):
+                    yield line
+    except httpx.HTTPError as exc:  # beskeden har et nummer, så den bliver ikke læst to gange, når den sendes igen
+        print(f"[AI-CLI-Hub] Den forrige udgave tog ikke imod beskeden: {exc!r}", flush=True)
+
+
+async def taken(chat_id: str, message_id: str) -> None:
+    """Beder den gamle tage en sendt besked ud af køen. Fra 4.27.1 har den selv gjort det."""
+    if _client:
+        try:
+            await _client.delete(f"/api/chats/{quote(chat_id)}/queue/{quote(message_id)}")
+        except httpx.HTTPError:
+            pass  # beskeden er modtaget, så den bliver ikke læst igen
 
 
 class Relay:
@@ -214,8 +245,13 @@ class Private:
         if scope["type"] == "http" and scope["path"] == "/_handover/runs":
             from app import claude_live
             from app.chat_manager import get_active_runs_summary
-            working = {**dict.fromkeys(claude_live.at_work(), 0), **{cid: len(tasks) for cid, tasks in claude_live.background().items()}}
-            data = json.dumps({"runs": await asyncio.to_thread(get_active_runs_summary, False), "behind": working}).encode()
+
+            def working() -> dict[str, int]:
+                return {**dict.fromkeys(claude_live.at_work(), 0), **{cid: len(tasks) for cid, tasks in claude_live.background().items()}}
+
+            first = working()  # et svar kan blive færdigt imens. Samtalen må ikke se ledig ud, når dens agenter fortsætter
+            runs = await asyncio.to_thread(get_active_runs_summary, False)
+            data = json.dumps({"runs": runs, "behind": {**first, **working()}}).encode()
             await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"application/json")]})
             await send({"type": "http.response.body", "body": data})
             return

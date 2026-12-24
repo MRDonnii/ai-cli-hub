@@ -8,11 +8,12 @@ import time
 from typing import Any
 
 from app import claude_live, handover, raad, resume
-from app.chat_manager import CHAT_LOCK, cancel_and_wait, is_running, list_chats, load_chat, save_changes, slip_in
+from app.chat_manager import CHAT_LOCK, active_here, cancel_and_wait, is_running, list_chats, load_chat, save_changes, slip_in
 
 FIELDS = ("prompt", "provider", "model", "effort", "mode", "surface", "cwd", "skill_ids", "attachments", "spoken", "pick", "panel")
 MAX = 50
-_sending: dict[str, asyncio.Task[None]] = {}
+_sending: dict[str, asyncio.Task[None]] = {}  # på vej til agenten. Når svaret er i gang, er samtalen her ikke mere
+_tasks: set[asyncio.Task[None]] = set()
 _wake = asyncio.Event()
 _loop_task: asyncio.Task[None] | None = None
 
@@ -63,14 +64,16 @@ async def _slip(chat_id: str) -> None:
     if chat.get("deleted"):
         return
     for item in chat.get("queue") or []:
-        if claude_live.has(chat_id, item["id"]):
+        if claude_live.has(chat_id, item["id"]) or item["id"] in (chat.get("received_ids") or []):  # det sidste er selve spørgsmålet
             continue
         with CHAT_LOCK:  # læses igen: den kan være taget ud, rettet eller læst imens. Herfra til den er givet videre, sker der ikke andet
             chat = load_chat(chat_id) or {}
             line = chat.get("queue") or []
             now = next((q for q in line if q["id"] == item["id"]), None)
-            if not now or chat.get("deleted"):
+            if chat.get("deleted"):
                 return
+            if not now or item["id"] in (chat.get("received_ids") or []):
+                continue
             if not slip_in(chat, now):
                 return  # rækkefølgen må ikke ændres
             if not now.get("given"):
@@ -90,8 +93,7 @@ async def send_now(chat_id: str, message_id: str) -> bool:
     await (cancel_and_wait(chat_id) if ours else claude_live.stop_current(chat_id))
     if not handover.is_active() and chat_id in claude_live.at_work():
         # Den nye udgave venter på agenterne i baggrunden. Det er denne, der har dem, så den sender selv beskeden.
-        task = _sending[chat_id] = asyncio.create_task(_send(chat_id, item))
-        task.add_done_callback(lambda t: _done(chat_id, message_id, t))
+        _begin(chat_id, item)
         return True
     if not ours:
         chat = load_chat(chat_id) or {}
@@ -103,26 +105,43 @@ async def send_now(chat_id: str, message_id: str) -> bool:
     return True
 
 
+def _begin(chat_id: str, item: dict[str, Any]) -> None:
+    task = _sending[chat_id] = asyncio.create_task(_send(chat_id, item))
+    _tasks.add(task)
+    task.add_done_callback(lambda t: _done(chat_id, item["id"], t))
+
+
 async def _send(chat_id: str, item: dict[str, Any]) -> None:
     if item.get("resume"):
         return await resume.run(chat_id, item["resume"])
     started = False
     refused = ""
-    async for chunk in raad.turn(chat_id, item["prompt"], message_id=item["id"], from_queue=True, **{
-        k: item.get(k) for k in FIELDS if k != "prompt"
-    }):
+    if there := chat_id in handover.behind():  # agenterne er hos den gamle udgave, så det er den, der skal svare
+        chunks = handover.send(chat_id, {"prompt": item["prompt"], "message_id": item["id"], **{k: item[k] for k in FIELDS if item.get(k) is not None}})
+    else:
+        chunks = raad.turn(chat_id, item["prompt"], message_id=item["id"], from_queue=True, **{k: item.get(k) for k in FIELDS if k != "prompt"})
+    async for chunk in chunks:
         if started:
             continue  # svaret laves færdigt af sig selv, og siden følger det direkte
         event = json.loads(chunk.strip()[5:])
         if event.get("type") == "error" and event.get("code") in ("busy", "gone"):
-            return  # den bliver i køen. Er samtalen slettet, sendes den først, hvis den hentes frem
+            break  # den bliver i køen. Er samtalen slettet, sendes den først, hvis den hentes frem
         if event.get("type") == "error" and event.get("code") == "refused":
             refused = str(event.get("message") or "Den blev afvist")
             break
         started = True
-        take(chat_id, item["id"])
+        if there:  # kun én udgave må skrive i samtalen, mens der svares
+            await handover.taken(chat_id, item["id"])
+        else:
+            take(chat_id, item["id"])
+        # Svaret er i gang. Det, der skrives nu, skal kunne gives videre undervejs.
+        if _sending.get(chat_id) is asyncio.current_task():
+            del _sending[chat_id]
+        _wake.set()
     if refused:
         take_error(chat_id, item["id"], refused)
+    elif there and not started:
+        await asyncio.sleep(1.5)  # så den gamle ikke spørges hele tiden
 
 
 def _ready(chat_id: str, busy: dict[str, Any]) -> dict[str, Any] | None:
@@ -141,7 +160,7 @@ def _ready(chat_id: str, busy: dict[str, Any]) -> dict[str, Any] | None:
     item = line[0]
     if item.get("error"):
         return None
-    if chat_id in handover.behind() or (not item.get("now") and busy_in_app(chat, busy)):  # den gamle udgaves agenter er ikke færdige
+    if chat_id not in handover.behind() and not item.get("now") and busy_in_app(chat, busy):
         return None
     return item
 
@@ -163,9 +182,13 @@ async def _loop() -> None:
             resume.beat()
         except OSError:
             pass
-        if not handover.is_active() or handover.resting():
+        if handover.resting():
             continue
         try:
+            if not handover.is_active():  # den nye udgave sender køen, men det er her, svaret er i gang
+                for chat_id in active_here():
+                    await _slip(chat_id)
+                continue
             waiting = [c["id"] for c in await asyncio.to_thread(list_chats, archived=True) if (c.get("queued") or c.get("resume")) and c["id"] not in _sending]
             busy = await asyncio.to_thread(claude_live.working_elsewhere) if waiting else {}
             for chat_id in waiting:
@@ -174,15 +197,16 @@ async def _loop() -> None:
                     continue
                 item = await asyncio.to_thread(_ready, chat_id, busy)
                 if item:
-                    task = _sending[chat_id] = asyncio.create_task(_send(chat_id, item))
-                    task.add_done_callback(lambda t, c=chat_id, i=item["id"]: _done(c, i, t))
+                    _begin(chat_id, item)
         except Exception as exc:
             print(f"[AI-CLI-Hub] Køen kunne ikke sendes: {exc}", flush=True)
             await asyncio.sleep(3)
 
 
 def _done(chat_id: str, item_id: str, task: asyncio.Task[None]) -> None:
-    _sending.pop(chat_id, None)
+    _tasks.discard(task)
+    if _sending.get(chat_id) is task:
+        del _sending[chat_id]
     if not task.cancelled() and task.exception():
         print(f"[AI-CLI-Hub] En besked i kø kunne ikke sendes: {task.exception()}", flush=True)
         take_error(chat_id, item_id, str(task.exception()))

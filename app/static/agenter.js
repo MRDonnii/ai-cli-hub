@@ -104,18 +104,19 @@
   };
   function who(a, chat) {
     const model = modelName(a.provider || chat.provider, a.model);
-    if (a.kind === 'helper') return [a.lead ? 'Hold' : 'Hjælper', model];
+    if (a.kind === 'helper') return [a.name || (a.lead ? 'Hold' : 'Hjælper'), a.lead ? 'Hold' : model];
     const agent = ui.agentName(a.provider);
     return a.role ? [a.role, agent] : [agent, model];
   }
   function doing(a) {
     if (a.wait) return 'Venter på sin tur';
-    const now = a.step ? story.now(a.step) : a.say || 'Tænker';
-    return a.kind === 'helper' && a.name ? `${a.name}: ${now[0].toLowerCase()}${now.slice(1)}` : now;
+    if (a.lead) return [a.about, a.say].filter(Boolean).join(' · ');
+    const now = a.step ? story.now(a.step) : a.say || 'Tænker', quiet = a.at ? Date.now() / 1000 + skew - a.at : 0;
+    return quiet < 120 ? now : `${now} · i ${long(a.at)}`; // så man kan se, om den er i gang med noget langt
   }
-  function since(a) {
-    if (!a.since) return '';
-    const s = Math.max(0, Math.round(Date.now() / 1000 + skew - a.since)), m = Math.floor(s / 60);
+  const since = (a) => (a.since ? long(a.since) : '');
+  function long(from) {
+    const s = Math.max(0, Math.round(Date.now() / 1000 + skew - from)), m = Math.floor(s / 60);
     return s < 60 ? `${s} sek.` : m < 60 ? `${m} min.` : `${Math.floor(m / 60)} t. ${m % 60} min.`;
   }
   function openChat(id) {
@@ -145,7 +146,7 @@
     const title = chat.title && chat.title !== 'Ny opgave' ? chat.title : 'Ny samtale';
     const name = el(chat.id ? 'button' : 'span', 'ag-name', title);
     if (chat.id) { name.type = 'button'; name.title = title; }
-    const node = el('section', 'ag-card', el('div', 'ag-head', name, chat.stop ? stop(`Stop: ${title}`, chat) : null),
+    const node = el('section', 'ag-card', el('div', 'ag-head', name, chat.stop ? stop(`Stop: ${title}`, chat) : null), el('p', 'ag-asked', ''),
       ...chat.agents.map((a) => line(a, chat)), el('p', 'ag-note', ''), el('p', 'ag-note', ''));
     // Hele kortet kan trykkes på. Navnet er knappen for tastatur og skærmlæser.
     if (chat.id) { node.classList.add('tap'); node.addEventListener('click', (e) => { if (!e.target.closest('.ag-stop')) openChat(chat.id); }); }
@@ -164,6 +165,9 @@
     node.classList.toggle('here', Boolean(chat.id) && chat.id === S.activeChatId && !ui.phone.matches);
     node.querySelectorAll('.ag-line').forEach((l, i) => fillLine(l, chat.agents[i], chat));
     const [out, queue] = node.querySelectorAll('.ag-note');
+    const asked = node.querySelector('.ag-asked');
+    setText(asked, chat.asked && chat.asked !== chat.title ? `Opgaven: ${chat.asked}` : '');
+    asked.title = chat.asked || '';
     const q = chat.queued, text = chat.next?.text;
     setText(out, chat.outside && chat.agents.length ? 'Kører uden for hubben og kan kun stoppes dér' : '');
     setText(queue, !q ? '' : `${chat.next?.error ? 'Kunne ikke sendes' : q === 1 ? '1 besked i kø' : `${q} beskeder i kø`}${text ? `: ${text}` : ''}`);

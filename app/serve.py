@@ -127,6 +127,7 @@ class Hub:
             self.public.close_door()
             self.closed.append(self.public)
             self.public = None
+        self.main.push.hang_up()
         self.spawn(self.main.claude_live.close_idle())
         self.tell("retired")
 
