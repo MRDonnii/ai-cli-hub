@@ -1,5 +1,15 @@
 {
 "tekster": {
+"Hubben må ikke bruge mere end det.": "The hub may not use more than that.",
+"Hubben har selv valgt grænsen ud fra, hvor stor serveren er.": "The hub chose the limit itself, based on the size of the server.",
+"Er der ved at være fyldt, rydder hubben op, venter med nye opgaver og stopper til sidst det, der bruger mest. Dine svar og testmaskiner bliver aldrig stoppet.": "When it is nearly full, the hub cleans up, holds back new tasks and finally stops what uses the most. Your answers and test machines are never stopped.",
+"Agenter": "Agents",
+"Det bruger mest": "What uses the most",
+"Hele serveren": "The whole server",
+"Ledig hukommelse": "Free memory",
+"Det gjorde hubben senest": "What the hub did most recently",
+"Venter på plads i hukommelsen": "Waiting for room in memory",
+"Hukommelsen er næsten brugt op, så testmaskinen kan ikke tændes lige nu. Vent lidt, eller sluk noget andet først.": "The memory is almost used up, so the test machine can't be turned on right now. Wait a moment, or turn something else off first.",
 "Prøv igen": "Try again",
 "Indlæser": "Loading",
 "Luk menu": "Close menu",
@@ -2592,6 +2602,7 @@
 "Afbryd eller fortsæt": "Interrupt or continue"
 },
 "moenstre": {
+"Der er ikke nok ledig hukommelse lige nu. Testmaskinen skal bruge {navn} GB, og der er kun plads til {navn} GB. Resten skal være til hubben og serveren.": "There isn't enough free memory right now. The test machine needs {navn} GB, and there is only room for {navn} GB. The rest must be left for the hub and the server.",
 "{navn} fandt det ikke, så {navn2} prøver nu": "{navn} did not find it, so {navn2} is trying now",
 "{navn} fandt det ikke og prøver nu mere grundigt": "{navn} did not find it and is now trying more thoroughly",
 "{navn} fandt det ikke, og de større modeller har ikke mere forbrug lige nu": "{navn} did not find it, and the larger models have no usage left right now",
@@ -3149,7 +3160,6 @@
 "Den kan ikke flytte ind i hubben, for dens disk ligger i {navn}, og den mappe kan hubben ikke se.": "It can't move into the hub, because its disk is in {navn}, and the hub can't see that folder.",
 "{navn} kunne ikke hentes. Har serveren adgang til internettet?": "{navn} couldn't be downloaded. Does the server have access to the internet?",
 "Microsofts liste har ikke Windows på det valgte sprog. {navn}": "Microsoft's list doesn't have Windows in the chosen language. {navn}",
-"Der er ikke nok ledig hukommelse lige nu. Den skal bruge {navn} GB, og hubben skal have {navn} GB i overskud. Der er {navn} GB ledig.": "There isn't enough free memory right now. It needs {navn} GB, and the hub must have {navn} GB to spare. There is {navn} GB free.",
 "Den hentede Windows passer ikke med Microsofts liste, så den bruges ikke. {navn}": "The downloaded Windows doesn't match Microsoft's list, so it is not used. {navn}",
 "så den er stadig tændt. Den slukker selv, når den ikke har været brugt i {navn}.": "so it is still on. It shuts down on its own when it hasn't been used for {navn}.",
 "Henter {system}": "Downloading {system}",

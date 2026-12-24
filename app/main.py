@@ -80,7 +80,7 @@ from app.chat_manager import (
     update_chat_settings,
     upsert_chat_project,
 )
-from app import account_names, accounts, advisor, app_projects, backup, branch, browser_link, changes, chat_manager, claude_live, downloads, filer, gallery, guests, handover, links, listen, machines_api, media, ollama_manager, pictures, prefs, push, putaway, raad, rooms_api, search, since, speech, spoerg, sprog, styring, tailscale_manager, vms, waiting, welcome, working
+from app import account_names, accounts, advisor, app_projects, backup, branch, browser_link, changes, chat_manager, claude_live, downloads, filer, gallery, guests, handover, links, listen, machines_api, media, ollama_manager, pictures, prefs, push, putaway, raad, ram_guard, rooms, rooms_api, search, since, speech, spoerg, sprog, styring, tailscale_manager, vms, waiting, welcome, working
 from app.companion_manager import (
     close_logged_out,
     handle_companion_message,
@@ -180,6 +180,21 @@ def prepare() -> None:
     ensure_auth_initialized()
 
 
+def _watch_memory() -> None:
+    loop = asyncio.get_running_loop()
+
+    def tidy() -> None:
+        asyncio.run_coroutine_threadsafe(claude_live.close_spare(), loop)
+        if ram_guard.supervised:
+            asyncio.run_coroutine_threadsafe(asyncio.to_thread(rooms.close_unused), loop)
+
+    def twice(event: dict[str, Any]) -> None:
+        title = (load_chat(event["chat"]) or {}).get("title") if event["chat"] else ""
+        asyncio.run_coroutine_threadsafe(push.tell(title or "AI CLI Hub", sprog.pick("Det er sket to gange: ", "This has happened twice: ") + ram_guard.text(event)), loop)
+
+    ram_guard.start(handover.is_active, tidy, twice)
+
+
 async def start_background(first: bool = True) -> None:
     """Alt det, kun den aktive udgave må gøre. `first`: containeren er lige startet."""
     sprog.begin()  # først her: under en opdatering skriver den gamle udgave stadig i de samme indstillinger
@@ -191,6 +206,7 @@ async def start_background(first: bool = True) -> None:
     app.state.guest_task = asyncio.create_task(guests.sweep())
     tailscale_manager.start()
     claude_live.start()
+    _watch_memory()
     try:
         await asyncio.to_thread(styring.offer_commands)
     except OSError as exc:
@@ -723,6 +739,13 @@ async def system_info(request: Request, _user: str = Depends(get_current_user)):
     return stats
 
 
+@app.get("/api/memory")
+def memory_info(request: Request, _user: str = Depends(get_current_user)):
+    if guests.current(request):
+        raise HTTPException(status_code=403, detail="Kun hubbens ejer")
+    return ram_guard.status()
+
+
 # --- CLIs & Updates ---
 
 @app.get("/api/clis")
@@ -966,7 +989,7 @@ async def api_chats_list(request: Request, have: str = "", _user: str = Depends(
     chats = guests.may_see(request, prefs.decorate(await asyncio.to_thread(list_chats)))
     sig = hashlib.md5(json.dumps(chats).encode()).hexdigest()
     # Har siden allerede listen, sendes den ikke igen. Der spørges hvert halvandet sekund.
-    busy = {} if guests.current(request) else {"working": await asyncio.to_thread(working.count), "at_work": working.by_chat()}
+    busy = {} if guests.current(request) else {"working": await asyncio.to_thread(working.count), "at_work": working.by_chat(), "memory": ram_guard.notice()}
     return {"chats": None if have == sig else chats, "sig": sig, "version": APP_VERSION, "prefs": prefs.rev(), **busy}
 
 

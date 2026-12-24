@@ -308,7 +308,9 @@
   .shell .app-shell { position:fixed; left:0; right:0; top:var(--app-top, 0px); height:var(--app-h, 100dvh); }
   .shell .app-shell .sidebar { height:var(--app-h, 100dvh); bottom:auto; }
   .shell .app-shell .main { height:var(--app-h, 100dvh); }
-  .shell .chat-messages { overscroll-behavior:contain; }
+  .shell :is(.chat-messages, .chat-textarea) { overscroll-behavior:contain; }
+  /* Med tastaturet fremme ville et træk her skubbe hele skærmen. Trykket virker stadig. */
+  .shell.kbd :is(.chat-composer-wrap, .chat-textarea:placeholder-shown, .topbar, .chat-controls) { touch-action:none; }
   .shell.kbd .chat-composer-wrap { padding-bottom:8px; }
 }
 /* Smal telefon, når man skriver videre midt i et svar: mikrofonen skal være der, så modellens navn må vente */

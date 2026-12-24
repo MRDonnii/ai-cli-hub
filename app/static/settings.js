@@ -9,7 +9,7 @@
     ['Konti og kvote', [['usage', 'Forbrug', 'meter'], ['accounts', 'Konti', 'key'], ['models', 'Egne modeller', 'chip']]],
     ['Appen', [['look', 'Udseende', 'look'], ['push', 'Beskeder', 'bell'], ['appsync', 'Samtaler i Claude-appen', 'chat'], ['advisor', 'Rådgiver', 'share'], ['voice', 'Stemme', 'mic']]],
     ['Maskiner og adgang', [['machines', 'Maskiner', 'machines'], ['vmidle', 'Sluk testmaskiner efter', 'clock', () => window.__vmIdle.edit()], ['control', 'Styr din computer', 'screen', () => window.__styring.open()], ['browser', 'Browser', 'screen'], ['remote', 'Remote Control', 'remote'], ['access', 'Adgang udefra', 'globe']]],
-    ['Hubben', [['updates', 'Opdateringer', 'updates'], ['backup', 'Sikkerhedskopi', 'save'], ['about', 'Om', 'info']]],
+    ['Hubben', [['updates', 'Opdateringer', 'updates'], ['backup', 'Sikkerhedskopi', 'save'], ['memory', 'Hukommelse', 'chip'], ['about', 'Om', 'info']]],
   ];
   const rows = {};
   const avatar = el('span', 'u-avatar');
@@ -56,6 +56,7 @@
     api('/api/tailscale/status').then((d) => ui.setValue('access', d.state === 'Running' ? 'Forbundet' : 'Fra')).catch(() => {});
     api('/api/machines').then((d) => ui.setValue('machines', String(d.machines?.length || 'Ingen'))).catch(() => {});
     window.__vmIdle.load().catch(() => {});
+    loadMemory().catch(() => {});
     loadRemote().catch(() => {});
   }
   window.addEventListener('aihub-tema', () => ui.setValue('look', { auto: 'Automatisk', light: 'Lys', dark: 'Mørk' }[window.aihubTema?.get()] || ''));
@@ -725,6 +726,38 @@
   if (oldApp) window.addEventListener('aihub-login', () => later(lookForNewApp, 3000), { once: true });
   const appRows = () => (app ? group('Appen på denne computer', [row({ icon: 'info', title: 'Version', value: app.version }), row({ icon: 'updates', title: 'Søg efter opdatering', arrow: false, run: () => app.check() })], 'Appen søger også selv og siger til, når der er en ny.')
     : canRenew ? group('Appen på denne computer', [row({ icon: 'updates', title: 'Hent appen en sidste gang', sub: 'Derefter opdaterer den sig selv', run: renewApp })]) : null);
+
+  // --- Hukommelse ---
+  const gb = (n) => String(n).replace('.', ',');
+  const PARTS = [['agent', 'Agenter'], ['tool', 'Værktøjer'], ['machine', 'Testmaskiner'], ['room', 'Prøverum'], ['hub', 'Hubben'], ['other', 'Andet']];
+  async function loadMemory() {
+    if (window.__me?.guest) return;
+    const m = await api('/api/memory');
+    const used = `${gb(m.used)} af ${gb(m.limit)} GB`;
+    const full = 100 * m.used / m.limit;
+    ui.setValue('memory', used, m.level >= 2 ? 'warn' : '');
+    if (!$('view-memory').classList.contains('active')) return;
+    const parts = PARTS.map(([id, name]) => [name, m.parts[id] || 0]).filter(([, n]) => n >= 0.1).sort((a, b) => b[1] - a[1]);
+    ui.draw($('memory-box'), m, () => [
+      group('', [row({ title: 'Hukommelse', value: used, bar: ui.bar(full, full >= 95 ? 'crit' : full >= 85 ? 'warn' : '') })],
+        m.fixed ? 'Hubben må ikke bruge mere end det.' : 'Hubben har selv valgt grænsen ud fra, hvor stor serveren er.'),
+      group('Det bruger mest', parts.map(([title, n]) => row({ title, value: `${gb(n)} GB` }))),
+      group('Hele serveren', [row({ title: 'Ledig hukommelse', value: `${gb(m.server.free)} af ${gb(m.server.total)} GB` })]),
+      m.events.length && group('Det gjorde hubben senest', m.events.map((e) => row({ title: ui.when(new Date(e.at * 1000)), sub: e.text, wrap: true }))),
+      note('Er der ved at være fyldt, rydder hubben op, venter med nye opgaver og stopper til sidst det, der bruger mest. Dine svar og testmaskiner bliver aldrig stoppet.', 'soft'),
+    ].filter(Boolean));
+  }
+  ui.onView('memory', () => loadMemory().catch(() => {}));
+  setInterval(() => { if (!document.hidden && $('view-memory').classList.contains('active')) loadMemory().catch(() => {}); }, 5000);
+  // Kun når hubben har grebet ind, og kun én gang på hver enhed
+  window.__memoryNotice = (n) => {
+    if (!n) return;
+    let seen = 0;
+    try { seen = Number(localStorage.getItem('aihub_memory')) || 0; } catch {}
+    if (n.at <= seen) return;
+    try { localStorage.setItem('aihub_memory', n.at); } catch { return; }
+    ui.toast(n.text, false, 'Vis', () => ui.open('memory'));
+  };
 
   // --- Om ---
   function paintAbout() {

@@ -24,6 +24,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from app import ram_guard
+
 ROOT = Path(os.environ.get("AI_HUB_ROOMS_DIR", "/tmp/proeverum"))
 STORE = Path(os.environ.get("AI_HUB_DATA_DIR", "/data")) / "proeverum"  # browserne. Overlever en opdatering
 MARK = "AI_HUB_PROEVERUM"  # rummets mappe. Står i miljøet hos alt, der kører i rummet, så det kan findes, også hvis vogteren er død
@@ -52,7 +54,7 @@ class RoomError(RuntimeError):
 def _stat(pid: int) -> list[str]:
     """Felterne efter programmets navn: [tilstand, forælder, …]. Tom, når processen er væk."""
     try:
-        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return Path(f"/proc/{pid}/stat").read_text(errors="replace").rsplit(")", 1)[1].split()
     except (OSError, IndexError):
         return []
 
@@ -339,14 +341,19 @@ def list_rooms() -> list[dict[str, Any]]:
     return sorted(found, key=lambda r: r["since"])
 
 
-def stop(name: str) -> bool:
-    """Lukker rummet og venter, til det er væk."""
+def stop(name: str, why: str = "") -> bool:
+    """Lukker rummet og venter, til det er væk. `why` er det, agenten får at vide."""
     room = _read(name)
     if not _lives(room.get("keeper")):
         sweep()
         if (ROOT / name).exists():
             raise RoomError("Rummet er ved at starte. Prøv igen om lidt.")
         return False
+    if why:
+        try:
+            (_room(name) / "hvorfor").write_text(why, encoding="utf-8")
+        except OSError:
+            pass
     _signal([room["keeper"][0]], signal.SIGTERM)
     for _ in range(150):
         if not _lives(room["keeper"]):
@@ -355,9 +362,27 @@ def stop(name: str) -> bool:
     raise RoomError("Rummet lukkede ikke. Prøv igen.")
 
 
+def close_unused() -> None:
+    """Hukommelsen er ved at slippe op: luk de rum, hvor programmet er færdigt. Et rum, der arbejder, passer selv sin tid."""
+    for room in list_rooms():
+        try:
+            if room["state"] == "done" and not _used(room["ports"]) and not any(_stat(int(f.name[5:])) for f in (ROOT / room["name"]).glob("koer-*")):
+                stop(room["name"], "programmet var færdigt, og hukommelsen var ved at slippe op")
+        except (RoomError, OSError, ValueError):
+            continue
+
+
 def _place(kind: str, count: int) -> tuple[int, int]:
     """Venter på en ledig plads. Den slippes af sig selv, når den, der har den, er væk."""
     end, told = time.monotonic() + QUEUE_S, False
+    while ram_guard.level() >= 2:
+        if not told:
+            told = True
+            print("Der er ikke meget hukommelse tilbage. Venter på plads …", file=sys.stderr, flush=True)
+        if time.monotonic() > end:
+            raise RoomError("Hukommelsen er næsten brugt op, så der kan ikke startes en prøve lige nu. Luk det, du ikke bruger, og prøv igen senere.")
+        time.sleep(1)
+    told = False
     while True:
         for i in range(count):
             fd = os.open(_root() / ".plads" / f"{kind}-{i}", os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
@@ -490,8 +515,15 @@ def _hold() -> None:
     room = json.loads(sys.stdin.buffer.read())
     folder = ROOT / room["name"]
     why: list[str] = []
+
+    def told(*_: Any) -> None:
+        try:
+            why.append((folder / "hvorfor").read_text(encoding="utf-8") or "det blev stoppet")
+        except OSError:
+            why.append("det blev stoppet")
+
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        signal.signal(sig, lambda *_: why.append("det blev stoppet"))
+        signal.signal(sig, told)
     _adopt()
     try:
         _keep(room, folder, why)

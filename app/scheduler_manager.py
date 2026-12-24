@@ -14,8 +14,8 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterator
 
-from app import claude_live, filer, handover, push, sprog
-from app.chat_manager import create_chat, is_running, load_chat, save_changes, stream_chat_turn
+from app import claude_live, filer, handover, push, ram_guard, sprog
+from app.chat_manager import active_here, create_chat, is_running, load_chat, save_changes, stream_chat_turn
 from app.cli_manager import start_cli_update
 
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
@@ -332,7 +332,7 @@ async def tick(now: float | None = None) -> None:
                 continue
             if _at_work(t) and t.get("repeat") != "once":
                 _change(t["id"], slot=int(now))  # den forrige er ikke færdig: vent til næste gang
-            elif not _at_work(t) and not _taken(t):
+            elif not _at_work(t) and not _taken(t) and ram_guard.may_begin(bool(_running or active_here())):  # ellers prøves den igen om lidt
                 today = datetime.fromtimestamp(now).strftime("%Y-%m-%d")
                 _start(t, slot=int(now), last_run_date=today, enabled=t.get("repeat") != "once")
         except Exception as exc:

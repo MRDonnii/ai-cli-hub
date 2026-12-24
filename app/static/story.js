@@ -381,7 +381,18 @@
   function setHtml(el, html) {
     if (el.__html === html) return;
     el.__html = html;
+    const opened = folds(el);
     if (el.firstChild) morph(el, parse(html)); else el.innerHTML = html;
+    opened();
+  }
+
+  // Trin, man har foldet ud, bliver ved med at være det, når de flytter plads: først hedder de live.3, så live.old.f3 og til sidst a7.f3.
+  function folds(el) {
+    const name = (n) => `${n.dataset.k.replace(/^[^.]+\.(old\.)?f?/, '')} ${(n.matches('.wk-step') ? n : n.querySelector('.wk-step') || n).querySelector('.wk-txt')?.textContent}`;
+    const open = new Set([...el.querySelectorAll('details[open][data-k]')].map(name));
+    return () => {
+      if (open.size) for (const n of el.querySelectorAll('details[data-k]:not([open])')) if (open.has(name(n))) { n.open = true; n.getAnimations({ subtree: true }).forEach((a) => a.finish()); }
+    };
   }
 
   // --- Rulning. Man følger med det nyeste, til man selv ruller op. Så står teksten helt stille ---
@@ -527,7 +538,8 @@
       live.dataset.key = done.key;
       live.removeAttribute('id');
       live.__run = live.__html = null;
-      opened = window.__code.keep(live);
+      const code = window.__code.keep(live), steps = folds(live);
+      opened = () => { code(); steps(); };
       live.replaceChildren();
     }
     const keys = new Set(list.map((r) => r.key));
@@ -596,6 +608,7 @@
   }
   function syncLive(el, run) {
     const { old, rest, cut } = liveItems(run.parts || [], 'live');
+    const opened = folds(el);
     setHtml(el.querySelector('.live-old'), old);
     setHtml(el.querySelector('.live-panel'), window.__raad?.lines(run.panel) || '');
     const list = el.querySelector('.live-parts');
@@ -615,6 +628,7 @@
       if (text) typing(node, warnings(p.text, true).filter(Boolean).join('\n\n'), i === rest.length - 1 && !run.instant);
       else setHtml(node, itemHtml(p, `live.${at}`, true));
     });
+    opened();
     run.instant = false;
     const st = el.querySelector('#live-status');
     const words = doing(run);

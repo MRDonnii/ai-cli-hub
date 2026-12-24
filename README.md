@@ -82,6 +82,12 @@ To build locally instead of pulling from `ghcr.io`, run `docker build -t ai-cli-
 
 Keep `--stop-timeout 100` (Unraid: put it in **Extra Parameters**). Docker otherwise kills the container after 10 seconds, before the agents have signed off, and Claude may then refuse to start them again for a while. Test machines inside the hub also need the time to turn off. Without them the hub still stops in seconds. `--init` is not needed: the image has its own `tini`.
 
+### Memory
+
+The hub itself needs about 0.5 GB, and each open agent a few hundred MB more. What the agents start (tests, builds, data jobs) can use any amount. The hub watches this: it cleans up when memory gets tight, holds back new tasks, and stops a program that is about to use up the server's memory. The agent is told why. See **Settings → Memory** (*Hukommelse*).
+
+Set a hard limit too, so nothing else on the server can be hit: `--memory 8g --memory-swap 8g` with `docker run` (Unraid: in **Extra Parameters**), or `mem_limit` in `docker-compose.yml`. 8 GB suits a server with 32 GB. Test machines count, so add their memory. On a running hub, without a restart: `docker update --memory 8g --memory-swap 8g ai-cli-hub`. If you cannot set a limit on the container, put `AI_HUB_MEMORY_GB=8` in `.env`, and the hub keeps to it on its own.
+
 ## Images and diagrams
 
 Under each answer you get small previews of everything visual: image files, images made by ChatGPT or Gemini, Mermaid diagrams, SVG drawings, HTML pages and PDF files. Click one to see it full screen, step through them, view the code or download it. HTML pages run in a sandbox that cannot reach the hub or send anything out.

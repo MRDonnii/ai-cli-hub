@@ -378,8 +378,16 @@
     pillDot.classList.toggle('done', !busy.length);
     if (show && pill.hidden) move(pill, [{ opacity: 0, translate: '0 -6px' }, { opacity: 1, translate: '0 0' }]);
     pill.hidden = !show;
-    document.documentElement.classList.toggle('husk-busy', show);
+    pillRoom();
     if (sheet) fillCard(chats);
+  }
+
+  // Pillen skal have plads over samtalens første linje. Den plads må ikke skubbe til det, man læser længere nede.
+  function pillRoom() {
+    const root = document.documentElement, show = !pill.hidden, story = window.__story;
+    if (root.classList.contains('husk-busy') === show || story.later('pille', pillRoom)) return;
+    const row = $('chat-messages').lastElementChild, change = () => root.classList.toggle('husk-busy', show);
+    if (row) story.steady(row, change); else change();
   }
 
   let sheet = null;

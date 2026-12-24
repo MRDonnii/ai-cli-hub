@@ -866,9 +866,64 @@
     // gjort lige så høj som skærmen i shell.css, så iPhone retter højden. Til det sker, bruges det tomme stykke som
     // luft under skrivefeltet (--short). Med tastaturet fremme følges det synlige udsnit.
     const page = document.documentElement;
+    // Med tastaturet fremme kan iPhone skubbe hele skærmen. Flyttes appen med, mens det sker, er den altid lidt bagefter,
+    // og skrivefeltet ryster. Derfor følges der kun med, mens tastaturet kommer frem. Bagefter bliver skærmen lagt på plads, når den står stille.
+    let finger = false, came = 0, moved = -1e4, resting = 0, back = 0;
+    const send = (m) => fetch('/api/display', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(m) }).catch(() => {});
+    function pushed() {
+      const now = performance.now(), vv = window.visualViewport;
+      // Efter tastaturet kan iPhone mangle et lille stykke af skærmen, som også kan skubbes
+      if (!phone.matches || vv.scale > 1.01 || (!page.classList.contains('kbd') && window.innerHeight - vv.height <= 1) || (!finger && now - came < 800)) return false;
+      moved = now;
+      rest();
+      return true;
+    }
+    function rest() {
+      clearTimeout(resting);
+      resting = setTimeout(() => {
+        const off = Math.round(window.visualViewport.offsetTop);
+        if (finger && performance.now() - moved < 1500) rest(); // et slip kan blive væk, hvis beskeden under fingeren tegnes om
+        else if (off && !back) { back = off; page.style.setProperty('--app-top', '0px'); window.scrollTo(0, 0); rest(); } // iPhone er lidt om det
+        else {
+          if (back && navigator.standalone && !send.done) { send.done = true; send({ pushed: back, left: off }); }
+          back = 0;
+          fitApp();
+        }
+      }, 150);
+    }
+    // Trækkes der i noget, der ikke kan rulle, ville det skubbe skærmen. Det, der ruller, holder selv igen (overscroll-behavior), også i enderne.
+    const rolls = (n) => {
+      for (; n && n !== document.body; n = n.parentElement) {
+        const look = getComputedStyle(n);
+        if ((n.scrollHeight > n.clientHeight + 1 && /auto|scroll/.test(look.overflowY)) || (n.scrollWidth > n.clientWidth + 1 && /auto|scroll/.test(look.overflowX))) return true;
+      }
+      return false;
+    };
+    let from = null;
+    document.addEventListener('touchstart', (e) => { finger = true; from = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY, at: e.timeStamp } : null; }, { passive: true, capture: true });
+    const lifted = (e) => { finger = e.touches.length > 0; };
+    for (const ev of ['touchend', 'touchcancel']) document.addEventListener(ev, lifted, { passive: true, capture: true });
+    function hold(e) {
+      if (!from) return;
+      const dx = e.touches[0].clientX - from.x, dy = e.touches[0].clientY - from.y;
+      if (from.stop === undefined) {
+        if (!dx && !dy) return;
+        const on = e.target.nodeType === 1 ? e.target : e.target.parentElement;
+        // Et tryk med en rystende finger er stadig et tryk. Et langt tryk flytter markøren eller markerer tekst.
+        from.stop = Math.abs(dy) >= 4 && Math.abs(dy) >= Math.abs(dx) && e.timeStamp - from.at < 350 && !on.closest('button, a, summary, label, select, [role="button"]') && !rolls(on);
+      }
+      if (from.stop && e.cancelable) e.preventDefault();
+    }
+    let holding = false;
+    function holdStill(on) {
+      if (on === holding) return;
+      holding = on;
+      if (on) document.addEventListener('touchmove', hold, { passive: false }); else document.removeEventListener('touchmove', hold);
+    }
     function fitApp() {
       const vv = window.visualViewport;
       if (!phone.matches || !vv) {
+        holdStill(false);
         page.style.removeProperty('--app-h'); page.style.removeProperty('--app-top'); page.classList.remove('kbd');
         return;
       }
@@ -877,7 +932,9 @@
       const short = navigator.standalone && upright ? Math.max(0, screen.height - full) : 0;
       const typing = document.activeElement?.matches?.('textarea, input, [contenteditable="true"]');
       const keyboard = !!typing && full - vv.height > 150;
+      if (keyboard && !page.classList.contains('kbd')) came = performance.now();
       page.classList.toggle('kbd', keyboard);
+      holdStill(full - vv.height > 1 && vv.scale <= 1.01);
       page.style.setProperty('--app-h', `${Math.round(keyboard ? vv.height : full)}px`);
       page.style.setProperty('--app-top', `${Math.round(keyboard ? vv.offsetTop : 0)}px`);
       page.style.setProperty('--short', `${short < 100 ? short : 0}px`);
@@ -896,9 +953,13 @@
       const m = { inner: innerHeight, screen: screen.height, width: innerWidth, visible: Math.round(visualViewport?.height || 0), vh: px('100vh'), dvh: px('100dvh'), lvh: px('100lvh'),
         top: px('env(safe-area-inset-top)'), bottom: px('env(safe-area-inset-bottom)'), page: page.clientHeight, app: r(document.querySelector('.app-shell')), field: r(document.querySelector('.composer-shell')) };
       probe.remove();
-      fetch('/api/display', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(m) }).catch(() => {});
+      send(m);
     }, 4000);
-    for (const [target, ev] of [[window, 'resize'], [window, 'orientationchange'], [window.visualViewport, 'resize'], [window.visualViewport, 'scroll'], [document, 'focusin'], [document, 'focusout'], [phone, 'change']]) {
+    window.visualViewport?.addEventListener('scroll', () => { if (!pushed()) requestAnimationFrame(fitApp); });
+    // Mens skærmen skubbes og fjedrer tilbage, melder iPhone også skæve højder. Fulgte appen dem, røg feltet ned bag tastaturet.
+    const sized = () => { if (!((finger || performance.now() - moved < 1000) && pushed())) requestAnimationFrame(fitApp); };
+    for (const target of [window, window.visualViewport]) target?.addEventListener('resize', sized);
+    for (const [target, ev] of [[window, 'orientationchange'], [document, 'focusin'], [document, 'focusout'], [phone, 'change']]) {
       target?.addEventListener(ev, () => requestAnimationFrame(fitApp));
     }
     fitApp();

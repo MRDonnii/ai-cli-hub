@@ -17,7 +17,7 @@ from typing import Any, AsyncGenerator, Callable
 
 from app import media
 from app import changes as file_changes
-from app import account_names, accounts, branch, claude_live, filer, flow, handover, ollama_manager, plain_text, programs, push, smart, speech, spoerg
+from app import account_names, accounts, branch, claude_live, filer, flow, handover, ollama_manager, plain_text, programs, push, ram_guard, smart, speech, spoerg
 from app.context_use import ContextUse
 from app.helpers import Helpers
 from app.ollama_chat import OllamaError
@@ -2173,11 +2173,15 @@ async def stream_chat_turn(
         try:
             if broken:
                 raise RuntimeError(broken)
+            # Det, brugeren selv sender, skal altid svares. De ekstra agenter kan vente længere.
+            # Er samtalens Claude allerede åben, er der ikke noget at vente på.
+            if not (in_app and claude_live.is_open(chat_id)):
+                await ram_guard.wait_for_room(_show_status, 120 if chat.get("panel_of") or chat.get("part_of") else 20)
             if in_app:
                 proc = await claude_live.start_turn(chat, active_provider, cmd, run_cwd, env, None if switched_provider else existing_session_id, _show_status)
             else:
                 proc = await asyncio.create_subprocess_exec(
-                    *cmd,
+                    *ram_guard.spare(cmd),
                     cwd=run_cwd,
                     env=env,
                     stdin=asyncio.subprocess.DEVNULL if stdin_data is None else asyncio.subprocess.PIPE,

@@ -160,7 +160,7 @@
       b.classList.add('ready');
       if (!img.naturalWidth) return;
       remember(item.key, img.naturalWidth, img.naturalHeight);
-      shape(img.naturalWidth, img.naturalHeight);
+      if (single) keepEnd(b, () => shape(img.naturalWidth, img.naturalHeight));
     });
     const broken = () => { b.classList.add('broken', 'ready'); pic.innerHTML = `${FILE_ICON}<span>Kunne ikke vises</span>`; };
     img.addEventListener('error', broken);

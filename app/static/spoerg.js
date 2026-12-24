@@ -275,8 +275,9 @@
     const now = document.activeElement, input = document.getElementById('chat-input');
     if (matchMedia('(hover:hover) and (pointer:fine)').matches && !ui.phone.matches && document.hasFocus() && (now === document.body || (now === input && !input.value))) made.focus();
     const view = document.getElementById('chat-messages');
-    if (host.offsetHeight > view.clientHeight) { story.letGo(); view.scrollTop += host.getBoundingClientRect().top - view.getBoundingClientRect().top - 8; } else if (view.scrollHeight - view.clientHeight - view.scrollTop < host.offsetHeight + view.clientHeight / 2) story.toEnd(); // læser man langt oppe, bliver man der
-    else story.follow();
+    // Hvor langt var der til bunden, før boksen kom? Læser man længere oppe, bliver man der.
+    if (!story.sticks() && view.scrollHeight - host.offsetHeight - view.clientHeight - view.scrollTop > 80) return;
+    if (host.offsetHeight > view.clientHeight) { story.letGo(); view.scrollTop += host.getBoundingClientRect().top - view.getBoundingClientRect().top - 8; } else story.toEnd();
   }
   const voice = el('div', 'sp-voice');
   voice.setAttribute('role', 'status');

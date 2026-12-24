@@ -99,7 +99,7 @@ def _pid() -> int:
     """Den tailscaled, hubben selv har startet, også hvis det var en tidligere udgave. 0 = ingen."""
     try:
         pid = int(PID_FILE.read_text())
-        parts = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)
+        parts = Path(f"/proc/{pid}/stat").read_text(errors="replace").rsplit(")", 1)
         return pid if parts[0].endswith("(tailscaled") and parts[1].split()[0] != "Z" else 0
     except (OSError, ValueError, IndexError):
         return 0

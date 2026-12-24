@@ -18,7 +18,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
-from app import accounts, chat_mode, guests, prefs, sprog, waiting
+from app import accounts, chat_mode, guests, prefs, ram_guard, sprog, waiting
 from app.auth import get_current_user
 from app.chat_manager import CHAT_LOCK, _find_bin, _fit_effort, _provider, _resolve_agy_cli_target, get_model_catalog, load_chat, save_changes
 
@@ -169,7 +169,7 @@ async def _ask(provider: str, ask: str) -> str:
     proc = None
     try:
         cmd = await asyncio.to_thread(_command, provider, ask, folder, env)
-        proc = await asyncio.create_subprocess_exec(*cmd, cwd=folder, env=env, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        proc = await asyncio.create_subprocess_exec(*ram_guard.spare(cmd), cwd=folder, env=env, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
         out, _ = await proc.communicate()
         return out.decode("utf-8", "replace")
     finally:

@@ -75,7 +75,7 @@ def _hub_started(pid: int) -> bool:
         if pid == os.getpid() != 1:  # nummer 1 arver også alt det, andre har startet
             return True
         try:
-            pid = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+            pid = int(Path(f"/proc/{pid}/stat").read_text(errors="replace").rsplit(")", 1)[1].split()[1])
         except (OSError, IndexError, ValueError):
             return False
         if pid <= 1:

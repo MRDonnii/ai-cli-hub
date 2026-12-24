@@ -15,7 +15,7 @@ import weakref
 from pathlib import Path
 from typing import Any
 
-from app import accounts, flow, handover, spoerg
+from app import accounts, flow, handover, ram_guard, spoerg
 from app.helpers import Helpers
 
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
@@ -95,7 +95,7 @@ def _known_to_app(path: Path | None) -> bool:
 
 def _start_ticks(pid: int) -> str:
     try:
-        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        fields = Path(f"/proc/{pid}/stat").read_text(errors="replace").rsplit(")", 1)[1].split()
         return "" if fields[0] == "Z" else fields[19]  # Z: stoppet, men ikke ryddet op endnu
     except (OSError, IndexError):
         return ""
@@ -285,7 +285,7 @@ class _Live:
     async def start(self, title: str, bridge: str = "") -> None:
         cmd = [*self.args, *(["--resume", self.sid] if self.sid else [])]
         self.proc = await asyncio.create_subprocess_exec(
-            *cmd, cwd=self.cwd, env=self.env, limit=_LIMIT, start_new_session=True,
+            *ram_guard.spare(cmd), cwd=self.cwd, env=self.env, limit=_LIMIT, start_new_session=True,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         )
         self.tasks = [asyncio.create_task(self._read()), asyncio.create_task(self._read_errors())]
@@ -976,6 +976,13 @@ async def close_idle() -> None:
             live.rest()
 
 
+async def close_spare() -> None:
+    """Hukommelsen er ved at slippe op: luk dem, der kun står åbne for at være hurtige. De startes igen, når der bliver skrevet."""
+    for live in list(_live.values()):
+        if live.keep and live.turn is None and live.idle.is_set() and not live.at_work() and time.time() - live.used > 60 and not _start_lock(live.chat_id).locked():
+            await live.close()
+
+
 async def stop() -> None:
     if _loop_task:
         _loop_task.cancel()
@@ -1000,7 +1007,7 @@ async def _tend() -> None:
             await live.close()
     for meta in recent:
         cid = meta["id"]
-        if cid in _live or time.time() - _fails.get(cid, 0) < 900 or not handover.is_active():
+        if cid in _live or time.time() - _fails.get(cid, 0) < 900 or not handover.is_active() or not ram_guard.room_for(0.35):
             continue
         lock = _start_lock(cid)
         if not lock.locked():  # ellers er et svar ved at starte den
@@ -1060,6 +1067,11 @@ def start() -> None:
 
 def live_of(chat_id: str) -> _Live | None:
     return _live.get(chat_id)
+
+
+def is_open(chat_id: str) -> bool:
+    live = _live.get(chat_id)
+    return bool(live and live.proc and live.proc.returncode is None and not live.closing)
 
 
 def busy() -> bool:

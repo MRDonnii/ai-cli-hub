@@ -7,7 +7,7 @@ import secrets
 import time
 from typing import Any
 
-from app import claude_live, handover, raad, resume
+from app import claude_live, handover, raad, ram_guard, resume
 from app.chat_manager import CHAT_LOCK, active_here, cancel_and_wait, is_running, list_chats, load_chat, save_changes, slip_in
 
 FIELDS = ("prompt", "provider", "model", "effort", "mode", "surface", "cwd", "skill_ids", "attachments", "spoken", "pick", "panel", "variant", "guest")
@@ -205,7 +205,7 @@ async def _loop() -> None:
                     await _slip(chat_id)
                     continue
                 item = await asyncio.to_thread(_ready, chat_id, busy)
-                if item:
+                if item and (item.get("now") or ram_guard.may_send(chat_id, bool(active_here() or _sending))):
                     _begin(chat_id, item)
         except Exception as exc:
             print(f"[AI-CLI-Hub] Køen kunne ikke sendes: {exc}", flush=True)
@@ -227,11 +227,6 @@ def take_error(chat_id: str, item_id: str, text: str) -> None:
         line = (load_chat(chat_id) or {}).get("queue") or []
         if any(q["id"] == item_id for q in line):
             save_changes(chat_id, {"queue": [{**q, "error": text, "now": False} if q["id"] == item_id else q for q in line]})
-
-
-def wake() -> None:
-    """Der er noget at sende nu."""
-    _wake.set()
 
 
 def start() -> None:

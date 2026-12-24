@@ -8,6 +8,10 @@ services:
     restart: unless-stopped
     # Agents and test machines get time to close properly. A hub without test machines stops in a few seconds.
     stop_grace_period: 100s
+    # The most memory the hub may use, with agents and test machines. Protects everything else on the server.
+    # 8g suits a server with 32 GB. Use 4g with 16 GB, and up to 20g with 64 GB or more.
+    # mem_limit: 8g
+    # memswap_limit: 8g
     env_file:
       - .env
     ports:

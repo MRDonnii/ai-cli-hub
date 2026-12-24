@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from app import accounts, filer, handover
+from app import accounts, filer, handover, ram_guard
 
 HOME = Path(os.environ.get("HOME", "/home/aihub"))
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
@@ -244,7 +244,7 @@ def _agent_pids(tmux_name: str) -> list[int]:
     children: dict[int, list[int]] = {}
     for stat in Path("/proc").glob("[0-9]*/stat"):
         try:
-            children.setdefault(int(stat.read_text().rsplit(")", 1)[1].split()[1]), []).append(int(stat.parent.name))
+            children.setdefault(int(stat.read_text(errors="replace").rsplit(")", 1)[1].split()[1]), []).append(int(stat.parent.name))
         except (OSError, IndexError, ValueError):
             continue
     found: list[int] = []
@@ -263,7 +263,7 @@ def _agent_pids(tmux_name: str) -> list[int]:
 
 def _alive(pid: int) -> bool:
     try:
-        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+        return Path(f"/proc/{pid}/stat").read_text(errors="replace").rsplit(")", 1)[1].split()[0] != "Z"
     except (OSError, IndexError):
         return False
 
@@ -355,7 +355,7 @@ def _start_rc_service(service_id: str) -> dict[str, Any]:
     if not cwd.exists():
         cwd = HOME
 
-    wrapped = f"exec bash -lc {shlex.quote(svc['cmd'])}"
+    wrapped = f"exec bash -lc {shlex.quote(ram_guard.raising() + '; ' + svc['cmd'])}"
     target = f"={tmux_name}:"
     # Alt i ét tmux-kald, så det første output også kommer med i loggen. Med remain-on-exit bliver skærmen
     # stående, når agenten stopper, så man kan læse hvorfor. Skærmen er stor nok til 32 samtaler.

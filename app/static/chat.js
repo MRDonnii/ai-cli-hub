@@ -204,7 +204,7 @@
   renderMarkdown.forget = () => written.clear();
   window.__markdown = renderMarkdown;
   // Har siden intet billede, er kortet bare et link.
-  document.addEventListener('error', (e) => { if (e.target.matches?.('.goods img')) e.target.closest('.goods').classList.add('bare'); }, true);
+  document.addEventListener('error', (e) => { const card = e.target.matches?.('.goods img') && e.target.closest('.goods'); if (card) window.__story.calmly(card, () => card.classList.add('bare')); }, true);
   // Et bredt billede fylder kortet ud. En vare på hvid bund vises hel.
   document.addEventListener('load', (e) => { if (e.target.matches?.('.goods img')) e.target.classList.toggle('wide', e.target.naturalWidth > e.target.naturalHeight * 1.5); }, true);
 
@@ -2242,6 +2242,7 @@
       || (c.id !== chatState.activeChatId && (chatState.draftsByChat[c.id]?.trim() || chatState.attachmentsByChat[c.id]?.length));
     return !$('chat-input')?.value && !chatState.draftsByChat[HOME]?.trim() && !chatState.attachments.length && !chatState.streamingChats.size && !chatState.chats.some(unsent)
       && !uploads.size && !waits.size && !editing() && !window.__dikt?.on && !document.querySelector('.vc')
+      && !(chatState.activeChatId && !window.__story.sticks()) // læser man længere oppe, ville man miste stedet
       && document.activeElement?.closest?.('.xterm') == null;
   };
 
@@ -2291,6 +2292,7 @@
       tellWorking(listData.working, listData.at_work);
       const newChats = listData.chats || chatState.chats;
       window.__husk?.list({ prefs: listData.prefs, chats: newChats });
+      window.__memoryNotice?.(listData.memory);
       if (listData.chats) takeNews(newChats);
       window.__spoerg?.list(newChats);
       newChats.forEach((c) => {

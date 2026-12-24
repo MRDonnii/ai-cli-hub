@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from app import account_names, accounts, filer
+from app import account_names, accounts, filer, ram_guard
 
 HOME = Path(os.environ.get("HOME", "/home/aihub"))
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
@@ -119,6 +119,8 @@ def create_session(
     tmux_name = f"{PREFIX}{sid}"
     preset_info = preset_of(preset)
     shell_cmd = custom_cmd if custom_cmd else preset_info["cmd"]
+    if not custom_cmd and accounts.get(preset):  # kun selve agenten får mærket, ikke det, brugeren selv skriver bagefter
+        shell_cmd = accounts.shell(preset, f"{ram_guard.MARK}=1 {accounts.family(preset)}")
     # Hold shell åben hvis CLI afslutter, så brugeren ser evt. fejl/resultat
     wrapped = "bash -lc " + shlex.quote(f'{shell_cmd}\necho; echo "[Session afsluttet — tryk Enter for shell eller luk fanen]"; exec bash -l')
 

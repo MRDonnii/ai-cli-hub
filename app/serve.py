@@ -8,9 +8,14 @@ import socket
 import sys
 from typing import Any
 
-import uvicorn
+from app import ram_guard
 
-from app import handover
+ram_guard.supervised = True
+ram_guard.few_arenas()  # før der er tråde, og før noget tungt bliver hentet
+
+import uvicorn  # noqa: E402
+
+from app import handover  # noqa: E402
 
 CTL = int(os.environ["AI_HUB_CONTROL_FD"])
 LISTEN = int(os.environ["AI_HUB_LISTEN_FD"])

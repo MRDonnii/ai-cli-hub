@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import math
 import os
 import re
 import secrets
@@ -26,6 +27,7 @@ from typing import Any, Callable
 from xml.sax.saxutils import escape
 
 from app import machines_manager as mm
+from app import ram_guard
 
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
 MOUNT = Path("/vms")
@@ -141,7 +143,7 @@ def _run_dir(name: str) -> Path:
 
 def _born(pid: int) -> str:
     """Hvornår processen startede. Et nummer kan blive brugt igen, men ikke sammen med samme tid."""
-    return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[19]
+    return Path(f"/proc/{pid}/stat").read_text(errors="replace").rpartition(")")[2].split()[19]
 
 
 def _info(name: str) -> dict[str, Any]:
@@ -227,23 +229,26 @@ def _promised() -> float:
 
 def ram() -> tuple[float, float]:
     """Hele og ledig hukommelse i GB, som hubben ser den. Det, der er lovet til tændte testmaskiner, er ikke ledigt."""
-    rows = dict(re.findall(r"^(\w+):\s+(\d+)", Path("/proc/meminfo").read_text(), re.M))
-    total, free = int(rows["MemTotal"]) / 1048576, int(rows["MemAvailable"]) / 1048576
-    try:
-        group = Path("/sys/fs/cgroup")
-        limit = int((group / "memory.max").read_text()) / 2 ** 30
-        files = sum(map(int, re.findall(r"^(?:in)?active_file (\d+)", (group / "memory.stat").read_text(), re.M)))  # frigives, når der er brug for det
-        total, free = min(total, limit), min(free, limit - (int((group / "memory.current").read_text()) - files) / 2 ** 30)
-    except (OSError, ValueError):
-        pass
+    total, free = ram_guard.server()
+    if (limit := ram_guard.chosen()) and (used := ram_guard.in_use()) is not None:
+        total, free = min(total, limit), min(free, limit - used)
     return round(total, 1), round(max(0, free - _promised()), 1)
+
+
+def most() -> float:
+    """GB, som en ny testmaskine højst må få. Resten skal række til, at hubben kan arbejde videre som normalt, mens den er tændt."""
+    (total, free), promised = ram_guard.server(), _promised()
+    ways = [ram()[1] - SPARE_RAM, free - promised - ram_guard.FREE_LEAVE[1] * ram_guard.reserve(total)]
+    if (limit := ram_guard.chosen()) and (used := ram_guard.in_use()) is not None:
+        ways.append(limit * ram_guard.LEAVE[1] / 100 - used - promised)
+    return max(0.0, min(ways))
 
 
 def host_info() -> dict[str, Any]:
     VMS.mkdir(parents=True, exist_ok=True)
     disk, (total, free) = shutil.disk_usage(VMS), ram()
     return {"kvm": True, "inside": True, "cpu": cores(), "ram_total": total, "ram_free": free,
-            "spare": SPARE_RAM + 1,  # 1 GB mere end check_room, for der kan blive brugt lidt mere, mens Windows hentes
+            "spare": math.ceil(max(SPARE_RAM, free - most())) + 1,  # 1 GB mere end check_room, for der kan blive brugt lidt mere, mens Windows hentes
             "could_be_inside": False,
             "disks": [{"path": str(VMS), "fs": "", "free_gb": int(disk.free / 1e9), "size_gb": int(disk.total / 1e9), "suggest": str(VMS)}]}
 
@@ -340,9 +345,10 @@ def check_room(facts: dict[str, Any]) -> None:
     used = sum(int(meta(n).get("cpu") or 0) for n in on())
     if used and used + int(facts["cpu"]) > cores():
         raise RuntimeError("Der er ikke kerner nok til flere testmaskiner på én gang. Sluk en af de andre først.")
-    free = ram()[1]
-    if free - int(facts["ram"]) < SPARE_RAM:
-        raise RuntimeError(f"Der er ikke nok ledig hukommelse lige nu. Den skal bruge {facts['ram']} GB, og hubben skal have {SPARE_RAM} GB i overskud. Der er {free:.0f} GB ledig.")
+    if ram_guard.level() >= 2:
+        raise RuntimeError("Hukommelsen er næsten brugt op, så testmaskinen kan ikke tændes lige nu. Vent lidt, eller sluk noget andet først.")
+    if int(facts["ram"]) > (room := most()):
+        raise RuntimeError(f"Der er ikke nok ledig hukommelse lige nu. Testmaskinen skal bruge {facts['ram']} GB, og der er kun plads til {int(room)} GB. Resten skal være til hubben og serveren.")
 
 
 def start(name: str) -> None:

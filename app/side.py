@@ -88,7 +88,7 @@ def _write(rid: str, data: dict[str, Any]) -> None:
 
 def _alive(pid: int) -> bool:
     try:
-        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+        return Path(f"/proc/{pid}/stat").read_text(errors="replace").rsplit(")", 1)[1].split()[0] != "Z"
     except (OSError, IndexError):
         return False
 
@@ -208,7 +208,7 @@ def _direct() -> dict[str, list[dict[str, Any]]]:
             provider, about = _program(cmd)
             if not provider:
                 continue
-            pid, stat = int(d.name), (d / "stat").read_text().rsplit(")", 1)[1].split()
+            pid, stat = int(d.name), (d / "stat").read_text(errors="replace").rsplit(")", 1)[1].split()
             env = (d / "environ").read_bytes().split(b"\0")
         except (OSError, IndexError, ValueError):
             continue
@@ -261,7 +261,7 @@ def end_left(chat_id: str) -> None:
 def _from_hub(pid: int) -> bool:
     """Startet af hubben selv: et svar, der allerede står på listen."""
     try:
-        parent = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+        parent = int(Path(f"/proc/{pid}/stat").read_text(errors="replace").rsplit(")", 1)[1].split()[1])
         return b"app.serve" in Path(f"/proc/{parent}/cmdline").read_bytes()
     except (OSError, IndexError, ValueError):
         return True
@@ -294,7 +294,7 @@ def stop(chat_id: str, task: str = "") -> bool:
             hit = t.cancel() or hit
         elif kind == "p":
             try:
-                if Path(f"/proc/{key}/stat").read_text().rsplit(")", 1)[1].split()[19] == rest[0]:
+                if Path(f"/proc/{key}/stat").read_text(errors="replace").rsplit(")", 1)[1].split()[19] == rest[0]:
                     os.kill(int(key), signal.SIGTERM)
                     hit = True
             except (OSError, IndexError):

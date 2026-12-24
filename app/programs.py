@@ -26,7 +26,7 @@ def family(pid: int, known: dict[int, str] | None = None) -> dict[int, str]:
     rows: dict[int, tuple[int, int, str]] = {}
     for stat in Path("/proc").glob("[0-9]*/stat"):
         try:
-            f = stat.read_text().rsplit(")", 1)[1].split()
+            f = stat.read_text(errors="replace").rsplit(")", 1)[1].split()
             if f[0] != "Z":
                 rows[int(stat.parent.name)] = (int(f[1]), int(f[2]), f[19])
         except (OSError, IndexError, ValueError):
