@@ -275,3 +275,8 @@ select.u-pick { appearance:none; text-align-last:right; }
 .ts-others > [hidden], :is(.u-btn, .u-field, .u-check)[hidden] { display:none; }
 .u-note:empty { display:none; }
 .u-btns:empty { display:none; }
+
+/* --- Browser: vejledningen og tallet, der skal være ens begge steder --- */
+.br-steps { display:flex; flex-direction:column; gap:12px; margin:0; padding-left:22px; }
+.br-steps b { font-weight:600; user-select:all; }
+.br-code { font-size:34px; font-weight:600; letter-spacing:.06em; text-align:center; font-variant-numeric:tabular-nums; }

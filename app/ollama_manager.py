@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from app import plain_text
+from app import account_names, plain_text
 from app.auth import get_current_user
 from app.chat_mode import inline_files, own_files, system_prompt
 from app.ollama_chat import OllamaError, call as _call
@@ -200,7 +200,7 @@ def catalog_entry() -> dict[str, Any] | None:
     best = max(models, key=lambda m: (m["tools"], m["thinking"], m["vision"], m["size"]), default=None)
     return {
         "id": "ollama",
-        "name": "Ollama",
+        "name": account_names.full("Ollama", "ollama"),
         "vendor": "Egen maskine",
         "color": "#e5e7eb",
         "default_model": best["name"] if best else "",
@@ -215,7 +215,7 @@ def catalog_entry() -> dict[str, Any] | None:
             }
             for m in models
         ],
-        "chat_name": "Ollama",
+        "chat_name": account_names.full("Ollama", "ollama"),
         "chat_models": ids,
         "agent_models": [m["name"] for m in models if m["tools"]],
     }
@@ -393,11 +393,16 @@ def api_settings(req: SettingsReq, _user: str = Depends(get_current_user)) -> di
 
 @router.post("/disconnect")
 def api_disconnect(_user: str = Depends(get_current_user)) -> dict[str, Any]:
+    disconnect()
+    return _status()
+
+
+def disconnect() -> None:
     _remove_aliases()
     with _LOCK:
         _save({"url": "", "context": context_size()})  # tom adresse, så AI_HUB_OLLAMA_URL ikke kobler den på igen
+    account_names.rename("ollama", "")
     _forget_catalog()
-    return _status()
 
 
 def _remove_aliases() -> None:

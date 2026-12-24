@@ -70,6 +70,7 @@
   const running = (c) => Boolean(c.running || S.activeRuns[c.id] || S.streamingChats.has(c.id));
   const unread = (c) => S.unreadChatIds.has(c.id) && c.id !== S.activeChatId;
   const WEEK = 7 * 86400;
+  const atWork = (c) => running(c) || c.behind > 0; // svaret er færdigt, men hjælperne arbejder videre
   const asks = (c) => (c.ask ? c.ask.text : !running(c) && c.question && Date.now() / 1000 - c.updated_at < WEEK ? c.question : '');
   const waits = (c) => Boolean(c.ask) || !running(c) && Boolean(asks(c) || unread(c));
   const used = (c) => c.message_count || c.queued || running(c);
@@ -429,10 +430,10 @@
       el,
       paint(next) {
         c = next;
-        const run = running(c) && !c.ask, q = asks(c), news = unread(c) && !run;
+        const run = atWork(c) && !c.ask, q = asks(c), news = unread(c) && !(running(c) && !c.ask);
         set(title, c.title || 'Ny opgave');
         set(meta, [inProject ? '' : projectOf(c)?.name, agentOf(c) + (inProject && c.surface === 'chat' ? ' · chat' : ''), ago(c.updated_at)].filter(Boolean).join(' · '));
-        set(text, run ? (c.doing || S.activeRuns[c.id]?.status || 'Arbejder').replace(/[.…]+$/, '') : q || (c.queued ? `${c.queued} i kø` : '') || (window.__husk?.draftOf(c) ? `Kladde: ${window.__husk.draftOf(c)}` : ''));
+        set(text, run && !running(c) && !q ? 'Arbejder i baggrunden' : run && running(c) ? (c.doing || S.activeRuns[c.id]?.status || 'Arbejder').replace(/[.…]+$/, '') : q || (c.queued ? `${c.queued} i kø` : '') || (window.__husk?.draftOf(c) ? `Kladde: ${window.__husk.draftOf(c)}` : ''));
         doing.hidden = !text.textContent;
         el.classList.toggle('pg-run', run);
         el.classList.toggle('pg-asks', Boolean(q));
@@ -484,7 +485,7 @@
     const mine = () => S.chats.filter((c) => c.surface !== 'chat' && used(c) && !leaving.has(c.id));
     const head = (name) => { if (!heads.has(name)) heads.set(name, h('h2', 'pg-group', name)); return heads.get(name); };
     function groupOf(c, day) {
-      if (running(c)) return 'I gang';
+      if (atWork(c)) return 'I gang';
       if (c.updated_at >= day) return 'I dag';
       if (c.updated_at >= day - 86400) return 'I går';
       return c.updated_at >= day - 6 * 86400 ? 'Denne uge' : 'Ældre';
@@ -492,7 +493,7 @@
     const GROUPS = ['I gang', 'I dag', 'I går', 'Denne uge', 'Ældre'];
     function paint() {
       const all = mine(), picked = all.filter((c) => !agent || agentOf(c) === agent);
-      const some = { all: picked, run: picked.filter(running), wait: picked.filter(waits) };
+      const some = { all: picked, run: picked.filter(atWork), wait: picked.filter(waits) };
       tabs.paint(show, { run: some.run.length, wait: some.wait.length });
       set(who.firstChild, agent || 'Agent');
       who.classList.toggle('pg-on', Boolean(agent));
@@ -541,7 +542,7 @@
       el,
       paint(next) {
         p = next;
-        const chats = chatsIn(p.id), n = chats.filter(running).length;
+        const chats = chatsIn(p.id), n = chats.filter(atWork).length;
         set(name, p.name);
         front.firstChild.style.setProperty('--c', p.color || 'var(--faint)');
         set(meta, chats.length ? `${many(chats.length, 'samtale', 'samtaler')} · ${ago(chats[0].updated_at)}` : 'Ingen samtaler endnu');
@@ -858,7 +859,7 @@
 
   // --- Punkterne i venstre side ---
   const navRun = h('em', 'pg-nav-run');
-  function paintNav() { const n = S.chats.filter((c) => c.surface !== 'chat' && running(c)).length; set(navRun, n ? String(n) : ''); }
+  function paintNav() { const n = S.chats.filter((c) => c.surface !== 'chat' && atWork(c)).length; set(navRun, n ? String(n) : ''); }
   const nav = document.querySelector('.sh-main-nav');
   if (nav) {
     const main = document.querySelector('.main');

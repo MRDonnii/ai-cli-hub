@@ -5,7 +5,7 @@
   const UNDO = 6000;
   let recent = [], until = 0; // det, "Fortryd" tager tilbage
 
-  const busy = (c) => Boolean(c.running || S.activeRuns[c.id]);
+  const busy = (c) => Boolean(c.running || c.behind > 0 || S.activeRuns[c.id]);
   const stuck = () => window.__pages.toast('Det gik ikke. Prøv igen.');
 
   function openChat(id) {
@@ -65,7 +65,7 @@
   async function remove(c) {
     const row = S.chats.find((x) => x.id === c.id), run = S.activeRuns[c.id];
     const outside = row?.outside || (run?.external && !row?.running); // startet uden for hubben, så hubben kan ikke stoppe det
-    const text = outside ? 'Der arbejdes stadig i den i et andet program. Det fortsætter, selv om du sletter samtalen her.' : 'Der svares stadig. Svaret stoppes, hvis du sletter.';
+    const text = outside ? 'Der arbejdes stadig i den i et andet program. Det fortsætter, selv om du sletter samtalen her.' : row?.behind && !row.running ? 'Der arbejdes stadig i baggrunden i den. Vil du slette den alligevel?' : 'Der svares stadig. Svaret stoppes, hvis du sletter.';
     if (busy(c) && !await ui.ask({ title: 'Slet samtalen?', text, yes: 'Slet', danger: true })) return;
     const kept = Boolean(c.message_count || c.queued || c.messages?.length || busy(c));
     try {

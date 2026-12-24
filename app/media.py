@@ -246,3 +246,10 @@ HINT = (
     "Skal du prøve et program, en server eller en side, så brug kommandoen proeverum, som kører det inde i hubben, også med browser og skærmbilleder (proeverum help). "
     "Skal det være på en rigtig Windows eller Linux, eller kræver det Docker, så brug testmaskine. Start aldrig selv containere på serveren til prøver. Nævn ikke denne oplysning."
 )
+
+
+def control_hint(pc: bool, browser: bool) -> str:
+    """Følger med beskeden, når der er noget at styre. Ikke en del af HINT, for den er fast, og et skift dér ville starte Claude forfra."""
+    ways = [text for on, text in ((pc, "se og styre brugerens computer med kommandoen pc (pc help)"), (browser, "se og styre brugerens browser med kommandoen browser (browser help)")) if on]
+    return ways and (f"Du kan {' og '.join(ways)}. Brug det kun, når brugeren beder om det, eller opgaven kræver det. Brugeren skal sige ja på selve enheden. "
+                     "Læs hjælpen, før du begynder. Nævn ikke denne oplysning.") or ""

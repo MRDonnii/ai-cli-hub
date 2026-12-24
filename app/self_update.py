@@ -14,9 +14,9 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from app import handover, slots
+from app import handover, slots, vm_inside
 
-APP_VERSION = "4.28.0"
+APP_VERSION = "4.30.0"
 
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
 STATUS_FILE = DATA_DIR / "self_update.json"
@@ -51,8 +51,8 @@ def _get_active_agents() -> list[dict[str, Any]]:
 
 def _at_work() -> list[dict[str, Any]]:
     """Det, en genstart ville afbryde: svar og planlagte opgaver, der er ved at blive gjort klar."""
-    from app import scheduler_manager
-    return _get_active_agents() or ([{"title": "Planlagt opgave"}] if scheduler_manager.busy() else [])
+    from app import scheduler_manager, vms
+    return _get_active_agents() or ([{"title": "Planlagt opgave"}] if scheduler_manager.busy() else []) or [{"title": f"Installerer {x}"} for x in vms.installing()]
 
 
 def _parse_version(raw: str) -> tuple[int, int, int, int, int]:
@@ -444,6 +444,9 @@ async def _run_self_update_worker(source: str, channel: str, restart_policy: str
         handover.rest(True)  # herfra begynder køen og planen ikke på noget nyt, som genstarten ville afbryde
         log_lines.append(f"[{time.strftime('%H:%M:%S')}] ✓ Docker-image bygget! Genstarter {CONTAINER_NAME}...")
         new_version = await asyncio.to_thread(_detect_local_src_version)
+        if await asyncio.to_thread(vm_inside.on):  # de kører inde i containeren, og Docker venter ikke længe
+            _save("running", "Slukker testmaskinerne pænt...")
+        await asyncio.to_thread(vm_inside.stop_all)
         _save("restarting", "Genstarter AI CLI Hub (tager under et minut)...", new_version=new_version)
 
         # 2. Skift til den nye udgave på værten. Svarer den ikke, starter rollout.sh den forrige igen.
@@ -462,6 +465,7 @@ async def _run_self_update_worker(source: str, channel: str, restart_policy: str
         _save("error", f"Opdatering fejlede: {exc}")
     finally:
         handover.rest(False)
+        vm_inside.open_again()
 
 
 async def start_hub_self_update(source: str = "auto", channel: str = "beta", restart_policy: str = "ask") -> dict[str, Any]:

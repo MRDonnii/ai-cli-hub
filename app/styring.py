@@ -1,0 +1,177 @@
+"""Styring af brugerens computer og browser: hvem må, hvad er i gang, og Stop.
+
+Pc-programmet passes af companion_manager.py og browseren af browser_link.py. Her samles de til siden, og her kommer agenternes kommando `pc` ind (pc.py).
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+
+from app import companion_manager as pcs
+from app import guests
+from app.auth import get_current_user, is_direct_local
+from app.chat_manager import load_chat
+from app.companion_manager import Refused
+
+try:
+    from app import browser_link
+except ImportError:  # kommer med udvidelsen til browseren
+    browser_link = None  # type: ignore[assignment]
+
+router = APIRouter()
+COMMANDS = ("pc", "browser")
+
+
+def _parts() -> list[Any]:
+    return [part for part in (pcs, browser_link) if part]
+
+
+# --- Hvem må ---
+
+def chat_for(chat_id: str) -> dict[str, Any]:
+    """Den samtale, et ja skal gælde for. Rejser Refused, når den ikke må styre noget."""
+    chat = load_chat(chat_id) if chat_id else None
+    # En agent på et hold har sin egen skjulte samtale, men det er den, brugeren kan se, der spørges for
+    if chat and chat.get("part_of"):
+        chat = load_chat(chat["part_of"])
+    if not chat or chat.get("deleted"):
+        raise Refused("chat", "Samtalen findes ikke. Kommandoen virker kun for en agent, der arbejder i en samtale i hubben")
+    if chat.get("guest") or guests.has_been_in(chat["id"]):
+        raise Refused("guest", "En gæst har været med i denne samtale, så den kan ikke styre brugerens computer eller browser. Brugeren kan starte en ny samtale")
+    return chat
+
+
+async def guest_came(chat_id: str) -> None:
+    """En gæst skriver i samtalen. Så stopper styringen med det samme."""
+    for part in _parts():
+        for item in part.control_state():
+            if item["chat"] == chat_id:
+                await part.stop_control(item["id"])
+
+
+def connected() -> dict[str, bool]:
+    """Om der er noget at styre lige nu, så agenterne kun hører om det, når det kan bruges."""
+    link = getattr(browser_link, "connected", None)
+    return {"pc": pcs.connected(), "browser": bool(link and link())}
+
+
+# --- Til siden ---
+
+def _only_owner(request: Request, user: str = Depends(get_current_user)) -> str:
+    if guests.current(request):
+        raise HTTPException(status_code=403, detail="Kun hubbens ejer")
+    return user
+
+
+@router.get("/api/styring")
+def state(_user: str = Depends(_only_owner)):
+    active = [item for part in _parts() for item in part.control_state()]
+    for item in active:
+        item["title"] = (load_chat(item["chat"]) or {}).get("title") or ""
+    return {"active": active, "devices": pcs.list_companions()}
+
+
+@router.post("/api/styring/{cid}/stop")
+async def stop(cid: str, _user: str = Depends(_only_owner)):
+    for part in _parts():
+        if any(item["id"] == cid for item in part.control_state()):
+            await part.stop_control(cid)
+    return {"ok": True}  # også når den lige er stoppet et andet sted
+
+
+# --- Til agenterne: kommandoen pc ---
+
+def _num(args: dict[str, Any], *names: str) -> dict[str, float]:
+    out = {}
+    for name in names:
+        value = args.get(name)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value < 100000:
+            raise Refused("args", "Koordinaterne skal være tal i det seneste billede")
+        out[name] = value
+    return out
+
+
+def _payload(action: str, args: dict[str, Any]) -> tuple[dict[str, Any], float]:
+    """Kun det, programmet skal have, og hvor længe der ventes på svar."""
+    if action == "click":
+        return {**_num(args, "x", "y"), "button": str(args.get("button") or "left"), "double": args.get("double") is True}, 40
+    if action == "move":
+        return _num(args, "x", "y"), 40
+    if action == "drag":
+        return _num(args, "x", "y", "to_x", "to_y"), 40
+    if action == "scroll":
+        return {**_num(args, "x", "y"), "direction": str(args.get("direction")), "steps": int(args.get("steps") or 5)}, 40
+    if action == "type":
+        return {"text": str(args.get("text") or "")}, 180
+    if action == "key":
+        return {"keys": str(args.get("keys") or "")[:60], "times": int(args.get("times") or 1)}, 40
+    if action == "open":
+        return {"target": str(args.get("target") or "")[:2000]}, 60
+    if action == "run":
+        seconds = max(1, min(280, int(args.get("seconds") or 60)))
+        return {"command": str(args.get("command") or ""), "seconds": seconds, "wait_s": pcs.ASK_S}, pcs.ASK_S + seconds + 15
+    if action == "confirm":
+        return {"text": str(args.get("text") or ""), "wait_s": pcs.ASK_S}, pcs.ASK_S + 8
+    raise Refused("args", "Kommandoen kendes ikke. Se: pc help")
+
+
+@router.post("/api/styring/pc")
+async def use_pc(request: Request, body: dict[str, Any]):
+    # Kun agenternes egne processer. En side i en browser inde i hubben sender altid Origin med.
+    if not is_direct_local(request) or request.headers.get("origin") or guests.current(request):
+        raise HTTPException(status_code=403, detail="Kun for agenter i hubben")
+    own, action = str(body.get("chat") or ""), str(body.get("action") or "")
+    args = body.get("args") if isinstance(body.get("args"), dict) else {}
+    try:
+        chat = await asyncio.to_thread(chat_for, own)
+        cid = chat["id"]
+        if action == "list":
+            mine = next((c["id"] for c in pcs.control_state() if c["chat"] == cid), "")
+            return {"devices": [{**d, "mine": d["id"] == mine} for d in pcs.list_companions()]}
+        if action == "state":
+            return {"paused": pcs.paused(cid)}
+        if action == "stop":
+            await pcs.let_go(cid)
+            return {}
+        if action == "ask":
+            text = str(args.get("text") or "").strip()
+            if text and pcs.paused(cid) is not None:  # der styres allerede, så det er et spørgsmål om et enkelt skridt
+                await pcs.command(cid, *_with("confirm", {"text": text}))
+                return {"confirmed": True}
+            return await pcs.ask(cid, str(chat.get("title") or ""), text, lambda: chat_for(own))
+        if action == "screenshot":
+            payload: dict[str, Any] = {"screen": int(args.get("screen") or 1)}
+            if args.get("zoom"):
+                payload["zoom"] = [float(n) for n in args["zoom"]][:4]
+            return await pcs.screenshot(cid, own, payload)
+        reply = await pcs.command(cid, *_with(action, args))
+        return {k: reply[k] for k in ("code", "output") if k in reply}
+    except Refused as exc:
+        return {"error": str(exc), "why": exc.code}
+    except (TypeError, ValueError):
+        return {"error": "Kommandoen er ikke skrevet rigtigt. Se: pc help", "why": "args"}
+
+
+def _with(action: str, args: dict[str, Any]) -> tuple[str, dict[str, Any], float]:
+    payload, timeout = _payload(action, args)
+    return action, payload, timeout
+
+
+def offer_commands() -> None:
+    """En opdatering uden nyt Docker-billede kan ikke lægge kommandoerne i /usr/local/bin, så indtil da ligger de i agenternes egen mappe."""
+    for name in COMMANDS:
+        source, own = Path(__file__).resolve().parent.parent / "bin" / name, Path(os.environ.get("HOME", "/home/aihub")) / ".local/bin" / name
+        ours = own.is_file() and b"AI_HUB_RUN_DIR" in own.read_bytes()
+        if Path("/usr/local/bin", name).exists() or not source.is_file():
+            if ours:
+                own.unlink()
+        elif ours or not own.exists():  # en fil med samme navn, som brugeren selv har lagt der, får lov at være
+            own.parent.mkdir(parents=True, exist_ok=True)
+            tmp = own.with_name(f".{name}.ny")
+            tmp.write_bytes(source.read_bytes())
+            tmp.chmod(0o755)
+            tmp.replace(own)

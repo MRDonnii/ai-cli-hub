@@ -8,7 +8,7 @@
   const ROWS = [
     ['Konti og kvote', [['usage', 'Forbrug', 'meter'], ['accounts', 'Konti', 'key'], ['models', 'Egne modeller', 'chip']]],
     ['Appen', [['look', 'Udseende', 'look'], ['push', 'Beskeder', 'bell'], ['appsync', 'Samtaler i Claude-appen', 'chat'], ['voice', 'Stemme', 'mic']]],
-    ['Maskiner og adgang', [['machines', 'Maskiner', 'machines'], ['vmidle', 'Sluk testmaskiner efter', 'clock', () => window.__vmIdle.edit()], ['remote', 'Remote Control', 'remote'], ['access', 'Adgang udefra', 'globe']]],
+    ['Maskiner og adgang', [['machines', 'Maskiner', 'machines'], ['vmidle', 'Sluk testmaskiner efter', 'clock', () => window.__vmIdle.edit()], ['control', 'Styr din computer', 'screen', () => window.__styring.open()], ['browser', 'Browser', 'screen'], ['remote', 'Remote Control', 'remote'], ['access', 'Adgang udefra', 'globe']]],
     ['Hubben', [['updates', 'Opdateringer', 'updates'], ['about', 'Om', 'info']]],
   ];
   const rows = {};
@@ -74,18 +74,18 @@
 
   // --- Konti ---
   const accBox = $('accounts-box');
+  ui.head('accounts', () => ({ actions: [ui.round('Tilføj konto', 'plus', () => addAccount())] }));
   async function loadAccounts() {
     const { accounts = [] } = await api('/api/accounts');
-    const mine = accounts.filter((a) => a.listed), gone = accounts.filter((a) => a.removed), other = accounts.filter((a) => a.id === 'gh');
+    const mine = accounts.filter((a) => a.listed), other = accounts.filter((a) => a.id === 'gh');
     const inside = accounts.filter((a) => a.logged_in).length;
     ui.setValue('accounts', `${inside} logget ind`);
     const line = (a) => row({
-      dot: a.logged_in ? 'ok' : 'off', title: ui.shortAgent(a.name).replace(' CLI (gh)', ''), sub: a.who, value: a.logged_in ? 'Logget ind' : 'Log ind', run: () => openAccount(a),
+      dot: a.logged_in ? 'ok' : 'off', title: ui.shortAgent(a.name).replace(' CLI (gh)', ''), sub: a.who, value: a.id === 'ollama' ? 'Forbundet' : a.logged_in ? 'Logget ind' : 'Log ind', run: () => openAccount(a),
     });
     ui.draw(accBox, accounts, () => [
       group('', [...mine.map(line), row({ icon: 'plus', title: 'Tilføj konto', arrow: false, key: 'add', run: addAccount })],
         mine.length ? 'Hubben bruger dem i samtaler, opgaver og terminaler. Tryk på en konto for at give den et navn eller fjerne den.' : 'Der er ingen konti endnu. Tilføj en, så kan hubben svare dig.'),
-      gone.length > 0 && group('Fjernet', gone.map((a) => row({ icon: 'history', title: ui.shortAgent(a.name), value: 'Hent tilbage', arrow: false, run: () => bringBack(a) })), 'De gamle samtaler kan stadig læses.'),
       group('Andet', other.map(line)),
       group('Driller et login?', [row({ icon: 'link', title: 'Siden kom ikke frem efter login', sub: 'Indsæt adressen her, så klarer hubben resten', run: finishLogin })]),
     ]);
@@ -93,35 +93,53 @@
   async function changed() {
     await loadAccounts();
     await window.__loadCatalog?.().catch(() => {});
-    window.dispatchEvent(new CustomEvent('aihub-accounts')); // fjernet eller hentet tilbage
+    window.dispatchEvent(new CustomEvent('aihub-accounts')); // tilføjet eller fjernet
   }
   // Pladsen kommer først på listen, når der er logget ind på den.
-  window.__addAccount = async (family) => window.__loginAccount((await api('/api/accounts', { provider: family })).id);
+  window.__addAccount = async (family, named) => window.__loginAccount((await api('/api/accounts', { provider: family })).id, named);
+  const PROVIDERS = [['claude', 'Claude', '#d97757', 'Din konto fra claude.ai'], ['codex', 'ChatGPT', '#10a37f', 'Din konto fra chatgpt.com'],
+    ['agy', 'Gemini', '#6a9bcc', 'Din Google-konto'], ['ollama', 'Ollama', '#a19e94', 'Modeller på din egen maskine']];
   function addAccount() {
     const sheet = ui.sheet({
-      title: 'Tilføj konto', body: el('div', '', note('Hvor har du kontoen? Du kan godt have flere hos den samme.'),
-        ui.list(...[['claude', 'Claude', '#d97757', 'Din konto fra claude.ai'], ['codex', 'ChatGPT', '#10a37f', 'Din konto fra chatgpt.com'], ['agy', 'Gemini', '#6a9bcc', 'Din Google-konto']]
-          .map(([id, title, color, sub]) => row({ color, title, sub, run: async () => { sheet.close(); await window.__addAccount(id); } })))),
+      title: 'Tilføj konto', body: el('div', '', note('Hvad vil du tilføje? Du kan have lige så mange konti, du vil, også flere hos den samme.'),
+        ui.list(...PROVIDERS.map(([id, title, color, sub]) => row({ color, title, sub, run: async () => { sheet.close(); await (id === 'ollama' ? addOllama() : window.__addAccount(id, true)); } })))),
     });
   }
+  // Ollama har intet login. Man skriver adressen eller vælger en, hubben selv har fundet.
+  function addOllama() {
+    const address = ui.field('Adressen', { placeholder: '192.168.1.10:11434', inputMode: 'url' });
+    const nearby = el('div', ''), before = el('div', '');
+    const connect = async (url) => { await api('/api/ollama/connect', { url }); await changed(); f.close(); nameAccount({ id: 'ollama', own_name: '' }, true); };
+    const f = ui.form({
+      title: 'Forbind til Ollama', submitText: 'Forbind', fields: [before, nearby, address.box],
+      submit: async (me) => {
+        if (!address.value.trim()) { address.focus(); throw new Error('Skriv adressen på maskinen med Ollama.'); }
+        me.say('Forbinder …', 'work');
+        await connect(address.value.trim());
+        return 'bliv'; // er allerede lukket, og navnet står fremme
+      },
+    });
+    api('/api/ollama/status').then((st) => {
+      if (st.connected) before.replaceChildren(note(`Hubben bruger allerede Ollama på ${bare(st.url)}. Der kan kun være én ad gangen, så en ny adresse erstatter den.`, 'soft'));
+      if (st.found?.length) nearby.replaceChildren(group('Fundet hos dig', st.found.map((url) => row({ icon: 'chip', title: bare(url), value: 'Forbind', arrow: false, run: async () => { f.say('Forbinder …', 'work'); try { await connect(url); } catch (err) { f.say(err.message, 'bad'); } } }))));
+    }).catch(() => {});
+  }
+  const bare = (url) => url.replace(/^https?:\/\//, '');
   function removeAccount(a) {
     const name = ui.shortAgent(a.name);
     ui.ask({
-      title: `Fjern ${name}?`, yes: 'Fjern', danger: true,
-      text: 'Kontoen forsvinder fra lister, menuer, forbrug og nye samtaler. Dine gamle samtaler bliver, og selve kontoen hos udbyderen sker der ikke noget med. Hubben gemmer loginnet, så du kan hente kontoen tilbage her på siden.',
+      title: `Fjern ${name}?`, yes: 'Fjern helt', danger: true,
+      text: a.id === 'ollama' ? 'Hubben glemmer adressen, og modellerne forsvinder fra menuerne. Selve Ollama og modellerne på maskinen bliver, og dine gamle samtaler kan stadig læses.'
+        : `Loginnet bliver slettet fra hubben, og kontoen forsvinder alle steder. Vil du bruge den igen, skal du tilføje den forfra og logge ind.${/^(claude-primary|codex-1|agy)$/.test(a.id) ? ' Terminalen på serveren bruger det samme login og bliver også logget ud.' : ''} Dine gamle samtaler kan stadig læses.`,
       submit: async () => { await api(`/api/accounts/${a.id}`, null, 'DELETE'); await changed(); ui.toast(`${name} er fjernet.`); },
     });
-  }
-  async function bringBack(a) {
-    await api(`/api/accounts/${a.id}/restore`, {});
-    await changed();
-    ui.toast(`${ui.shortAgent(a.name)} er tilbage.`);
   }
   // Loginnet kører i en terminal på hubben, men man ser kun det, man skal bruge: siden, der skal åbnes, og feltet til koden.
   const AGENT = { claude: ['Claude', 'Siden viser en kode til sidst. Kopiér den, og indsæt den her.'],
     codex: ['ChatGPT', 'Til sidst kommer en side, der ikke kan vises. Det er, som det skal være. Kopiér hele adressen på den, og indsæt den her.'],
     agy: ['Gemini', 'Siden viser en kode til sidst. Kopiér den, og indsæt den her.'] };
-  window.__loginAccount = async (id) => {
+  // `named`: kontoen er ny og skal have et navn, når der er logget ind.
+  window.__loginAccount = async (id, named) => {
     const [name, hint] = AGENT[id.split('-')[0]] || [];
     if (!name) return window.__openTerminalSession((await api(`/api/accounts/${id}/login`, {})).session.id);
     const body = el('div', '');
@@ -185,7 +203,8 @@
       setTimeout(() => api(`/api/sessions/${sid}`, null, 'DELETE').catch(() => {}), 3000); // programmet får lov at gøre sig færdigt
       await window.__loadCatalog?.().catch(() => {});
       window.dispatchEvent(new CustomEvent('aihub-account', { detail: id }));
-      if (!$('welcome')) ui.toast(`${name} er klar.`); // i velkomsten får rækken et flueben
+      if (named) nameAccount({ id, own_name: '' }, true);
+      else if (!$('welcome')) ui.toast(`${name} er klar.`); // i velkomsten får rækken et flueben
       window.__loadCatalog?.(true).catch(() => {}); // listen med modeller tager lidt længere tid
     }
     await begin().catch((err) => failed(err.message));
@@ -193,19 +212,26 @@
   window.addEventListener('aihub-account', () => loadAccounts().catch(() => {}));
   function openAccount(a) {
     if (!a.logged_in && a.id === 'gh') return window.__loginAccount(a.id);
-    const sheet = ui.sheet({
+    let sheet;
+    const own = [ui.row({ icon: 'edit', title: 'Navn', value: a.own_name || 'Intet', run: () => { sheet.close(); nameAccount(a); } }),
+      ui.row({ icon: 'trash', title: 'Fjern', danger: true, run: () => { sheet.close(); removeAccount(a); } })];
+    if (a.id === 'ollama') {
+      sheet = ui.sheet({ title: ui.shortAgent(a.name), body: el('div', '', note(`Forbundet til ${a.who}.`), ui.list(ui.row({ icon: 'chip', title: 'Modeller og hukommelse', run: () => { sheet.close(); ui.open('models'); } }), ...own)) });
+      return;
+    }
+    sheet = ui.sheet({
       title: ui.shortAgent(a.name), foot: ui.button(a.logged_in ? 'Log ind igen' : 'Log ind', async () => { sheet.close(); await window.__loginAccount(a.id); }, { cls: 'lead full' }),
       body: el('div', '', note(!a.logged_in ? 'Kontoen er ikke logget ind lige nu.' : a.who ? `Logget ind som ${a.who}.` : 'Kontoen er logget ind og klar til brug.'), /@|Logged in/.test(a.detail) ? note(a.detail, 'soft') : null,
-        a.own_name !== undefined && ui.list(ui.row({ icon: 'edit', title: 'Navn', value: a.own_name || 'Intet', run: () => { sheet.close(); nameAccount(a); } }),
-          ui.row({ icon: 'trash', title: 'Fjern', danger: true, run: () => { sheet.close(); removeAccount(a); } }))),
+        a.own_name !== undefined && ui.list(...own)),
     });
   }
-  function nameAccount(a) {
+  function nameAccount(a, fresh) {
     const name = ui.field('Navn', { value: a.own_name, placeholder: 'F.eks. Hjemme eller Arbejde', maxLength: 24, autocapitalize: 'sentences' });
     ui.form({
-      title: 'Hvad skal kontoen hedde?', fields: [note('Navnet står efter agenten, når du har flere konti hos den samme.', 'soft'), name.box],
-      submit: async () => { await api(`/api/accounts/${a.id}/name`, { name: name.value.trim() }, 'PUT'); await loadAccounts(); window.__loadCatalog?.(true).catch(() => {}); },
+      title: 'Hvad skal kontoen hedde?', fields: [note(fresh ? 'Kontoen er klar. Giv den et navn, så du kan kende den i menuerne. Du kan altid ændre det.' : 'Navnet står efter agenten i menuerne.', 'soft'), name.box],
+      submit: async () => { await api(`/api/accounts/${a.id}/name`, { name: name.value.trim() }, 'PUT'); await changed(); if (fresh) ui.toast('Kontoen er gemt.'); },
     });
+    if (fresh) name.focus();
   }
   function finishLogin() {
     const url = ui.field('Adressen fra browseren', { type: 'url', placeholder: 'http://localhost:54321/callback?code=…', inputMode: 'url' });

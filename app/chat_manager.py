@@ -1133,6 +1133,16 @@ def export_chat_markdown(chat_id: str) -> tuple[str, str]:
     return f"{safe}.md", "\n".join(lines)
 
 
+def _control_hint(chat: dict[str, Any]) -> str:
+    from app import styring
+
+    try:
+        styring.chat_for(chat["id"])
+    except styring.Refused:
+        return ""
+    return media.control_hint(**styring.connected())
+
+
 def cancel_chat(chat_id: str) -> bool:
     stopped = False
     proc = _RUNNING_PROCS.get(chat_id)
@@ -1404,7 +1414,7 @@ async def stream_chat_turn(
 
     active_provider = accounts.usable(provider or chat.get("provider", "claude-primary"))
     if accounts.gone(active_provider):
-        why = "Kontoen er fjernet fra hubben. Vælg en anden til at svare, eller hent kontoen tilbage under Konti." if accounts.get(active_provider) else "Hubben kender ikke den konto, samtalen bruger. Vælg en anden til at svare, eller tilføj kontoen igen under Konti."
+        why = "Kontoen er fjernet fra hubben. Vælg en anden til at svare, eller tilføj en konto under Konti." if accounts.get(active_provider) else "Hubben kender ikke den konto, samtalen bruger. Vælg en anden til at svare, eller tilføj kontoen igen under Konti."
         yield f"data: {json.dumps({'type': 'error', 'code': 'refused', 'message': why})}\n\n"
         return
     active_surface = surface if surface in ("agent", "chat") else chat.get("surface", "agent")
@@ -1525,6 +1535,11 @@ async def stream_chat_turn(
     if not beside:
         new = switched_provider or not existing_session_id
         final_prompt += plain_text.note(hints if new else "", proj_instr)
+    # Computeren eller browseren kan være forbundet, længe efter samtalen begyndte. Der siges det én gang.
+    can_control = "" if is_chat or merging or (alt and alt["aside"]) else await asyncio.to_thread(_control_hint, chat)
+    told_control = f"{active_provider}:{can_control}"
+    if can_control and (switched_provider or not existing_session_id or chat.get("told_control") != told_control):
+        final_prompt += plain_text.note(can_control)
 
     stdin_data: bytes | None = None
     if active_provider == "ollama" and is_chat:
@@ -1562,6 +1577,8 @@ async def stream_chat_turn(
             changes.update(ultracode=claude_live.size_of(ultracode) or False, ultracode_at=now)
     # Et ekstra svar har ikke altid sit eget spørgsmål med. Så hører det til det spørgsmål, der allerede står der.
     asked = resume["of"] if resume else user_msg["id"] if not alt or alt["own"] else alt["of"]
+    if can_control:
+        changes["told_control"] = told_control
     # Det, der skal til for at fortsætte svaret, hvis hubben eller agenten går ned. Skjulte samtaler har en anden, der passer dem.
     how: dict[str, Any] | None = None if aside or merging or chat.get("sync_hidden") or (active_provider == "ollama" and is_chat) else {
         "of": asked, "provider": active_provider, "model": active_model, "effort": active_effort, "ultracode": many, "mode": active_mode, "surface": active_surface, "cwd": active_cwd,
@@ -1591,6 +1608,7 @@ async def stream_chat_turn(
 
     # Byg kommando + miljø for den valgte CLI og arbejdstilstand (auto / accept-edits / plan / manual)
     env = os.environ.copy()
+    env["AI_HUB_CHAT"] = chat_id  # så kommandoerne til pc og browser ved, hvilken samtale der spørger
     env["TERM"] = "xterm-256color"
     cmd: list[str] = []
 

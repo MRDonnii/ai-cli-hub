@@ -292,7 +292,7 @@
   }
 
   // --- Testmaskiner ---
-  const BUSY = { create: 'Opretter', start: 'Starter', stop: 'Slukker', restart: 'Genstarter', save: 'Gemmer som ren', reset: 'Går tilbage til ren', delete: 'Sletter' };
+  const BUSY = { create: 'Opretter', start: 'Starter', stop: 'Slukker', restart: 'Genstarter', save: 'Gemmer som ren', reset: 'Går tilbage til ren', delete: 'Sletter', move: 'Flytter ind i hubben' };
   const hosts = () => S.machines.filter((m) => m.docker);
   const allVms = () => hosts().flatMap((m) => (S.vms[m.id] || []).map((v) => ({ ...v, mid: m.id })));
   const vmId = (v) => `${v.mid}/${v.name}`;
@@ -410,7 +410,7 @@
     const still = (v) => v && [{ ...v, step: '', progress: 0 }, vmState(v)];
     liveSheet(find().title || find().name, () => still(find()), (me) => {
       const v = find(), title = v.title || v.name, on = v.state === 'running', made = v.state !== 'creating';
-      const facts = [v.system_name !== title && v.system_name, v.ram && `${v.ram} GB hukommelse`, v.disk && `${v.disk} GB disk`, hosts().length > 1 && machine(v.mid)?.name].filter(Boolean).join(' · ');
+      const facts = [v.system_name !== title && v.system_name, v.ram && `${v.ram} GB hukommelse`, v.disk && `${v.disk} GB disk`, hosts().length > 1 && machine(v.mid)?.name, `Kører i ${v.inside ? 'hubben' : 'sin egen container på serveren'}`].filter(Boolean).join(' · ');
       const sure = (o) => () => ask(o);
       return [
         note(`${vmText(v)}${v.error ? `. ${v.error}` : '.'}${!on && v.auto_off && !v.error ? ' Den slukkede selv, fordi den ikke blev brugt.' : ''}`, v.error ? 'bad' : ''),
@@ -424,6 +424,10 @@
         ].filter(Boolean), facts),
         made && group('', [row({ icon: 'clock', title: 'Slukker selv', value: v.idle ? `Efter ${idleText(v.idle)}` : 'Aldrig', run: () => editIdle(v) })],
           v.idle ? `Den tænder, når du eller en agent skal bruge den, og slukker selv, når den ikke har været brugt i ${idleText(v.idle)}.` : 'Den tænder, når du eller en agent skal bruge den. Du skal selv slukke den igen.'),
+        made && !v.busy && v.stay === '' && !(on && !v.ready) && group('', [row({ icon: 'box', title: 'Flyt ind i hubben', arrow: false, run: sure({ title: `Flyt ${title} ind i hubben?`, yes: 'Flyt', submit: () => act(v, 'move'), text: `Så ligger den ikke længere for sig selv i serverens Docker-liste. Alt på maskinen følger med. ${on ? 'Den bliver genstartet.' : 'Den bliver tændt for at se, om den virker, og slukket igen.'} Det tager et par minutter.` }) })],
+          'Den gamle container fjernes først, når maskinen er set virke inde i hubben. Går det galt, bliver den, hvor den er. Start den ikke selv i Docker imens.'),
+        made && v.stay && note(v.stay, 'soft'),
+        made && v.inside && note('USB-enheder kan ikke bruges på den. Hubben har med vilje ikke adgang til serverens USB-stik.', 'soft'),
         made && !v.busy && group('Prøv ting af', [
           !(on && !v.ready) && row({ icon: 'save', title: 'Gem som ren', arrow: false, run: sure({ title: `Gem ${title} som ren?`, yes: 'Gem', submit: () => act(v, 'save'), text: `Maskinen, som den er nu, bliver den tilstand, du kan gå tilbage til.${v.saved ? ' Den, du gemte sidst, bliver overskrevet.' : ''} ${on ? 'Maskinen er slukket, mens der gemmes.' : ''}`.trim() }) }),
           v.saved && row({ icon: 'history', title: 'Gå tilbage til ren', arrow: false, run: sure({ title: `Gå tilbage til den rene ${title}?`, yes: 'Gå tilbage', danger: true, submit: () => act(v, 'reset'), text: 'Alt, der er lavet på maskinen, siden den blev gemt som ren, forsvinder.' }) }),
@@ -486,6 +490,7 @@
     const where = select('Server', able.map((m) => [m.id, m.name]));
     const state = el('div', '');
     const free = note('', 'soft');
+    const about = note('', 'soft');
     const systems = el('div', 'mach-systems');
     systems.setAttribute('role', 'radiogroup');
     systems.setAttribute('aria-label', 'System');
@@ -518,7 +523,7 @@
       const s = chosen();
       if (!s) return;
       if (!edited) name.value = s.name;
-      ram.value = Math.max(2, Math.min(s.ram, Math.floor(info.ram_free - 2)));
+      ram.value = Math.max(2, Math.min(s.ram, Math.floor(info.ram_free - info.spare)));
       disk.value = s.disk;
       cpu.value = Math.max(1, Math.min(s.cpu, info.cpu));
       desktop.box.classList.toggle('hidden', s.family !== 'linux');
@@ -552,15 +557,18 @@
         return el('label', 'mach-system', r, el('span', '', s.name));
       }));
       lang.replaceChildren(...got.languages.map((l) => new Option(l.name, l.id)));
+      place.box.classList.toggle('hidden', got.inside); // inde i hubben er der kun én mappe
       place.replaceChildren(...got.disks.map((x) => new Option(`${x.path} (${x.free_gb} GB ledig)`, x.suggest)));
       state.replaceChildren();
+      about.textContent = got.inside ? 'Den kommer til at køre inde i hubben. USB-enheder kan ikke bruges på den. Bruger du din egen Windows-fil, så vælg samme sprog som i filen.'
+        : got.could_be_inside ? 'Den får sin egen container på serveren. Testmaskiner kan køre inde i hubben, når den får adgang til /dev/kvm.' : '';
       showFree();
       rest.classList.remove('hidden');
       me.ok.hidden = false;
       pick();
     };
     const folded = fold('Flere valg', el('div', 'mach-three', ram.box, disk.box, cpu.box), place.box, desktop.box, iso.box);
-    const rest = el('div', 'u-fields', systems, el('div', 'mach-two', name.box, lang.box), free, folded, note('Windows tager længst, fordi hele systemet først skal hentes. Du kan følge med i listen.', 'soft'));
+    const rest = el('div', 'u-fields', systems, el('div', 'mach-two', name.box, lang.box), free, folded, about, note('Windows tager længst, fordi hele systemet først skal hentes. Du kan følge med i listen.', 'soft'));
     if (able.length > 1) me.body.append(where.box);
     me.body.append(rest, state);
     const showFree = () => { free.textContent = `Ledigt på serveren: ${Math.floor(info.ram_free)} GB hukommelse, ${info.disks[place.selectedIndex].free_gb} GB disk og ${info.cpu} kerner.`; };

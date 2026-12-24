@@ -41,7 +41,10 @@
   .mb-title .mb-ic svg { width:18px; height:18px; }
   .shell .mb-title.new::after { content:""; width:8px; height:8px; flex:none; margin-right:4px; border-radius:50%; background:var(--blue); }
   #mb-menu { position:absolute; z-index:4; left:12px; top:calc(var(--sat) + 8px); }
-  .shell:not([data-mb="home"], [data-mb="page"]) #mb-menu { visibility:hidden; }
+  .shell:not([data-mb="home"], [data-mb="page"], [data-mb="chat"]) #mb-menu { visibility:hidden; }
+  /* I en samtale står menuknappen øverst til venstre, hvor tilbageknappen var. Samtalen forlades med fanerne nedenfor. */
+  .shell[data-mb="chat"] .chat-controls { padding-left:68px; }
+  .shell[data-mb="chat"] .chat-controls > .mb-back { visibility:hidden; }
   .shell .topbar { height:var(--top-h); padding:var(--sat) 12px 0; }
   .shell .topbar-title { font-size:18px; }
   .shell .view:not(.view-chat):not(#view-terminal) { padding-bottom:calc(var(--pad) + 16px); }
@@ -97,9 +100,8 @@
   /* Menuknap, titel og handling står på én linje, som bliver stående, når man ruller. I et projekt er tilbageknappen med i linjen. */
   .mb-page .pg-wide { padding-top:0; }
   .mb-page .pg-head { position:sticky; top:0; z-index:5; min-height:calc(var(--sat) + 58px); margin:0 -16px 8px; padding:calc(var(--sat) + 8px) 12px 6px 68px; background:var(--bg); }
-  .mb-page .pg-head-one { padding-left:16px; }
+  .mb-page .pg-head-one { padding-left:68px; } /* plads til menuknappen, også inde i et projekt */
   .mb-page .pg-head::after { content:""; position:absolute; inset:100% 0 auto; height:20px; background:linear-gradient(var(--soft)); pointer-events:none; }
-  .shell[data-mb="page"][data-mb-deep] #mb-menu { visibility:hidden; }
   .mb-none { height:100%; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; color:var(--faint); font-size:15px; }
   .mb-none .mb-ic svg { width:34px; height:34px; }
   .mb-none p { margin:0; }

@@ -6,6 +6,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import platform
 import pty
 import signal
@@ -67,14 +68,11 @@ from app.chat_manager import (
     update_chat_settings,
     upsert_chat_project,
 )
-from app import account_names, accounts, app_projects, branch, changes, chat_manager, claude_live, downloads, gallery, guests, handover, listen, machines_api, media, ollama_manager, pictures, prefs, push, putaway, raad, rooms_api, search, since, speech, spoerg, tailscale_manager, vms, waiting, welcome, working
+from app import account_names, accounts, app_projects, branch, browser_link, changes, chat_manager, claude_live, downloads, gallery, guests, handover, listen, machines_api, media, ollama_manager, pictures, prefs, push, putaway, raad, rooms_api, search, since, speech, spoerg, styring, tailscale_manager, vms, waiting, welcome, working
 from app.companion_manager import (
-    capture_companion_screenshot,
     close_logged_out,
     handle_companion_message,
-    list_companions,
     register_companion,
-    send_companion_command,
     unregister_companion,
 )
 from app.cli_manager import _UPDATE_JOBS, get_accounts_status, get_cli_status, start_cli_update
@@ -174,6 +172,10 @@ async def start_background(first: bool = True) -> None:
     app.state.guest_task = asyncio.create_task(guests.sweep())
     tailscale_manager.start()
     claude_live.start()
+    try:
+        await asyncio.to_thread(styring.offer_commands)
+    except OSError as exc:
+        print(f"[AI-CLI-Hub] Kommandoen pc: {exc}", flush=True)
     waiting.start()
     app.state.trim_logs_task = asyncio.create_task(_trim_logs_loop())
     await machines_api.startup(first)
@@ -419,19 +421,6 @@ class EnabledBody(BaseModel):
     enabled: bool
 
 
-class CompanionExecBody(BaseModel):
-    command: str
-    cwd: str | None = None
-
-
-class CompanionOpenBody(BaseModel):
-    target: str
-
-
-class CompanionScreenshotBody(BaseModel):
-    chat_id: str
-
-
 class SkillBody(BaseModel):
     id: str | None = None
     name: str
@@ -537,6 +526,7 @@ async def auth_login(body: LoginBody, request: Request, response: Response):
 async def auth_logout(request: Request, response: Response):
     revoke_session(request.cookies.get(SESSION_COOKIE))
     await close_logged_out()
+    await browser_link.logged_out()
     response.delete_cookie(SESSION_COOKIE, path="/")
     return {"ok": True}
 
@@ -545,6 +535,7 @@ async def auth_logout(request: Request, response: Response):
 async def auth_change_password(body: PasswordBody, _user: str = Depends(get_current_user)):
     change_password(body.current_password, body.new_password, body.new_username)
     await close_logged_out()
+    await browser_link.logged_out(everything=True)
     return {"ok": True}
 
 
@@ -660,8 +651,16 @@ async def api_hub_update_status(_user: str = Depends(get_current_user)):
 def api_accounts(_user: str = Depends(get_current_user)):
     if accounts.remember():  # der er logget ind fra en terminal
         _accounts_changed()
-    # Pladser, ingen har brugt, vises ikke. De fjernede er med, så de kan hentes tilbage.
-    return {"accounts": [a for a in get_accounts_status() if a.get("listed", True) or a.get("removed")]}
+    # Pladser, ingen har brugt, og fjernede konti er ikke med.
+    return {"accounts": [*(a for a in get_accounts_status() if a.get("listed", True)), *_ollama_row()]}
+
+
+def _ollama_row() -> list[dict[str, Any]]:
+    conf = ollama_manager.config()
+    if not conf.get("url"):
+        return []
+    return [{"id": "ollama", "cli": "ollama", "name": account_names.full("Ollama", "ollama"), "own_name": account_names.own("ollama"),
+             "who": re.sub(r"^https?://", "", conf["url"]), "color": "#e5e7eb", "logged_in": True, "listed": True, "detail": ""}]
 
 
 class AccountNameBody(BaseModel):
@@ -711,6 +710,9 @@ def _in_use(pid: str) -> str:
         return f"Kontoen bruges af {'den planlagte opgave' if len(names) == 1 else 'de planlagte opgaver'} {', '.join(names[:3])}{' og flere' if len(names) > 3 else ''}. Vælg en anden konto under Planlagt, eller slå {'den' if len(names) == 1 else 'dem'} fra først."
     if any(r["running"] and r["hub_account"] == pid for r in list_rc_services()):
         return "Der kører agenter til Claude-appen med kontoen. Stop dem først under Remote Control."
+    # Et program, der stadig er åbent, kan skrive sit login ned igen.
+    if open_ := [f"»{s['title']}«" for s in list_sessions() if s.get("kind") != "login" and accounts.key(s.get("preset")) == pid]:
+        return f"Kontoen er åben i {'terminalen' if len(open_) == 1 else 'terminalerne'} {', '.join(open_[:3])}. Luk {'den' if len(open_) == 1 else 'dem'} først under Terminal."
     return ""
 
 
@@ -718,9 +720,12 @@ def _in_use(pid: str) -> str:
 async def api_account_remove(account_id: str, _user: str = Depends(get_current_user)):
     pid = accounts.key(account_id)
     acc = accounts.get(pid)
-    if not acc or acc.get("removed"):
+    if pid == "ollama" and not ollama_manager.connected() or pid != "ollama" and (not acc or acc.get("removed")):
         raise HTTPException(status_code=404, detail="Kontoen er allerede fjernet.")
     why = await asyncio.to_thread(_in_use, pid)
+    if pid == "ollama" and not why:
+        await asyncio.to_thread(ollama_manager.disconnect)
+        return {"ok": True}
     if not why and await claude_live.leave(pid):
         why = "Kontoen arbejder stadig i baggrunden. Vent, til den er færdig, eller stop den først."
     if why:
@@ -728,18 +733,12 @@ async def api_account_remove(account_id: str, _user: str = Depends(get_current_u
     for s in list_sessions():
         if s.get("kind") == "login" and accounts.key(s.get("account")) == pid:
             kill_session(s["id"])
-    await asyncio.to_thread(accounts.remove, pid)
-    await asyncio.to_thread(_accounts_changed)
-    return {"ok": True}
-
-
-@app.post("/api/accounts/{account_id}/restore")
-def api_account_restore(account_id: str, _user: str = Depends(get_current_user)):
     try:
-        accounts.restore(account_id)
-    except KeyError:
-        raise HTTPException(status_code=404, detail="Kontoen er ikke fjernet.")
-    _accounts_changed()
+        await asyncio.to_thread(accounts.remove, pid)
+    except OSError:
+        raise HTTPException(status_code=500, detail="Kontoen kunne ikke fjernes helt. Se efter, om disken er fuld eller låst.")
+    account_names.rename(pid, "")
+    await asyncio.to_thread(_accounts_changed)
     return {"ok": True}
 
 
@@ -1405,7 +1404,8 @@ async def ws_companion(websocket: WebSocket):
         while True:
             raw = await websocket.receive_text()
             msg = json.loads(raw)
-            handle_companion_message(client.id, msg)
+            if isinstance(msg, dict):
+                handle_companion_message(client.id, msg)
     except Exception:
         pass
     finally:
@@ -1413,47 +1413,13 @@ async def ws_companion(websocket: WebSocket):
             unregister_companion(client.id)
 
 
-def _allow_local_or_auth(request: Request) -> str:
-    if is_direct_local(request):
-        return "local-cli"
-    return get_current_user(request)
-
-
-@app.get("/api/companions")
-async def api_companions_list(_user: str = Depends(_allow_local_or_auth)):
-    return {"companions": list_companions()}
-
-
-@app.post("/api/companions/{cid}/screenshot")
-async def api_companion_screenshot(cid: str, body: CompanionScreenshotBody, _user: str = Depends(_allow_local_or_auth)):
-    try:
-        att = await capture_companion_screenshot(cid, body.chat_id)
-        return {"attachment": att}
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
-
-@app.post("/api/companions/{cid}/exec")
-async def api_companion_exec(cid: str, body: CompanionExecBody, _user: str = Depends(_allow_local_or_auth)):
-    try:
-        return await send_companion_command(cid, "exec", {"command": body.command, "cwd": body.cwd}, timeout=30.0)
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
-
-@app.post("/api/companions/{cid}/open")
-async def api_companion_open(cid: str, body: CompanionOpenBody, _user: str = Depends(_allow_local_or_auth)):
-    try:
-        return await send_companion_command(cid, "open", {"target": body.target}, timeout=15.0)
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
-
+app.include_router(styring.router)
 app.include_router(machines_api.router)
 app.include_router(rooms_api.router)
 app.include_router(media.router)
 app.include_router(gallery.router)
 app.include_router(changes.router)
+app.include_router(browser_link.router)
 
 
 # --- WebSocket PTY Terminal ---

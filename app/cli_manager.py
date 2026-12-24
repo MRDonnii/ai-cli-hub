@@ -235,7 +235,6 @@ def _account_row(acc: dict[str, Any]) -> dict[str, Any]:
         "subtitle": f"~/{acc['home']}",
         "logged_in": ok and not acc.get("removed"),
         "listed": accounts.shown(acc),
-        "removed": bool(acc.get("removed")),
         "updated_at": at,
         "detail": "Login fundet" if ok else "Mangler login",
         "login_cmd": accounts.shell(pid, command),

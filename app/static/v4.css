@@ -51,17 +51,3 @@
   background: #ffffff;
 }
 
-/* PC Companion badge i topbaren */
-.pc-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  font-size: 11.5px;
-  font-weight: 600;
-  background: color-mix(in srgb, var(--ok) 16%, transparent);
-  border: 1px solid color-mix(in srgb, var(--ok) 45%, transparent);
-  color: var(--ok-text);
-  white-space: nowrap;
-}

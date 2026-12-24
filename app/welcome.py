@@ -78,7 +78,7 @@ class CodeBody(BaseModel):
 
 
 def _account(account_id: str) -> dict[str, Any]:
-    acc = next((a for a in get_accounts_status(github=account_id == "gh") if a["id"] == account_id and not a.get("removed")), None)
+    acc = next((a for a in get_accounts_status(github=account_id == "gh") if a["id"] == account_id and not accounts.gone(account_id)), None)
     if not acc:
         raise HTTPException(status_code=404, detail="Ukendt konto")
     return acc

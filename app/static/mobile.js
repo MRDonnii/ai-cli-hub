@@ -97,6 +97,7 @@
   const fresh = (c) => state.unreadChatIds.has(c.id) && c.id !== state.activeChatId;
   const kindOf = (c) => (c.surface === 'chat' ? 'chat' : 'code');
   const draftOf = (c) => (c.id === state.activeChatId ? '' : window.__husk?.draftOf(c) || '');
+  const atWork = (c) => busy(c) || c.behind > 0; // svaret er færdigt, men hjælperne arbejder videre
   const listed = () => state.chats.filter((c) => c.message_count || busy(c) || c.queued || draftOf(c));
   const titleOf = (c) => (c.title && c.title !== 'Ny opgave' ? c.title : 'Ny samtale');
   function ago(sec) {
@@ -193,7 +194,8 @@
   }
 
   // Top
-  const menuBtn = button('mb-round', 'Åbn menuen', 'menu', () => openSide());
+  // Trykkes der igen, mens menuen er åben, lukkes den. Ellers kommer man ikke tilbage til samtalen.
+  const menuBtn = button('mb-round', 'Åbn menuen', 'menu', () => (side.open ? closeSide() : openSide()));
   menuBtn.id = 'mb-menu';
   const title = el('button', 'mb-title', el('span', ''), svg('down'));
   title.type = 'button';
@@ -327,7 +329,7 @@
     }
     // Har man lige siddet ved en anden enhed, er det den samtale, man vil videre med.
     const from = proj ? null : window.__husk?.elsewhere();
-    const c = proj ? null : from?.chat || all.find(busy) || all.find(fresh) || all.find((x) => Date.now() / 1000 - x.updated_at < 86400);
+    const c = proj ? null : from?.chat || all.find(busy) || all.find(atWork) || all.find(fresh) || all.find((x) => Date.now() / 1000 - x.updated_at < 86400);
     resume.hidden = !c;
     if (!c) return;
     const now = `${c.id}|${c.title}|${statusOf(c)}|${c.doing}|${from?.kind}`;
@@ -336,7 +338,7 @@
     resume.classList.toggle('from', Boolean(from));
     resume.dataset.id = c.id;
     if (from) resume.replaceChildren(svg(from.icon), el('span', 'mb-resume-s', `Fortsæt fra ${from.kind}:`), el('span', 'mb-resume-t', titleOf(c)));
-    else resume.replaceChildren(busy(c) ? star() : fresh(c) ? el('i', 'mb-dot') : svg(kindOf(c)), el('span', 'mb-resume-t', titleOf(c)), el('span', 'mb-resume-s', c.ask ? 'venter på dit svar' : busy(c) ? 'svarer nu' : fresh(c) ? newsOf(c).toLowerCase() : ago(c.updated_at)));
+    else resume.replaceChildren(atWork(c) ? star() : fresh(c) ? el('i', 'mb-dot') : svg(kindOf(c)), el('span', 'mb-resume-t', titleOf(c)), el('span', 'mb-resume-s', c.ask ? 'venter på dit svar' : busy(c) ? 'svarer nu' : c.behind ? 'arbejder i baggrunden' : fresh(c) ? newsOf(c).toLowerCase() : ago(c.updated_at)));
     resume.onclick = () => openChat(c.id);
   }
 
@@ -349,7 +351,7 @@
       const on = name === tab;
       b.classList.toggle('on', on);
       if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
-      b.classList.toggle('new', (name === 'chat' || name === 'code') && all.some((c) => kindOf(c) === name && (fresh(c) || busy(c))));
+      b.classList.toggle('new', (name === 'chat' || name === 'code') && all.some((c) => kindOf(c) === name && (fresh(c) || atWork(c))));
     }
   }
 
@@ -357,7 +359,7 @@
     if (!phone.matches) return;
     const c = pending ? state.chats.find((x) => x.id === pending.cid) : activeRow() || state.activeChat;
     text(title.firstChild, pending?.start ? '' : c && !pending?.send ? titleOf(c) : 'Ny samtale');
-    title.classList.toggle('new', listed().some((x) => window.__kind.fits(x) && x.id !== state.activeChatId && x.id !== pending?.cid && (fresh(x) || busy(x))));
+    title.classList.toggle('new', listed().some((x) => window.__kind.fits(x) && x.id !== state.activeChatId && x.id !== pending?.cid && (fresh(x) || atWork(x))));
     const at = where();
     const ask = at === 'chat' || innerWidth < 390 ? 'Skriv en besked' /* den lange er der ikke plads til på en smal telefon */ : 'Spørg om hvad som helst';
     if (at !== 'view' && input.placeholder !== ask) input.placeholder = ask;
@@ -628,10 +630,8 @@
   }
   function plusMenu() {
     const agent = !root.classList.contains('chat-surface');
-    const pc = $('chat-pc-screen-btn');
     const more = [
       { icon: 'back', text: 'Tilbage', keep: true, run: () => me.fill(first) }, '-',
-      !pc.classList.contains('hidden') && { icon: 'screen', text: 'Billede af din pc', run: () => pc.click() },
 { icon: 'meter', text: 'Forbrug lige nu', run: () => window.__forbrug.open() },
       agent && { icon: 'team', text: 'Flere agenter på opgaven', run: () => window.__raad.openTeam() },
     ];
@@ -997,7 +997,7 @@
     if (name === 'projects') {
       return projectsByUse().slice(0, 4).map((p) => {
         const mine = listed().filter((c) => c.project_id === p.id);
-        return { icon: 'projects', text: p.name, dot: mine.some(fresh), live: mine.some(busy), run: () => openProject(p.id) };
+        return { icon: 'projects', text: p.name, dot: mine.some(fresh), live: mine.some(atWork), run: () => openProject(p.id) };
       });
     }
     if (name === 'artifacts') return recentViews.slice(0, 4).map((it) => ({ icon: it.kind === 'image' ? 'photos' : 'file', text: it.name || it.title || it.chat_title, run: () => openView(it) }));

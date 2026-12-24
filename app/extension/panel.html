@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="da">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>AI CLI Hub</title>
+<link rel="stylesheet" href="panel.css">
+</head>
+<body>
+<header id="top"></header>
+<div id="where" role="status" hidden></div>
+<main id="main" tabindex="-1"></main>
+<div id="cards" aria-live="assertive"></div>
+<form id="form" hidden>
+  <div id="files" hidden></div>
+  <textarea id="text" rows="1" placeholder="Skriv en besked" aria-label="Din besked"></textarea>
+  <div class="tools">
+    <button type="button" id="page" class="chip"></button>
+    <button type="button" id="picked" class="chip"></button>
+    <button type="button" id="control" class="chip"></button>
+  </div>
+  <div class="bottom">
+    <select id="agent" aria-label="Hvem svarer"></select>
+    <select id="model" aria-label="Model"></select>
+    <span class="space"></span>
+    <button type="button" id="stop" class="send stop" aria-label="Stop svaret" title="Stop svaret" hidden></button>
+    <button type="submit" id="send" class="send" aria-label="Send" title="Send" disabled></button>
+  </div>
+</form>
+<p id="note" role="status" hidden></p>
+<script type="module" src="panel.js"></script>
+</body>
+</html>

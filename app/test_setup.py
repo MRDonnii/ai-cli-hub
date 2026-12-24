@@ -63,12 +63,12 @@ def _place(family: str) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]
         except (RuntimeError, ValueError, KeyError, OSError) as exc:
             why.append(f"{m['name']}: {exc}")
             continue
-        ram = min(system["ram"], int(info["ram_free"] - 2))
+        ram = min(system["ram"], int(info["ram_free"] - info["spare"]))
         need = min(system["disk"], 40) + 10
         if not info["kvm"]:
             why.append(f"{m['name']} har ikke virtualisering slået til. Slå Intel VT-x eller AMD SVM til i BIOS.")
         elif ram < min(4, system["ram"]):
-            why.append(f"{m['name']} har kun {info['ram_free']:.0f} GB ledig hukommelse. {system['name']} skal bruge mindst 4 GB og 2 GB i overskud.")
+            why.append(f"{m['name']} har kun {info['ram_free']:.0f} GB ledig hukommelse. {system['name']} skal bruge mindst 4 GB og {info['spare']} GB i overskud.")
         elif not (roomy := [d for d in info["disks"] if d["free_gb"] >= need]):
             why.append(f"{m['name']} har ikke {need} GB ledig disk.")
         else:
@@ -141,7 +141,7 @@ def wait(name: str, seconds: int, say) -> bool:
                 return True
             if live.get("error"):
                 raise RuntimeError(live["error"])
-            if live.get("state") == "exited" and vms._state(vm["host"]).get(vm["name"], {}).get("installed"):
+            if live.get("state") == "exited" and vms._installed(vm["host"], vm["name"]):
                 return True  # færdig og slukket igen. Den tænder, når den bliver brugt.
             step = live.get("step") or "Starter"
         if step != last:

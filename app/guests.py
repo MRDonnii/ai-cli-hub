@@ -110,6 +110,11 @@ def _note(g: dict[str, Any], text: str) -> None:
     g["log"] = [*g.get("log", []), [int(time.time()), text]][-100:]
 
 
+def has_been_in(chat_id: str) -> bool:
+    """Har en gæst startet samtalen eller skrevet i den? Også en gæst, der er gået igen, for teksten står der stadig."""
+    return any(chat_id in g.get("chats", []) or chat_id in g.get("sent", []) for g in _read()["guests"])
+
+
 def current(request: Request) -> dict[str, Any] | None:
     """Gæsten bag kaldet, når det kommer fra en gæst. Sat af filteret, aldrig ud fra noget i selve kaldet."""
     return request.scope.get(SCOPE_KEY)
@@ -152,12 +157,14 @@ _HELP = [
 ]
 # Siden spørger om disse ved start. En gæst får tomme svar frem for fejl.
 _EMPTY: dict[str, dict[str, Any]] = {
-    "/api/chat-projects": {"projects": []}, "/api/skills": {"skills": []}, "/api/companions": {"companions": []},
+    "/api/chat-projects": {"projects": []}, "/api/skills": {"skills": []}, "/api/styring": {"active": [], "devices": []},
     "/api/projects": {"projects": []}, "/api/sessions": {"sessions": []}, "/api/rc": {"services": []},
 }
 
 
 def _allowed(method: str, path: str, g: dict[str, Any]) -> bool:
+    if "/files/" in path and "styring-" in path:  # billeder af ejerens egen skærm og browser
+        return False
     for methods, pattern in _ALWAYS + (_HELP if g["level"] == "help" else []):
         if method not in methods.split("|"):
             continue
@@ -289,6 +296,11 @@ class GuestGate:
                     mine = _find(data, g["id"])
                     mine["sent"] = sorted({*mine.get("sent", []), chat_id})
                     _note(mine, f"Skrev i en samtale ({chat_id})")
+
+            if method == "POST" and (chat := re.match(_CHAT, path)):
+                from app import styring
+
+                await styring.guest_came(chat["chat"])
 
         looked = time.time()
 

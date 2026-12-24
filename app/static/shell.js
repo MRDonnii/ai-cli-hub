@@ -268,9 +268,7 @@
       input.dispatchEvent(new Event('input', { bubbles: true }));
     };
     const slash = btn('sh-row', 'Brug en skill', null, () => write(`/${input.value}`));
-    const shot = asRow('chat-pc-screen-btn', 'Skærmbillede fra din pc');
-    shot.classList.add('hidden');
-    plusMenu.append(asRow('chat-upload-btn', 'Vedhæft fil eller billede'), shot, slash, el('hr', ''), allBtn, teamBtn);
+    plusMenu.append(asRow('chat-upload-btn', 'Vedhæft fil eller billede'), slash, el('hr', ''), allBtn, teamBtn);
     const plusWrap = el('div', 'sh-pop', plus, plusMenu);
     menu(plus, plusMenu);
 

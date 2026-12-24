@@ -10,6 +10,7 @@
     screen: '<rect x="3.5" y="5" width="17" height="11.5" rx="2"/><path d="M9 20h6M12 16.5V20"/>',
     power: '<path d="M12 4v7.5M7.5 6.8a7 7 0 1 0 9 0"/>',
     user: '<circle cx="12" cy="8.5" r="3.5"/><path d="M5 19.5c.7-3.7 3.3-5.5 7-5.5s6.3 1.8 7 5.5"/>',
+    hand: '<path d="M6 4.5 18.5 11l-5.3 1.7L11 18z"/>',
     check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
   };
   const read = (store) => { try { return JSON.parse(store.getItem(KEY)); } catch { return null; } };
@@ -96,6 +97,12 @@
     if (sent.has(key)) b.setAttribute('aria-disabled', 'true');
     presses[key] = run;
     return b;
+  }
+  // Kun appen selv kan slå det til. Et tryk åbner dens egen rude.
+  function control() {
+    if (!APP || !app?.control) return null;
+    const words = { off: 'Lad agenter styre computeren', lost: 'Styring: ingen forbindelse', refused: 'Styring: log ind i hubben', idle: 'Agenter kan bede om at styre', asking: 'En agent spørger dig' }[app.control] || 'En agent styrer computeren';
+    return el('div', 'rows', row('control', ['active', 'paused', 'asking'].includes(app.control) ? el('i', 'dot ask') : icon('hand'), words));
   }
   const row = (key, mark, words) => button(key, 'row', () => go(key === 'login' || key === 'work' ? 'main' : key), mark, el('span', '', words));
   const go = (what) => { if (APP) leave(); tell(what); }; // ruden lukker, og så skal den ikke hente mere
@@ -205,6 +212,7 @@
     return [
       why && el('section', '', el('p', 'bad', why)),
       working(),
+      control(),
       (accounts.length || usage || !why) && el('section', '', el('div', 'head', el('h2', '', 'Forbrug')),
         ...(accounts.length ? accounts.map(account) : [el('p', 'soft', usage ? 'Ingen konti er logget ind' : failed.usage ? 'Ingen tal lige nu' : 'Henter tal …')])),
       why ? appRow() && el('section', '', appRow()) : updates(),

@@ -1,0 +1,15 @@
+/* Linjen over skrivefeltet, mens en agent styrer computeren eller browseren */
+.st-line { display:flex; align-items:center; gap:10px; box-sizing:border-box; width:100%; max-width:var(--st-w, 760px); min-height:46px; margin:0 auto 8px; padding:4px 6px 4px 16px; border-radius:999px;
+  background:var(--panel); border:1px solid color-mix(in srgb, var(--accent) 45%, var(--border)); color:var(--text); font-size:14.5px; pointer-events:auto; animation:st-in .24s cubic-bezier(.32,.72,0,1); }
+.st-line i { flex:none; width:8px; height:8px; border-radius:50%; background:var(--accent); animation:st-breathe 2.4s ease-in-out infinite; }
+.st-line.calm i { background:var(--faint); animation:none; }
+.st-line span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.st-line button { flex:none; min-height:36px; padding:0 16px; border:0; border-radius:999px; background:var(--panel-2); color:var(--text); font:inherit; font-weight:550; cursor:pointer; }
+.st-line button:active { transform:scale(.97); }
+.st-line button:disabled { opacity:.5; }
+@keyframes st-in { from { opacity:0; transform:translateY(8px); } }
+@keyframes st-breathe { 50% { opacity:.35; } }
+@media (hover:none) { .st-line button { min-height:44px; } .st-line { min-height:54px; } }
+@media (prefers-reduced-motion:reduce) { .st-line, .st-line i { animation:none; } }
+.st-sheet { display:flex; flex-direction:column; gap:20px; }
+.st-sheet .u-group { margin:0; }

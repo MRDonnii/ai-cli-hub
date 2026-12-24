@@ -958,7 +958,7 @@ async def _tend() -> None:
         sid = ((chat or {}).get(key) or {}).get(app.get("account"))
         if not sid or accounts.gone(app["account"]) or not app.get("args") or not Path(app.get("cwd") or "/-").is_dir():
             continue
-        env = _claude_env(app["account"], {**os.environ, "TERM": "xterm-256color"})
+        env = _claude_env(app["account"], {**os.environ, "AI_HUB_CHAT": cid, "TERM": "xterm-256color"})
         live = _Live(cid, app["account"], [*app["args"], *spoerg.live_flags(app["args"])], app["cwd"], env, sid)
         path = await asyncio.to_thread(_transcript, live.config, sid)
         if not path or await asyncio.to_thread(open_elsewhere, live.config, sid):

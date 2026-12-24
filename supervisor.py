@@ -27,7 +27,9 @@ POINTER = RELEASES / "active.json"
 RUN = Path(os.environ.get("AI_HUB_RUN_DIR", "/run/ai-hub"))
 PORT = int(os.environ.get("AI_HUB_PORT", "8560"))
 TRIAL_S = float(os.environ.get("AI_HUB_TRIAL_S", "12"))  # så længe står den gamle klar til at tage over igen
-STOP_S = 22  # docker stop venter 25
+STOP_S = 22  # så længe har hubben til at gøre pænt færdigt
+VM_STOP_S = 85  # så længe har testmaskinerne. docker stop venter 100
+VMS = RUN / "vms"  # her holder app/vm_inside.py styr på de testmaskiner, der kører inde i containeren
 
 
 def log(text: str) -> None:
@@ -69,6 +71,56 @@ def get(address, path: str, timeout: float = 5) -> tuple[int, bytes]:
         return res.status, res.read()
     finally:
         conn.close()
+
+
+def machine_alive(folder: Path) -> int:
+    """Processen bag en tændt testmaskine. 0, når den er slukket."""
+    try:
+        pid = json.loads((folder / "run.json").read_text())["pid"]
+        return pid if f"process={folder.name}\0" in Path(f"/proc/{pid}/cmdline").read_bytes().decode("utf-8", "replace") else 0
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0
+
+
+def ask_machine(folder: Path, command: str) -> None:
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(2)
+            s.connect(str(folder / "qmp"))
+            with s.makefile("rw", encoding="utf-8") as f:
+                f.readline()
+                for name in ("qmp_capabilities", command):
+                    f.write(json.dumps({"execute": name}) + "\n")
+                    f.flush()
+                    while (line := f.readline()) and not {"return", "error"} & json.loads(line).keys():
+                        pass
+    except (OSError, ValueError):
+        pass  # den er ved at slukke, eller den svarer ikke
+
+
+def machines_off(done: threading.Event) -> None:
+    """Slukker testmaskinerne pænt. Ellers ville de miste strømmen, når containeren stopper."""
+    try:
+        VMS.mkdir(parents=True, exist_ok=True)
+        (VMS / ".lukker").write_text("")  # ingen kan tændes herfra
+        begun, asked = time.monotonic(), 0
+        while up := [d for d in VMS.iterdir() if d.is_dir() and machine_alive(d)]:
+            spent = time.monotonic() - begun
+            if spent > VM_STOP_S:
+                break
+            if asked == 0 or (asked == 1 and spent > 20):
+                asked += 1
+                for d in up:
+                    ask_machine(d, "system_powerdown")
+            elif spent > VM_STOP_S - 5 and asked < 3:
+                asked = 3
+                for d in up:
+                    ask_machine(d, "quit")
+            time.sleep(0.2)
+    except OSError as exc:
+        log(f"Testmaskinerne kunne ikke slukkes pænt: {exc}")
+    finally:
+        done.set()
 
 
 class App:
@@ -166,7 +218,8 @@ class Supervisor:
         tmp.symlink_to(slot)
         tmp.replace(link)
         if slot == IMAGE:
-            POINTER.unlink(missing_ok=True)
+            if self.pick() != IMAGE:  # en ældre bliver stående: den bruges, hvis containeren skiftes tilbage til den forrige
+                POINTER.unlink(missing_ok=True)
             return
         RELEASES.mkdir(parents=True, exist_ok=True)
         new = POINTER.with_suffix(".tmp")
@@ -313,7 +366,7 @@ class Supervisor:
 
     def run(self) -> int:
         RUN.mkdir(parents=True, exist_ok=True)
-        for p in RUN.glob("hub-*.sock"):
+        for p in (*RUN.glob("hub-*.sock"), VMS / ".lukker"):
             p.unlink(missing_ok=True)
         for sig in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sig, lambda *_: self.stopping.set())
@@ -337,17 +390,21 @@ class Supervisor:
                 slot, fails = IMAGE, 0
                 self.point(IMAGE)
             elif fails >= 6:
+                machines_off(threading.Event())
                 return 1  # lad Docker starte containeren forfra
             self.stopping.wait(min(2 ** fails, 15))
         return self.stop()
 
     def stop(self) -> int:
+        off = threading.Event()  # først af alt, for venter Docker kun kort, er hvert sekund vigtigt
+        threading.Thread(target=machines_off, args=(off,), daemon=True).start()
         apps = [a for a in (self.old, self.current, self.new) if a and a.alive()]
         for a in apps:
             a.send("stop")
         end = time.monotonic() + STOP_S
         for a in apps:
             a.end(max(0.5, end - time.monotonic()))
+        off.wait(VM_STOP_S + 3)
         return 0
 
 

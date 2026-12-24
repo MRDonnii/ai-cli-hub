@@ -666,6 +666,8 @@ def container_action(mid: str, name: str, action: str) -> None:
         from app import vms
 
         with vms.changing(mid, name, action):
+            if action != "stop":
+                vms.check_moved(name)
             _docker(machine, command, timeout=150)
         return
     _docker(machine, command, timeout=90)

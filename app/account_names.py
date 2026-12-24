@@ -19,7 +19,9 @@ def _load() -> dict[str, str]:
 
 
 def known(account_id: str) -> bool:
-    return accounts.get(account_id) is not None
+    """Kan den få et navn? Ollama er ikke en konto med login, men kan også hedde noget."""
+    acc = accounts.get(account_id)
+    return account_id == "ollama" or bool(acc and not acc.get("removed"))
 
 
 def own(account_id: str) -> str:
@@ -27,6 +29,8 @@ def own(account_id: str) -> str:
 
 
 def full(base: str, account_id: str) -> str:
+    if (accounts.get(account_id) or {}).get("removed"):  # gamle samtaler hedder bare det samme som udbyderen
+        return base
     if name := own(account_id):
         return f"{base} ({name})"
     number = accounts.number(account_id)

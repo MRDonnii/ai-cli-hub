@@ -1,7 +1,8 @@
 """Testmaskiner: Windows og Linux i virtuelle maskiner på en Docker-server, som agenterne kan styre.
 
-Alt går gennem `docker` på maskinerne fra machines_manager. Der åbnes ingen porte på serveren: skærm, kommandoer og filer
-føres gennem `docker exec`. Oplysningerne om en maskine ligger som labels på containeren. Det, hubben selv har brug for at
+På den server, hubben selv kører på, kører de inde i hubbens egen container (app/vm_inside.py), når den har adgang til /dev/kvm.
+Ellers går alt gennem `docker` på maskinerne fra machines_manager, med en container til hver. Der åbnes ingen porte på serveren:
+skærm, kommandoer og filer føres gennem `docker exec`. Oplysningerne om en maskine ligger som labels på containeren. Det, hubben selv har brug for at
 huske (om den er færdig installeret, og hvad der er i gang), ligger i DATA_DIR/vm-state.json.
 """
 from __future__ import annotations
@@ -27,7 +28,7 @@ from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 
-from app import handover
+from app import handover, vm_inside
 from app import machines_manager as mm
 
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
@@ -112,10 +113,13 @@ def _path(path: str) -> str:
 
 def host_info(mid: str) -> dict[str, Any]:
     """Hvad serveren kan: KVM, ledig RAM, kerner og drev med plads."""
+    mine = vm_inside.here(mid)
+    if mine and vm_inside.usable():
+        return vm_inside.host_info()
     out = _run(mid, "test -e /dev/kvm && echo kvm=1 || echo kvm=0; echo cpu=$(nproc); "
                     "awk '/MemTotal/{print \"total=\"$2}/MemAvailable/{print \"free=\"$2}' /proc/meminfo; "
                     "df -kPT 2>/dev/null | sed -n '2,$s/^/df=/p'", host=True).decode("utf-8", "replace")
-    info: dict[str, Any] = {"kvm": False, "cpu": 0, "ram_total": 0, "ram_free": 0, "disks": []}
+    info: dict[str, Any] = {"kvm": False, "cpu": 0, "ram_total": 0, "ram_free": 0, "disks": [], "spare": 2, "inside": False, "could_be_inside": mine}
     seen: set[str] = set()
     for line in out.splitlines():
         key, _, val = line.partition("=")
@@ -154,6 +158,8 @@ def _guest_ready(mid: str, vm: dict[str, Any]) -> bool:
     except (RuntimeError, ValueError, OSError):
         return False
     if ok:
+        if vm.get("inside"):
+            vm_inside.mark_installed(vm["name"])
         _remember(mid, vm["name"], installed=True, ready=vm.get("started_at", ""))
     return ok
 
@@ -175,6 +181,23 @@ def _guest_ready_soon(mid: str, vm: dict[str, Any], wait: float) -> bool:
 
 
 def list_vms(mid: str, probe: bool = True, wait: float = 3) -> list[dict[str, Any]]:
+    names = vm_inside.names()
+    vms = [{**vm_inside.state(n), "host": mid} for n in names] if names and vm_inside.here(mid) else []
+    try:
+        vms += [v for v in _docker_vms(mid) if v["name"] not in names]
+    except RuntimeError:
+        if not vms:  # dem herinde kan bruges, selvom Docker ikke svarer
+            raise
+    if probe:
+        up = [v for v in vms if v["state"] == "running"]
+        if up:
+            with ThreadPoolExecutor(max_workers=min(8, len(up))) as pool:
+                for vm, ok in zip(up, pool.map(lambda v: _guest_ready_soon(mid, v, wait), up)):
+                    vm["ready"] = ok
+    return sorted(vms, key=lambda v: str(v.get("title", v["name"])).lower())
+
+
+def _docker_vms(mid: str) -> list[dict[str, Any]]:
     out = _run(mid, f"docker ps -aq --filter label={LABEL} | xargs -r docker inspect --format '{{{{json .Name}}}}|{{{{.HostConfig.RestartPolicy.Name}}}}|{{{{json .State}}}}|{{{{json .Config.Labels}}}}'").decode()
     vms: list[dict[str, Any]] = []
     for line in out.splitlines():
@@ -186,13 +209,7 @@ def list_vms(mid: str, probe: bool = True, wait: float = 3) -> list[dict[str, An
         stopped = state.get("ExitCode") in (130, 137, 143) and not state.get("OOMKilled")
         vms.append({**meta, "name": json.loads(name).lstrip("/"), "host": mid, "state": state["Status"], "ready": False, "restart": restart,
                     "error": state.get("Error", ""), "exit_code": 0 if stopped else state.get("ExitCode", 0), "started_at": state.get("StartedAt", "")})
-    if probe:
-        up = [v for v in vms if v["state"] == "running"]
-        if up:
-            with ThreadPoolExecutor(max_workers=min(8, len(up))) as pool:
-                for vm, ok in zip(up, pool.map(lambda v: _guest_ready_soon(mid, v, wait), up)):
-                    vm["ready"] = ok
-    return sorted(vms, key=lambda v: str(v.get("title", v["name"])).lower())
+    return vms
 
 
 # Billedernes egne beskeder på engelsk -> hvad der sker lige nu.
@@ -227,7 +244,8 @@ def _read_step(html: str, vm: dict[str, Any], installed: bool) -> tuple[str, flo
     for pattern, step in _STEPS if not installed else ():
         if text and re.search(pattern, text, re.I):
             return step.format(system=vm.get("system_name", "systemet")), float(percent.group(1)) if percent else None
-    return ("Starter" if installed else f"Installerer {vm.get('system_name', '')}".strip()), None
+    slow = " (ca. 15-20 minutter)" if vm.get("inside") and vm.get("family") == "windows" else ""
+    return ("Starter" if installed else f"Installerer {vm.get('system_name', '')}".strip() + slow), None
 
 
 def _look_inside(mid: str, names: list[str]) -> dict[str, dict[str, str]]:
@@ -250,16 +268,17 @@ def overview(mid: str) -> list[dict[str, Any]]:
     """Listen til siden: uden koder, og med hvad hver maskine er i gang med."""
     vms = list_vms(mid)
     known = _state(mid)
-    ask = [v["name"] for v in vms if (v["state"] == "running" and (not v["ready"] or "saved" not in known.get(v["name"], {})))
-           or (v["exit_code"] and not known.get(v["name"], {}).get("installed"))]
+    mine = vm_inside.here(mid)
+    ask = [v["name"] for v in vms if not v.get("inside") and ((v["state"] == "running" and (not v["ready"] or "saved" not in known.get(v["name"], {})))
+           or (v["exit_code"] and not known.get(v["name"], {}).get("installed")))]
     inside = _look_inside(mid, ask) if ask else {}
     with _jobs_lock:
         jobs = {name: dict(job) for (host, name), job in _jobs.items() if host == mid}
     out = []
     for vm in vms:
         name, job, note, see = vm["name"], jobs.pop(vm["name"], None), known.get(vm["name"], {}), inside.get(vm["name"], {})
-        installed = bool(vm["ready"] or note.get("installed"))
-        saved = bool(note.get("saved"))
+        installed = bool(vm["ready"] or _installed(mid, name))
+        saved = (vm_inside.folder(name) / ".ren").is_dir() if vm.get("inside") else bool(note.get("saved"))
         if "saved" in see:
             saved = see["saved"] == "1"
             if saved != note.get("saved"):
@@ -279,7 +298,9 @@ def overview(mid: str) -> list[dict[str, Any]]:
                     vm["state"] = "creating"
                 else:
                     busy = job["action"]
-        out.append({**{k: vm.get(k) for k in _PUBLIC}, "ready": vm["ready"] and not busy, "step": step, "progress": progress, "error": error, "saved": saved, "busy": busy,
+        # Kun dem i egen container på denne server har en grund. Tom betyder, at de kan flytte ind.
+        stay = vm_inside.why_not_move(vm, installed) if mine and not vm.get("inside") else None
+        out.append({**{k: vm.get(k) for k in _PUBLIC}, "stay": stay, "ready": vm["ready"] and not busy, "step": step, "progress": progress, "error": error, "saved": saved, "busy": busy,
                     "idle": _idle(note), "own_idle": "idle" in note, "auto_off": vm["state"] == "exited" and note.get("auto_off") == vm["started_at"]})
     for name, job in jobs.items():
         if job["action"] in ("create", "delete"):  # containeren findes ikke endnu, eller den er lige fjernet
@@ -289,7 +310,7 @@ def overview(mid: str) -> list[dict[str, Any]]:
     return sorted(out, key=lambda v: str(v["title"] or v["name"]).lower())
 
 
-_PUBLIC = ("name", "title", "system", "system_name", "family", "state", "ram", "disk", "cpu", "created_at", "desktop")
+_PUBLIC = ("name", "title", "system", "system_name", "family", "state", "ram", "disk", "cpu", "created_at", "desktop", "inside")
 
 
 # --- Hukommelse og opgaver i baggrunden ---
@@ -338,9 +359,13 @@ def check_idle(mid: str) -> None:
     with _jobs_lock:
         if any(host == mid and not job["done"] for (host, _), job in _jobs.items()):
             raise ValueError("En testmaskine på den er ved at blive lavet eller ændret. Vent, til den er færdig.")
+    # Uden serveren på listen kan ingen se dem eller slukke dem, og de ville blive ved med at køre.
+    if (up := vm_inside.on()) and vm_inside.here(mid):
+        titles = ", ".join(str(vm_inside.meta(name).get("title") or name) for name in up)
+        raise ValueError(f"Hubben kører selv testmaskiner for den: {titles}. Sluk dem først under Testmaskiner.")
 
 
-_DOING = {"create": "Gør klar", "start": "Starter", "stop": "Slukker", "restart": "Genstarter", "save": "Gemmer som ren", "reset": "Går tilbage til ren", "delete": "Sletter"}
+_DOING = {"create": "Gør klar", "start": "Starter", "stop": "Slukker", "restart": "Genstarter", "save": "Gemmer som ren", "reset": "Går tilbage til ren", "delete": "Sletter", "move": "Flytter ind i hubben"}
 
 
 def _start_job(mid: str, vm: dict[str, Any], action: str, wait_for_host: bool = False) -> threading.Thread:
@@ -357,7 +382,8 @@ def _start_job(mid: str, vm: dict[str, Any], action: str, wait_for_host: bool = 
         try:
             for left in range(20 if wait_for_host else 0, 0, -1):
                 try:
-                    _run(mid, "docker version >/dev/null", timeout=20)
+                    if not vm.get("inside"):
+                        _run(mid, "docker version >/dev/null", timeout=20)
                     break
                 except RuntimeError:
                     if left == 1:
@@ -419,10 +445,12 @@ def start_action(mid: str, name: str, action: str) -> None:
         return
     if action in ("save", "reset"):
         note = _state(mid).get(name, {})
-        if not note.get("installed") and not (vm["state"] == "running" and _guest_ready(mid, vm)):
+        if not _installed(mid, name) and not (vm["state"] == "running" and _guest_ready(mid, vm)):
             raise ValueError("Vent, til maskinen er installeret færdig")
-        if action == "reset" and note.get("saved") is False:
+        if action == "reset" and not vm.get("inside") and note.get("saved") is False:
             raise ValueError("Gem først en ren tilstand")
+    if action == "move" and (vm.get("inside") or not vm_inside.here(mid)):
+        raise ValueError("Testmaskinen kører allerede inde i hubben" if vm.get("inside") else "Kun testmaskiner på hubbens egen server kan flytte ind i den")
     _start_job(mid, {**vm, "on": vm["state"] == "running"}, action)
 
 
@@ -568,7 +596,7 @@ def wake(mid: str, name: str, guest: bool = True) -> None:
         try:
             with alone(mid, name):
                 print("Tænder testmaskinen …", file=sys.stderr, flush=True)
-                _run(mid, f"docker start {name}", timeout=150)
+                _turn_on(mid, vm)
                 started = True
         except ValueError:  # en anden er i gang med den
             if time.monotonic() > limit:
@@ -584,7 +612,7 @@ def wake(mid: str, name: str, guest: bool = True) -> None:
         vm = _vm(mid, name)
         if vm["state"] != "running":
             raise RuntimeError(_why_off(mid, vm))
-        if not _state(mid).get(name, {}).get("installed"):
+        if not _installed(mid, name):
             return  # den er ved at blive installeret, og det tager for længe at vente på
         if time.monotonic() > limit:
             if guest:
@@ -643,6 +671,8 @@ def set_idle(mid: str, name: str, minutes: int | None) -> None:
 
 def _usb_in_use(mid: str, name: str) -> bool:
     """Trækkes en enhed ud af serveren, bliver den stående i maskinen og venter. Den tæller kun, mens den sidder i."""
+    if vm_inside.has(name):
+        return False
     ports = usb_attached(mid, name)
     return bool(ports) and any(d["port"] in ports for d in usb_devices(mid))
 
@@ -711,7 +741,7 @@ def _turn_off_if_unused(mid: str, vm: dict[str, Any]) -> None:
                 pass
         except ValueError:  # en agent gemmer den f.eks. som ren
             return still_used()
-        if not note.get("installed") and (_guest_ready(mid, vm) or time.monotonic() - since < FORGOTTEN):
+        if not _installed(mid, name) and (_guest_ready(mid, vm) or time.monotonic() - since < FORGOTTEN):
             return still_used()  # den er ved at blive installeret. Tiden tæller først, når den er færdig.
         limit, quiet = left()
         if not limit or quiet < limit:
@@ -834,13 +864,13 @@ def create_vm(mid: str, spec: dict[str, Any], later: bool = False) -> dict[str, 
     info = host_info(mid)
     if not info["kvm"]:
         raise ValueError("Serveren har ikke virtualisering (KVM) slået til. Slå Intel VT-x eller AMD-V til i BIOS.")
-    if not 2 <= ram <= max(2, info["ram_free"] - 2):
-        raise ValueError(f"Der er kun {info['ram_free']:.0f} GB ledig hukommelse. Vælg højst {max(2, int(info['ram_free'] - 2))} GB.")
+    if not 2 <= ram <= max(2, info["ram_free"] - info["spare"]):
+        raise ValueError(f"Der er kun {info['ram_free']:.0f} GB ledig hukommelse. Vælg højst {max(2, int(info['ram_free'] - info['spare']))} GB.")
     if not 1 <= cpu <= info["cpu"]:
         raise ValueError(f"Vælg mellem 1 og {info['cpu']} kerner")
     if not 20 <= disk <= 4000:
         raise ValueError("Disken skal være mellem 20 og 4000 GB")
-    base = _path(spec.get("storage") or (info["disks"][0]["suggest"] if info["disks"] else ""))
+    base = _path((not info["inside"] and spec.get("storage")) or (info["disks"][0]["suggest"] if info["disks"] else ""))
     holder = max((d for d in info["disks"] if (base + "/").startswith(d["path"].rstrip("/") + "/")), key=lambda d: len(d["path"]), default=None)
     if not holder:
         raise ValueError("Placeringen ligger ikke på et drev med plads til testmaskiner")
@@ -849,10 +879,14 @@ def create_vm(mid: str, spec: dict[str, Any], later: bool = False) -> dict[str, 
     iso = _path(spec["iso"]) if spec.get("iso") and system["family"] == "windows" else ""
     if iso and b"ja" not in _run(mid, f"test -f {shlex.quote(iso)} && echo ja || echo nej", host=True):
         raise ValueError("ISO-filen findes ikke på serveren")
+    if info["inside"] and system["family"] == "windows" and not iso and spec["system"] not in vm_inside.CATALOGS:
+        raise ValueError(f"{system['name']} kan ikke hentes af sig selv. Vælg din egen Windows-fil (ISO) under Flere valg.")
     name = f"{PREFIX}{slug}-{secrets.token_hex(2)}"
     cfg = {"title": title, "system": spec["system"], "family": system["family"], "system_name": system["name"], "name": name,
            "language": language, "ram": ram, "disk": disk, "cpu": cpu, "storage": f"{base}/{name.removeprefix(PREFIX)}",
            "user": "tester", "password": secrets.token_hex(6), "desktop": bool(spec.get("desktop")), "iso": iso, "created_at": int(time.time())}
+    if info["inside"]:
+        cfg["inside"] = True
     if later:
         _remember(mid, name, job={"action": "create", "vm": cfg, "error": ""})
     else:
@@ -879,6 +913,8 @@ def _helper(name: str) -> str:
 
 
 def _create(mid: str, cfg: dict[str, Any], job: dict[str, Any]) -> None:
+    if cfg.get("inside"):
+        return _create_inside(mid, cfg, job)
     q = shlex.quote
     name, windows = cfg["name"], cfg["family"] == "windows"
     image = WIN_IMAGE if windows else LINUX_IMAGE
@@ -923,7 +959,97 @@ def _create(mid: str, cfg: dict[str, Any], job: dict[str, Any]) -> None:
     _run(mid, f"docker start {name}")
 
 
+def _create_inside(mid: str, cfg: dict[str, Any], job: dict[str, Any]) -> None:
+    name = cfg["name"]
+    if not vm_inside.has(name):  # ellers blev den afbrudt, efter at den var lavet
+        vm_inside.check_room(cfg)  # også her: det skal ikke først vise sig, når Windows er hentet
+        key, culture = public_key(), LANGUAGES[cfg["language"]][1].split(".")[0].replace("_", "-")
+        say = lambda step: job.update(step=step)
+        if cfg["family"] == "windows":
+            vm_inside.make_windows(cfg, mid, vm_inside.answers(cfg, culture, _WIN_SETUP, key), culture, say)
+        else:
+            vm_inside.make_linux(cfg, mid, SYSTEMS[cfg["system"]]["url"], _cloud_init(cfg, key), say)
+    job["step"] = "Starter"
+    vm_inside.start(name)
+
+
+def _installed(mid: str, name: str) -> bool:
+    return vm_inside.installed(name) or bool(_state(mid).get(name, {}).get("installed"))
+
+
+def installing() -> list[str]:
+    """Dem inde i hubben, der er ved at blive installeret. En genstart ville ødelægge det."""
+    return [str(vm_inside.meta(name).get("system_name") or name) for name in vm_inside.on()
+            if not vm_inside.installed(name)]
+
+
 # --- Styring ---
+
+def _turn_on(mid: str, vm: dict[str, Any]) -> None:
+    if vm.get("inside"):
+        vm_inside.start(vm["name"])
+    else:
+        check_moved(vm["name"])
+        _run(mid, f"docker start {_name(vm['name'])}", timeout=150)
+
+
+def check_moved(name: str) -> None:
+    """To, der bruger den samme disk, ødelægger den. Når en maskine er på vej ind i hubben, må den gamle container aldrig tændes."""
+    if vm_inside.has(name) or vm_inside.moving(name):
+        raise ValueError("Testmaskinen er flyttet ind i hubben eller på vej ind. Styr den under Testmaskiner, eller tryk på Flyt ind i hubben igen.")
+
+
+def _move(mid: str, vm: dict[str, Any]) -> None:
+    """Fra egen container og ind i hubben. Kun mappen med disken bruges. Den gamle container fjernes først, når maskinen er set køre herinde."""
+    name, was_on = vm["name"], vm.get("on")
+    if not vm_inside.has(name):
+        if why := vm_inside.why_not_move(vm, _installed(mid, name)):
+            raise ValueError(why)
+        _run(mid, f"docker update --restart no {name} >/dev/null && docker stop -t 120 {name} >/dev/null && [ \"$(docker inspect --type container --format '{{{{.State.Running}}}}' {name})\" = false ]", timeout=150)
+        try:
+            vm_inside.take_over(name, vm, mid)
+            vm_inside.start(name)
+            limit = time.monotonic() + WAKE
+            while not _guest_ready(mid, (live := vm_inside.state(name))):
+                if live["state"] != "running":
+                    raise RuntimeError(live["error"] or "Den slukkede, mens den startede")
+                if time.monotonic() > limit:
+                    raise RuntimeError("Den startede, men svarede ikke")
+                time.sleep(3)
+            vm_inside.settle(name)
+        except Exception as exc:
+            vm_inside.give_back(name)
+            if was_on:
+                _run(mid, f"docker start {name}", timeout=150)
+            raise RuntimeError(f"Den kunne ikke flytte ind, så den kører som før i sin egen container. {exc}")
+    if not was_on:
+        vm_inside.stop(name)
+    try:  # uden -v og -f: disken bliver, og en container, der mod forventning kører, røres ikke
+        _run(mid, f"! docker inspect --type container {name} >/dev/null 2>&1 || docker rm {name} >/dev/null")
+    except RuntimeError as exc:
+        raise RuntimeError(f"Den kører nu inde i hubben, men den gamle container {name} kunne ikke fjernes. Fjern den selv i Docker, men ikke dens mappe. {exc}")
+
+
+def _do_inside(mid: str, vm: dict[str, Any], action: str) -> None:
+    name = _name(vm["name"])
+    if action in ("stop", "restart"):
+        vm_inside.stop(name)
+    if action in ("start", "restart"):
+        _turn_on(mid, vm)
+    if action == "delete":
+        vm_inside.delete(name)
+        _forget(mid, name)
+    if action not in ("save", "reset"):
+        return
+    # Den, der var slukket, skal også være det bagefter.
+    was_on = vm.get("on", vm.get("state") == "running")
+    vm_inside.stop(name)
+    try:
+        (vm_inside.save if action == "save" else vm_inside.reset)(name)
+    finally:
+        if was_on:
+            _turn_on(mid, vm)
+
 
 def vm_action(mid: str, name: str, action: str) -> None:
     """Handling fra kommandoen `testmaskine`. Venter, til den er færdig."""
@@ -937,6 +1063,12 @@ def _action(mid: str, vm: dict[str, Any], action: str) -> None:
 
 def _do(mid: str, vm: dict[str, Any], action: str) -> None:
     name = _name(vm["name"])
+    if action == "move":
+        return _move(mid, vm)
+    if vm.get("inside"):
+        return _do_inside(mid, vm, action)
+    if action != "stop":
+        check_moved(name)
     if action in ("start", "stop", "restart"):
         _run(mid, f"docker {action} {name}", timeout=150)
         return
@@ -1008,6 +1140,8 @@ def login(mid: str, name: str) -> dict[str, str]:
 
 def relay_command(mid: str, name: str, port: int, guest: bool = False) -> list[str]:
     """Kommando, hvis ind- og uddata er en forbindelse til containeren (skærmen) eller til selve maskinen."""
+    if not guest and vm_inside.has(name):
+        return vm_inside.screen_command(name)
     inner = f"exec nc -q 1 127.0.0.1 {int(port)} # {_MARK}"
     if guest:
         # Maskinens egen adresse står i DHCP-serverens opsætning inde i containeren.
@@ -1018,9 +1152,12 @@ def relay_command(mid: str, name: str, port: int, guest: bool = False) -> list[s
 
 
 def _guest_opts(mid: str, name: str) -> list[str]:
+    if vm_inside.has(name) or vm_inside.moving(name):  # porten findes kun inde i hubben. 1: den er slukket, og så siger ssh det med det samme.
+        way = ["-o", f"HostName={vm_inside.LOCAL}", "-o", f"Port={vm_inside.port(name) or 1}"]
+    else:
+        way = ["-o", "ProxyCommand=" + shlex.join(relay_command(mid, name, 22, guest=True)).replace("%", "%%")]
     return ["-o", f"IgnoreUnknown={_MARK}", "-i", str(KEY_FILE), "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "LogLevel=ERROR",
-            "-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={KNOWN_HOSTS}", "-o", f"HostKeyAlias={name}",
-            "-o", "ProxyCommand=" + shlex.join(relay_command(mid, name, 22, guest=True)).replace("%", "%%")]
+            "-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={KNOWN_HOSTS}", "-o", f"HostKeyAlias={name}", *way]
 
 
 def guest_exec(mid: str, name: str, command: str, timeout: int = 120, vm: dict[str, Any] | None = None, data: bytes = b"") -> dict[str, Any]:
@@ -1072,16 +1209,31 @@ print(json.dumps({"out": out, "png": png}))
 
 
 def qmp(mid: str, name: str, commands: list[dict[str, Any]], read_file: str = "") -> dict[str, Any]:
-    payload = base64.b64encode(json.dumps(commands).encode()).decode()
-    raw = _run(mid, f"docker exec -i {_name(name)} python3 - {QMP_SOCK} {payload} {read_file}", _QMP_CLIENT.encode())
-    res = json.loads(raw)
+    if vm_inside.has(name):
+        try:
+            res = {"out": vm_inside.qmp(name, commands), "png": ""}
+        except OSError:
+            raise RuntimeError("Testmaskinen er slukket, eller den svarer ikke")
+    else:
+        res = _qmp_docker(mid, name, commands, read_file)
     for item in res["out"]:
         if "error" in item:
             raise RuntimeError(item["error"].get("desc", "Maskinen afviste handlingen"))
     return res
 
 
+def _qmp_docker(mid: str, name: str, commands: list[dict[str, Any]], read_file: str) -> dict[str, Any]:
+    payload = base64.b64encode(json.dumps(commands).encode()).decode()
+    raw = _run(mid, f"docker exec -i {_name(name)} python3 - {QMP_SOCK} {payload} {read_file}", _QMP_CLIENT.encode())
+    return json.loads(raw)
+
+
 def screenshot(mid: str, name: str) -> bytes:
+    if vm_inside.has(name):
+        try:
+            return vm_inside.screenshot(name)
+        except OSError:
+            raise RuntimeError("Testmaskinen er slukket, eller den svarer ikke")
     tmp = "/run/aihub-screen.png"
     res = qmp(mid, name, [{"execute": "screendump", "arguments": {"filename": tmp, "format": "png"}}], tmp)
     return base64.b64decode(res["png"])
@@ -1207,7 +1359,8 @@ def usb_attached(mid: str, name: str) -> list[str]:
 def usb_connect(mid: str, name: str, port: str, on: bool, force: bool = False) -> None:
     if not re.fullmatch(r"\d+-\d+(\.\d+)*", port):
         raise ValueError("Ugyldig USB-port")
-    _vm(mid, name)
+    if _vm(mid, name).get("inside"):
+        raise ValueError(vm_inside.NO_USB)
     dev_id = "aihubusb" + port.replace(".", "_")
     if not on:
         qmp(mid, name, [{"execute": "device_del", "arguments": {"id": dev_id}}])
@@ -1281,12 +1434,13 @@ Testmaskinerne skal kun være tændt, mens de bliver brugt:
 Regler:
 - Spørg brugeren, før du bruger `save` eller `reset`: `save` overskriver den gemte tilstand, og `reset` sletter alt nyt på maskinen.
 - Installer aldrig en maskine uden et ja fra brugeren, og foreslå det kun, når opgaven ikke kan prøves ordentligt af uden. Den, der er der, bliver brugt igen næste gang. Slet kun en maskine, når brugeren beder om det. Det sker i hubben under Maskiner.
+- USB-enheder kan ikke bruges på testmaskiner, der kører inde i hubben. Skal en rigtig USB-enhed prøves, så sig det til brugeren.
 - Læg aldrig brugerens adgangskoder eller nøgler på en testmaskine."""
     minutes = common_idle()
     off = (f"Den slukker normalt selv, når den ikke har været brugt i {idle_text(minutes)}, og allerede efter {idle_text(min(minutes, AGENT_IDLE // 60))}, når kun agenter har brugt den." if minutes
            else "Brugeren har valgt, at testmaskiner normalt ikke slukker selv, så husk det.")
     prompt = prompt.replace("@@SLUK@@", off)
-    description = "Brug når noget skal afprøves på Windows eller Linux, f.eks. en app, en installation eller en USB-enhed."
+    description = "Brug når noget skal afprøves på Windows eller Linux, f.eks. en app eller en installation."
     mm.sync_skill(SKILL_ID, "Testmaskiner", description, prompt if any(m.get("docker") for m in mm._load()) or mm.local_available() else "")
 
 
@@ -1330,6 +1484,8 @@ def main(argv: list[str]) -> int:
         with Use(mid, name):
             wake(mid, name, guest=cmd not in ("screenshot", "click", "key"))
             return _do_command(cmd, mid, name, args)
+    if cmd == "usb":
+        raise ValueError(vm_inside.NO_USB if vm_inside.has(name) else "USB-enheder kan ikke styres herfra")
     if cmd == "stop":
         if why := stop_if_free(mid, name, "--force" in args):
             print(why)

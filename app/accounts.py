@@ -1,8 +1,8 @@
 """Alle konti ét sted: hvem de er hos, hvor deres login ligger, og hvordan programmet startes med netop den konto.
 
 Den første konto hos Claude, ChatGPT og Gemini bruger programmets egen mappe, så terminalen og hubben deler login.
-Resten har hver deres mappe og står i DATA_DIR/accounts.json. En fjernet konto bliver stående med "removed", så dens
-gamle samtaler stadig kan læses, og så dens id aldrig gives til en anden konto.
+Resten har hver deres mappe og står i DATA_DIR/accounts.json. En fjernet konto får slettet sit login. Kun dens id bliver
+stående med "removed", så gamle samtaler stadig kan læses, og så id'et aldrig gives til en anden konto.
 """
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ FAMILIES: dict[str, dict[str, Any]] = {
     "codex": {"name": "ChatGPT", "long": "Codex / GPT", "vendor": "OpenAI", "login": "auth.json",
               "colors": ("#10a37f", "#14b8a6", "#84cc16", "#22d3ee", "#a3e635"),
               "share": ("AGENTS.md", "config.toml", "skills", "rules", "prompts")},
-    "agy": {"name": "Gemini", "long": "Antigravity CLI (agy)", "vendor": "Google", "login": "antigravity-cli/antigravity-oauth-token",
+    "agy": {"name": "Gemini", "long": "Antigravity CLI (agy)", "vendor": "Google", "login": "antigravity-cli/antigravity-oauth-token", "also": ("jetski-standalone-oauth-token",),
             "colors": ("#60a5fa", "#818cf8", "#38bdf8", "#93c5fd", "#a5b4fc"),
             "share": ("GEMINI.md", "config/skills", "config/plugins", "config/mcp_config.json", "antigravity-cli/settings.json")},
 }
@@ -171,7 +171,7 @@ def homes(fam: str) -> list[Path]:
 def number(account_id: str) -> int:
     """Kontoens nummer hos udbyderen, når den ikke har et navn. Det skifter ikke, når en anden konto fjernes."""
     acc = get(account_id) or {}
-    return 1 if acc.get("base") or not acc else int(acc.get("no") or 2)
+    return 1 if acc.get("base") or acc.get("removed") or not acc else int(acc.get("no") or 2)
 
 
 def codex_tag(account_id: str) -> str:
@@ -332,15 +332,17 @@ def add(fam: str) -> str:
     def change(rows: list[dict[str, Any]]) -> str:
         own = [r for r in rows if r.get("family") == fam and re.fullmatch(rf"\.{fam}-konto-\d+", str(r.get("home"))) and re.fullmatch(rf"{fam}-\d+", str(r.get("id")))]
         # En konto, der blev begyndt og aldrig logget ind på, bruges igen i stedet for at lave endnu en.
-        for r in own:
-            if not r.get("removed") and not r.get("used") and not logged_in(r["id"]):
-                return str(r["id"])
+        again = next((r for r in own if not r.get("removed") and not r.get("used") and not logged_in(r["id"])), {})
         second = next((a for a in mine if a.get("second")), None)
-        numbers = {1, *(int(r.get("no") or 0) for r in [*own, *mine]), *([2] if second and (second.get("removed") or shown(second) or _has_past(second)) else [])}
+        numbers = {1, *(int(r.get("no") or 0) for r in [*own, *mine] if not r.get("removed") and r.get("id") != again.get("id", "")), *([2] if second and not second.get("removed") and (shown(second) or _has_past(second)) else [])}
+        free = next(i for i in range(2, 999) if i not in numbers)
+        if again:
+            again["no"] = free
+            return str(again["id"])
         n = max([2, *(int(r["id"].rsplit("-", 1)[1]) for r in own)]) + 1  # nummer 2 er pladsen fra før
         while (HOME / f".{fam}-konto-{n}").exists():
             n += 1
-        rows.append({"id": f"{fam}-{n}", "family": fam, "home": f".{fam}-konto-{n}", "no": next(i for i in range(2, 999) if i not in numbers)})
+        rows.append({"id": f"{fam}-{n}", "family": fam, "home": f".{fam}-konto-{n}", "no": free})
         return f"{fam}-{n}"
 
     made = _edit(change)
@@ -349,21 +351,27 @@ def add(fam: str) -> str:
 
 
 def remove(account_id: str) -> None:
-    """Tager kontoen af listen. Samtalerne og mappen med loginnet bliver liggende, så den kan hentes tilbage."""
+    """Fjerner kontoen helt: loginnet slettes fra disken, og den kan ikke hentes tilbage. Kun gamle samtaler bliver liggende."""
     acc = get(account_id)
     if not acc or acc.get("removed"):
         raise KeyError(account_id)
+    # Loginnet først. Kan det ikke slettes, skal kontoen blive på listen, så ingen tror, den er væk.
+    for name in (FAMILIES[acc["family"]]["login"], *FAMILIES[acc["family"]].get("also", ())):
+        (HOME / acc["home"] / name).unlink(missing_ok=True)
+    if acc["family"] == "claude" and not acc.get("base"):
+        _forget_who(HOME / acc["home"] / ".claude.json")
     _edit(lambda rows: _row(rows, acc["id"]).update(removed=int(time.time())))
 
 
-def restore(account_id: str) -> None:
-    acc = get(account_id)
-    if not acc or not acc.get("removed"):
-        raise KeyError(account_id)
-
-    def change(rows: list[dict[str, Any]]) -> None:
-        row = _row(rows, acc["id"])
-        row.pop("removed", None)
-        row.setdefault("used", int(time.time()))
-
-    _edit(change)
+def _forget_who(file: Path) -> None:
+    """Mailadressen står i Claudes egne indstillinger ved siden af loginnet."""
+    try:
+        data = json.loads(file.read_text(encoding="utf-8"))
+        if data.pop("oauthAccount", None) is None:
+            return
+        tmp = file.with_name(file.name + ".hub-tmp")
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        tmp.replace(file)
+    except (OSError, ValueError, AttributeError):
+        pass

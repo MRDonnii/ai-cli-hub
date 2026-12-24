@@ -1,0 +1,11 @@
+{
+  "sider": [
+    "mitid.dk", "nemid.nu", "nemlog-in.dk", "nemlog-in.mitid.dk", "mit.dk", "e-boks.dk", "e-boks.com", "skat.dk",
+    "nordea.dk", "nordea.com", "sydbank.dk", "nykredit.dk", "lunar.app", "al-bank.dk", "sparnord.dk", "sparkron.dk", "handelsbanken.dk", "handelsbanken.com", "saxoinvestor.dk", "saxotrader.com", "nordnet.dk", "nordnet.se", "revolut.com", "n26.com", "wise.com", "seb.dk", "seb.se", "swedbank.se", "dnb.no", "vestjyskbank.dk", "danskebank.com", "forex.dk",
+    "chase.com", "wellsfargo.com", "citi.com", "hsbc.com", "hsbc.co.uk", "barclays.co.uk", "ing.com", "schwab.com", "fidelity.com", "etrade.com", "robinhood.com", "coinbase.com", "binance.com", "kraken.com", "metamask.io",
+    "paypal.com", "paypal.me", "mobilepay.dk", "mobilepay.com", "vippsmobilepay.com", "vipps.no", "stripe.com", "klarna.com", "viabill.com", "quickpay.net", "nets.eu", "nets.dk", "nexigroup.com", "epay.dk", "epay.eu", "bambora.com", "worldline.com", "adyen.com", "reepay.com", "frisbii.com", "onpay.io", "anydaypay.dk", "pensopay.com", "checkout.com", "braintreegateway.com", "braintreepayments.com", "squareup.com", "authorize.net", "pay.google.com", "payments.google.com", "wallet.google.com", "pay.amazon.com", "venmo.com", "cash.app", "westernunion.com",
+    "1password.com", "1password.eu", "1password.ca", "bitwarden.com", "bitwarden.eu", "lastpass.com", "dashlane.com", "keepersecurity.com", "keepersecurity.eu", "nordpass.com", "roboform.com", "enpass.io", "pass.proton.me", "passwords.google.com", "accounts.google.com", "myaccount.google.com", "account.microsoft.com", "login.microsoftonline.com", "login.live.com", "appleid.apple.com", "account.apple.com", "idmsa.apple.com",
+    "chromewebstore.google.com", "microsoftedge.microsoft.com"
+  ],
+  "ord": ["bank(en)?$", "^bank(en|ing)?(-|$)", "netbank", "homebank", "onlinebanking", "sparekasse", "^mitid", "vaultwarden", "^bitwarden", "^vault$"]
+}
