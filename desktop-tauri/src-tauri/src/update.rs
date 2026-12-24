@@ -340,8 +340,8 @@ fn install_now(app: &AppHandle) {
     crate::panel::app_changed(app);
     show(app, message("Lægger den nye udgave på", "Appen åbner igen om et øjeblik.", &[]));
     // On Windows this ends the app, and the installer starts it again.
-    match update.install(&bytes) {
-        Ok(()) => app.restart(),
+    match put_on(&update, &bytes) {
+        Ok(()) => restart(app),
         Err(_) => {
             {
                 let mut s = state(app);
@@ -363,6 +363,24 @@ fn install_now(app: &AppHandle) {
 
 /// Puts a waiting update in place when the app is closed. Never asks for a password here, and only
 /// tries once per version, so a machine that refuses does not get a failed install at every exit.
+fn put_on(update: &Update, bytes: &[u8]) -> tauri_plugin_updater::Result<()> {
+    // If this is not allowed, the updater can ask for a password.
+    #[cfg(target_os = "macos")]
+    if crate::bundle::replace_inside(bytes).is_ok() {
+        return Ok(());
+    }
+    update.install(bytes)
+}
+
+fn restart(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    if crate::bundle::open_after_exit() {
+        app.exit(0);
+        return;
+    }
+    app.restart()
+}
+
 pub fn install_on_exit(app: &AppHandle) {
     if !crate::quick::may_install(app) {
         return;
@@ -374,7 +392,7 @@ pub fn install_on_exit(app: &AppHandle) {
         return;
     }
     if tried_file(app).is_some_and(|f| std::fs::write(f, &update.version).is_ok()) {
-        let _ = update.restart_after_install(false).install(&bytes);
+        let _ = put_on(&update.restart_after_install(false), &bytes);
     }
 }
 
