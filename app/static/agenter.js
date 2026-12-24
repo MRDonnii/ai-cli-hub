@@ -219,6 +219,25 @@
     if (on !== crewShown || (on && !document.querySelector('.msg-row.crew'))) { crewShown = on; window.__repaint?.(); } else fillCrew();
   }
 
+  // --- Linjen over listen: den seneste udgivelse på GitHub (kun hvis hubben har slået det til) ---
+  let udgivelse = null;
+  function drawRelease() {
+    if (!list || !list.parentNode) return;
+    let line = document.getElementById('ag-udgivelse');
+    if (!udgivelse) { line?.remove(); return; }
+    if (!line) {
+      line = el('a', '');
+      line.id = 'ag-udgivelse';
+      line.target = '_blank';
+      line.rel = 'noopener';
+      line.style.cssText = 'display:block;padding:8px 12px;margin:0 0 8px;font-size:14px;border-radius:10px;background:var(--surface-2,rgba(127,127,127,.12));color:inherit;text-decoration:none;';
+      list.parentNode.insertBefore(line, list);
+    }
+    const state = udgivelse.status !== 'completed' ? 'bygger' : (udgivelse.resultat === 'success' ? 'klar' : 'fejlet');
+    line.textContent = `Udgivelse: ${udgivelse.titel} — ${state}`;
+    line.href = udgivelse.url || '#';
+  }
+
   // --- Holdes frisk, men kun mens nogen ser på den ---
   let asking = false;
   async function load() {
@@ -230,6 +249,8 @@
       sig = d.sig;
       trouble = '';
       if (d.chats) chats = d.chats;
+      udgivelse = d.udgivelse || null;
+      drawRelease();
       count(d.n);
     } catch (err) {
       trouble = err.message;

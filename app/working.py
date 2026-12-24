@@ -9,8 +9,10 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import threading
 import time
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -239,11 +241,39 @@ async def api_side(request: Request, body: dict[str, Any]):
         return {"error": str(exc)}
 
 
+_RELEASE: dict[str, Any] = {"t": 0.0, "v": None}
+_RELEASE_REPO = "MRDonnii/ai-cli-hub"
+
+
+def release() -> dict[str, Any] | None:
+    """Status for den seneste udgivelse på GitHub (kun hvis AI_HUB_SHOW_RELEASES=1). Cachet i 60 sek."""
+    if os.environ.get("AI_HUB_SHOW_RELEASES") != "1":
+        return None
+    if time.monotonic() - _RELEASE["t"] < 60:
+        return _RELEASE["v"]
+    found = _RELEASE["v"]
+    try:
+        req = urllib.request.Request(f"https://api.github.com/repos/{_RELEASE_REPO}/actions/runs?per_page=15",
+                                     headers={"Accept": "application/vnd.github+json", "User-Agent": "ai-cli-hub"})
+        with urllib.request.urlopen(req, timeout=5) as res:
+            runs = json.load(res).get("workflow_runs") or []
+        # udgivelsen er den kørsel, hvis titel starter med versionsnummeret (fx "v4.34.0: …")
+        run = next((r for r in runs if re.match(r"v\d", r.get("display_title") or "")), None)
+        if run:
+            found = {"titel": (run.get("display_title") or "")[:120], "status": run.get("status") or "",
+                     "resultat": run.get("conclusion") or "", "url": run.get("html_url") or ""}
+    except Exception:
+        pass  # ingen netforbindelse: behold det sidste svar
+    _RELEASE.update(t=time.monotonic(), v=found)
+    return found
+
+
 @router.get("/api/working")
 async def api_working(have: str = "", _user: str = Depends(get_current_user)):
     chats = await asyncio.to_thread(_full)
     sig = hashlib.md5(json.dumps(chats).encode()).hexdigest()
-    return {"chats": None if have == sig else chats, "sig": sig, "n": _number(chats), "now": time.time()}
+    udgivelse = await asyncio.to_thread(release)
+    return {"chats": None if have == sig else chats, "sig": sig, "n": _number(chats), "now": time.time(), "udgivelse": udgivelse}
 
 
 class StopBody(BaseModel):
