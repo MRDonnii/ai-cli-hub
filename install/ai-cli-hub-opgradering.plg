@@ -15,7 +15,7 @@ set -euo pipefail
 umask 077
 
 NAVN=${1:-ai-cli-hub}
-VERSION=${AI_HUB_VERSION:-v4.33.0-beta.1}
+VERSION=${AI_HUB_VERSION:-v4.34.1-beta.1}
 KILDE=ghcr.io/mrdonnii/ai-cli-hub:$VERSION
 NYT=ai-cli-hub:opgraderet-${VERSION#v}
 GAMMEL=$NAVN-gammel
