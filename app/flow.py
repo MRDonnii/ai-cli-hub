@@ -119,11 +119,23 @@ class Flow:
         self._newest: dict[str, Any] = {}
 
     def text(self, chunk: str) -> None:
-        if self.parts and self.parts[-1]["t"] == "text":
+        if self.parts and self.parts[-1]["t"] == "text" and not self.parts[-1].get("raw"):
             self.parts[-1]["text"] += chunk
         elif chunk.strip():
             self._close_open()
             self.parts.append({"t": "text", "text": chunk.lstrip("\n")})
+
+    def fault(self, note: str, raw: str) -> None:
+        """Hvorfor svaret ikke blev færdigt. raw er udbyderens egne ord, som kan foldes ud."""
+        self._close_open()
+        self.parts.append({"t": "text", "text": note, "raw": raw[-1500:]})
+
+    def unread(self, ids: Any) -> list[str]:
+        """Tager de sidste beskeder ud igen, når agenten ikke nåede at gøre noget ved dem."""
+        gone = []
+        while self.parts and self.parts[-1]["t"] == "said" and self.parts[-1].get("id") in ids:
+            gone.append(self.parts.pop()["id"])
+        return gone
 
     def said(self, item: dict[str, Any]) -> int:
         """Brugeren skrev noget, mens der blev arbejdet, og agenten har læst det her."""
@@ -216,7 +228,7 @@ class Flow:
         for part in reversed([p for i, p in enumerate(self.parts) if i >= old or p["t"] == "said"]):  # brugerens egne ord findes kun her
             if part["t"] == "text":
                 if part["text"].strip():
-                    out.append({"t": "text", "text": part["text"].strip()})
+                    out.append({"t": "text", "text": part["text"].strip(), **({"raw": part["raw"]} if part.get("raw") else {})})
                 continue
             if part["t"] == "said":
                 out.append(part)

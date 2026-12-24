@@ -153,9 +153,7 @@ def _command(provider: str, ask: str, folder: str, env: dict[str, str]) -> list[
         rules = os.path.join(folder, "regler.md")
         with open(rules, "w", encoding="utf-8") as fh:
             fh.write(_system())
-        cmd = [_find_bin("codex"), "exec", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules"]
-        for feature in chat_mode._CODEX_OFF:
-            cmd += ["--disable", feature]
+        cmd = [_find_bin("codex"), "exec", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", *chat_mode.codex_off(_find_bin("codex"), env)]
         for setting in (f"model_instructions_file={json.dumps(rules)}", "project_doc_max_bytes=0", 'sandbox_mode="read-only"', 'approval_policy="never"', "model_reasoning_effort=low"):
             cmd += ["-c", setting]
         return [*cmd, "-m", small, "--", ask]

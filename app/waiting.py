@@ -7,7 +7,7 @@ import secrets
 import time
 from typing import Any
 
-from app import claude_live, handover, raad, ram_guard, resume
+from app import afvist, claude_live, handover, raad, ram_guard, resume
 from app.chat_manager import CHAT_LOCK, active_here, cancel_and_wait, is_running, list_chats, load_chat, save_changes, slip_in
 
 FIELDS = ("prompt", "provider", "model", "effort", "mode", "surface", "cwd", "skill_ids", "attachments", "spoken", "pick", "panel", "variant", "guest")
@@ -32,6 +32,8 @@ def add(chat_id: str, body: dict[str, Any], first: bool = False) -> list[dict[st
             item = {"id": mid, "created_at": int(time.time()), **{k: body.get(k) for k in FIELDS}}
             if body.get("advice"):  # rådgiveren ser på den først (advisor.py)
                 item["advice"] = body["advice"]
+            elif hold := next((q["hold"] for q in line if q.get("hold") and (q.get("provider") or "") == (item["provider"] or "")), None):
+                item["hold"] = hold  # den må ikke komme foran dem, der venter på den samme konto
             line = [item, *line] if first else [*line, item]
             changes: dict[str, Any] = {"queue": line}
             if body.get("ultracode") is not None:  # hører til samtalen. Fulgte det med beskeden, kunne det skrive over et nyere valg
@@ -93,9 +95,13 @@ async def send_now(chat_id: str, message_id: str) -> bool:
         item = next((q for q in line if q["id"] == message_id), None)
         if not item:
             return False
-        item = {k: v for k, v in item.items() if k != "error"}
+        waited = bool(item.get("hold"))
+        item = {k: v for k, v in item.items() if k not in ("error", "hold")}
+        ours = is_running(chat_id)
+        if waited and ours:  # "Prøv igen" skal ikke stoppe en anden agents svar
+            save_changes(chat_id, {"queue": [item if q["id"] == message_id else q for q in line]})
+            return True
         save_changes(chat_id, {"queue": [{**item, "now": True}, *(q for q in line if q["id"] != message_id)]})
-    ours = is_running(chat_id)
     await (cancel_and_wait(chat_id) if ours else claude_live.stop_current(chat_id))
     if not handover.is_active() and chat_id in claude_live.at_work():
         # Den nye udgave venter på agenterne i baggrunden. Det er denne, der har dem, så den sender selv beskeden.
@@ -110,6 +116,19 @@ async def send_now(chat_id: str, message_id: str) -> bool:
             raise RuntimeError("Svaret kører i Claude-appen eller en terminal og kan kun stoppes dér. Beskeden sendes, når det er færdigt.")
     _wake.set()
     return True
+
+
+def move(chat_id: str, message_id: str, provider: str, model: str, effort: str) -> list[dict[str, Any]] | None:
+    """Beskeden venter på en konto, der ikke svarer, og sendes til en anden. De andre, der venter på den samme, følger med."""
+    with CHAT_LOCK:
+        line = list((load_chat(chat_id) or {}).get("queue") or [])
+        held = next((q["hold"] for q in line if q["id"] == message_id and q.get("hold")), None)
+        if not held:
+            return None
+        line = [{**afvist.without(q), "provider": provider, "model": model, "effort": effort} if (q.get("hold") or {}).get("for") == held["for"] else q for q in line]
+        save_changes(chat_id, {"queue": line})
+    _wake.set()
+    return line
 
 
 def _begin(chat_id: str, item: dict[str, Any]) -> None:
@@ -164,8 +183,8 @@ def _ready(chat_id: str, busy: dict[str, Any]) -> dict[str, Any] | None:
             return None
     if chat.get("deleted") or not (line := chat.get("queue")):
         return None
-    item = line[0]
-    if item.get("error"):
+    item = next((q for q in line if not q.get("hold")), None)  # dem til andre konti skal ikke vente med
+    if not item or item.get("error"):
         return None
     if (advice := item.get("advice")) and not item.get("now") and time.time() < advice["until"]:
         return None

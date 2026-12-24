@@ -46,7 +46,10 @@
     // Arbejder Claude-appen selv i samtalen, kan hubben hverken stoppe svaret eller komme foran.
     const mine = busy && !chatState.activeRuns[chatState.activeChatId]?.external;
     $('chat-send-now-btn')?.classList.toggle('hidden', !mine);
-    $('chat-stop-btn')?.classList.toggle('hidden', !mine && !window.__spoerg?.open(chatState.activeChatId)); // Claude kan også spørge efter svaret
+    const hideStop = !mine && !window.__spoerg?.open(chatState.activeChatId);
+    $('chat-stop-btn')?.classList.toggle('hidden', hideStop); // Claude kan også spørge efter svaret
+    document.querySelector('.composer-shell')?.classList.toggle('has-stop', !hideStop);
+    $('chat-main')?.classList.toggle('has-stop', !hideStop);
     const sendBtn = $('chat-send-btn');
     if (sendBtn) sendBtn.title = busy ? 'Læg besked i kø' : 'Send';
     window.__spoerg?.fill(); // et spørgsmål i svaret kan besvares, når der ikke arbejdes mere
@@ -196,7 +199,7 @@
     let html = written.get(key);
     if (html === undefined) {
       html = markdownHtml(key);
-      if (written.size > 600) written.clear();
+      if (written.size >= 4000) written.delete(written.keys().next().value);
       written.set(key, html);
     }
     return html;
@@ -779,10 +782,57 @@
     return mine.done;
   };
 
+  // De sidst åbnede samtaler huskes. Skifter man tilbage til en, vises den med det samme, mens hubben spørges, om den er ændret.
+  // Er den ikke det, sendes den ikke igen (have=), så en lang samtale ikke hentes og læses forfra hver gang.
+  const kept = new Map();
+  const KEEP = 6;
+  function keep(cid, chat, sig, asks) {
+    if (!chat || !sig) return;
+    kept.delete(cid);
+    kept.set(cid, { chat, sig, asks });
+    while (kept.size > KEEP) kept.delete(kept.keys().next().value);
+  }
+  window.__forgetChat = (cid) => kept.delete(cid);
+  // Kun en samtale, der ligger stille, og som listen ikke siger er ændret siden, vises før hubben har svaret.
+  function readyNow(cid) {
+    const k = kept.get(cid);
+    if (!k || k.sig !== chatState.sigs[cid] || cid === chatState.activeChatId) return null;
+    const row = chatState.chats.find((c) => c.id === cid);
+    if (!row || row.running || isChatBusy(cid) || chatState.activeRuns[cid] || (row.updated_at || 0) > (k.chat.updated_at || 0)) return null;
+    return k;
+  }
+  window.__chatReady = (cid) => Boolean(readyNow(cid));
+
   async function openChat(cid, isLatest, auto) {
     chatState.unreadChatIds.delete(cid);
-    const data = await api(`/api/chats/${cid}`);
+    const early = readyNow(cid);
+    if (early) showChat(cid, { chat: early.chat, sig: early.sig, active_run: null, asks: early.asks }, auto);
+    const have = kept.get(cid)?.sig === chatState.sigs[cid] ? chatState.sigs[cid] || '' : '';
+    let data;
+    try {
+      data = await api(`/api/chats/${cid}${have ? `?have=${encodeURIComponent(have)}` : ''}`);
+    } catch (err) {
+      if (early) return; // den står der allerede, og poll prøver selv igen (og ser, hvis den er slettet)
+      throw err;
+    }
     if (!isLatest()) return;
+    if (!data.chat) {
+      const k = kept.get(cid);
+      // Sjældent: det huskede er glemt imens. Så hentes den helt.
+      data = k?.sig === data.sig ? { ...data, chat: k.chat } : await api(`/api/chats/${cid}`);
+      if (!isLatest()) return;
+    }
+    keep(cid, data.chat, data.sig, data.asks);
+    if (early && chatState.activeChatId === cid) {
+      // Allerede vist. Kun noget nyt tegnes, og et valg, man nåede at gøre imens, bliver stående.
+      if (data.chat === early.chat && !data.active_run && JSON.stringify(data.asks || null) === JSON.stringify(early.asks || null)) return;
+      showChat(cid, data, true);
+      return;
+    }
+    showChat(cid, data, auto);
+  }
+
+  function showChat(cid, data, auto) {
     leaveRun(cid);
     chatState.sigs[cid] = data.sig;
     const prevCid = chatState.activeChatId;
@@ -987,6 +1037,7 @@
     const activeRun = chatState.activeChatId ? chatState.activeRuns[chatState.activeChatId] : null;
     const waiting = getChatQueue(chatState.activeChatId);
     if ((!chatState.activeChat || !chatState.activeChat.messages.length) && !activeRun && !waiting.length) {
+      $('chat-main')?.classList.add('chat-is-empty');
       if (window.__home) { window.__home(box); return; }
       box.innerHTML = `
         <div class="chat-empty">
@@ -1016,29 +1067,45 @@
       return;
     }
     if (box.querySelector('.chat-empty')) box.replaceChildren();
+    $('chat-main')?.classList.remove('chat-is-empty');
+    // En meget lang samtale tegnes ikke på én gang. De ældre hentes frem med knappen øverst.
+    // En anden samtale tegnes først med de nyeste (FIRST), så skiftet er hurtigt. Resten op til PAGE kommer lidt efter.
+    if (older.chat !== chatState.activeChatId) { Object.assign(older, { chat: chatState.activeChatId, shown: FIRST }); fillOlder(older.chat); }
     const rows = window.__story.rows(chatState.activeChat?.messages || [], {
       run: activeRun, queue: waiting, info: providerInfo, cwd: chatState.chats.find((c) => c.id === chatState.activeChatId)?.cwd || '', surface: chatState.activeChat?.surface, resume: chatState.activeChat?.resume,
+      limit: older.shown, target,
     });
-    // En meget lang samtale tegnes ikke på én gang. De ældre hentes frem med knappen øverst.
-    if (older.chat !== chatState.activeChatId) Object.assign(older, { chat: chatState.activeChatId, shown: PAGE });
-    if (target) {
-      const row = rows.findIndex((r) => window.__find.contains(r, target));
-      if (row >= 0) older.shown = Math.max(older.shown, rows.length - row + 2);
-    }
-    const hidden = rows.length - older.shown;
+    older.shown = rows.shown;
+    const hidden = rows.hidden;
     const ask = window.__spoerg?.row(chatState.activeChatId);
     if (ask) rows.splice(rows.findIndex((r) => r.q) < 0 ? rows.length : rows.findIndex((r) => r.q), 0, ask);
     const crew = window.__agenter?.row();
     if (crew) rows.splice(rows.findIndex((r) => r.q) < 0 ? rows.length : rows.findIndex((r) => r.q), 0, crew);
     window.__story.paint(hidden > 0
-      ? [{ key: 'older', cls: 'older', html: `<button type="button" class="older-btn">Vis ældre beskeder (${hidden})</button>` }, ...rows.slice(hidden)]
+      ? [{ key: 'older', cls: 'older', html: `<button type="button" class="older-btn">Vis ældre beskeder (${hidden})</button>` }, ...rows]
       : rows);
     window.__spoerg?.fill();
     window.__agenter?.fill();
     window.__advisor?.fill();
   }
-  const PAGE = 200;
-  const older = { chat: null, shown: PAGE };
+  const PAGE = 200, FIRST = 24, STEP = 60;
+  const older = { chat: null, shown: PAGE, filling: 0 };
+  // Tegner de ældre beskeder frem i små bidder, efter menuen er lukket. Mens fingeren er på skærmen, venter det (renderMessages).
+  function fillOlder(cid) {
+    clearTimeout(older.filling);
+    const step = () => {
+      if (older.chat !== cid || chatState.activeChatId !== cid || older.shown >= PAGE) return;
+      if (!window.__story.still()) { older.filling = setTimeout(step, 250); return; }
+      if ($('chat-messages')?.querySelector('.older-btn')) {
+        const atEnd = window.__story.sticks();
+        older.shown = Math.min(PAGE, older.shown + STEP);
+        renderMessages();
+        if (atEnd && window.__story.still()) window.__story.toEnd(); // indholdet kom ovenover, så bunden bliver stående
+        if (older.shown < PAGE) older.filling = setTimeout(step, 120);
+      } else older.shown = Math.max(older.shown, PAGE); // alt er allerede vist
+    };
+    older.filling = setTimeout(step, 420);
+  }
   window.__showOlder = (target) => {
     if (!target) older.shown = Infinity;
     renderMessages(target);
@@ -1212,10 +1279,15 @@
       return;
     }
     const list = chatState.activeChat?.queue || [];
+    if (what === 'other') {
+      const hold = list.find((q) => q.id === id)?.hold;
+      if (hold) window.__actions?.sendOther(cid, id, hold.for);
+      return;
+    }
     try {
       if (what === 'now') {
         const item = list.find((q) => q.id === id);
-        if (item) { item.now = true; delete item.error; renderQueue(); }
+        if (item) { item.now = true; delete item.error; delete item.hold; renderQueue(); }
         await api(`/api/chats/${cid}/queue/${id}/now`, { method: 'POST' });
       } else {
         const { item } = await api(`/api/chats/${cid}/queue/${id}`, { method: 'DELETE' });
@@ -1405,6 +1477,7 @@
       ...(variant && { alt_of: variant.of, alt: variant.alt }),
       spoken,
     };
+    kept.delete(runChatId); // beskeden står kun her endnu, så den huskede samtale passer ikke længere
     if (chatState.activeChatId === runChatId && chatState.activeChat) {
       if (!variant || variant.kind === 'edit') chatState.activeChat.messages.push(shown);
       renderMessages();
@@ -2158,6 +2231,28 @@
     if (window.__openProj) window.__openProj(preset, cwd);
   });
 
+  function syncComposerFlags() {
+    const shell = document.querySelector('.composer-shell');
+    const inp = $('chat-input');
+    if (!shell || !inp) return;
+    shell.classList.toggle('has-text', Boolean(inp.value));
+    shell.classList.toggle('has-att', Boolean(chatState.attachments.length || shell.querySelector('.mb-up-one')));
+  }
+  const chatInputEl = $('chat-input');
+  if (chatInputEl) {
+    const desc = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
+    if (desc?.configurable) {
+      Object.defineProperty(chatInputEl, 'value', {
+        get() { return desc.get.call(this); },
+        set(v) { desc.set.call(this, v); syncComposerFlags(); },
+        configurable: true,
+      });
+    }
+    chatInputEl.addEventListener('input', syncComposerFlags);
+  }
+  addEventListener('aihub-filer', syncComposerFlags);
+  syncComposerFlags();
+
   $('chat-input')?.addEventListener('input', updateSlashMenu);
   $('chat-input')?.addEventListener('keydown', (e) => {
     if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || matchMedia('(hover:none) and (pointer:coarse)').matches) return;
@@ -2340,6 +2435,7 @@
           // Skiftet model et andet sted (fx i Claude-appen): vælgeren skal vise den samme.
           if (was && cdata.chat.model && (was.model !== cdata.chat.model || was.effort !== cdata.chat.effort || wantsUltracode() !== ultraOf(cdata.chat.ultracode))) showUltracode(cdata.chat.ultracode), populateModelSelectors(cdata.chat.provider, cdata.chat.model, cdata.chat.effort);
           chatState.sigs[cid] = cdata.sig;
+          keep(cid, chatState.activeChat, cdata.sig, cdata.asks);
           chatState.lastMsgCountByChat[cid] = cdata.chat.messages?.length || 0;
           changed = true;
         }

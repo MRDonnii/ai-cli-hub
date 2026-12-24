@@ -80,9 +80,9 @@
 
 /* Knappen i skrivefeltet: lydbølge, så længe der ikke er skrevet noget */
 .vc-wave { display:none; }
-.shell .composer-shell:has(#chat-input:placeholder-shown):not(:has(.att-chip, .mb-up-one)) #chat-send-btn:not(.hidden) { display:inline-flex; align-items:center; justify-content:center; background:var(--text); color:var(--bg); border-radius:50%; font-size:0; }
-.composer-shell:has(#chat-input:placeholder-shown):not(:has(.att-chip, .mb-up-one)) #chat-send-btn > :not(.vc-wave) { display:none; }
-.composer-shell:has(#chat-input:placeholder-shown):not(:has(.att-chip, .mb-up-one)) .vc-wave { display:inline-flex; }
+.shell .composer-shell:not(.has-stop, .has-text, .has-att) #chat-send-btn:not(.hidden) { display:inline-flex; align-items:center; justify-content:center; background:var(--text); color:var(--bg); border-radius:50%; font-size:0; }
+.composer-shell:not(.has-text, .has-att) #chat-send-btn > :not(.vc-wave) { display:none; }
+.composer-shell:not(.has-text, .has-att) .vc-wave { display:inline-flex; }
 .vc-wave svg { width:26px; height:26px; stroke-width:1.9; }
 @media (min-width:821px) { .vc-wave svg { width:22px; height:22px; } }
 

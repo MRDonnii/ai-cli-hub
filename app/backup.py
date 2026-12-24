@@ -87,7 +87,7 @@ EXCLUDED_TOP: frozenset[str] = frozenset({
     "agent-bevis",
     "gaesterum",
 })
-EXCLUDED_PREFIXES = ("gemini-chat", ".ts-", ".agent-bevis")
+EXCLUDED_PREFIXES = ("gemini-chat", "gaest-codex", ".ts-", ".agent-bevis")
 EXCLUDED_SUFFIXES = (".lock", ".tmp", ".ny", ".kladde", ".pid", ".sock", ".broken", ".bak")
 
 # Udtrykkelig liste over filer og mapper med adgangskoder, nøgler og logins.

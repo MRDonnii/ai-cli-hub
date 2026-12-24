@@ -58,6 +58,7 @@
   panel.hidden = true;
   panel.setAttribute('aria-label', 'Agenter i gang');
   shell.append(panel);
+  shell.classList.add('has-ag-panel');
   function open(chosen) {
     if (n === null || ui.phone.matches) return;
     panel.hidden = false;
@@ -172,7 +173,7 @@
     asked.title = window.__raa(chat.asked) || '';
     const q = chat.queued, text = chat.next?.text;
     setText(out, chat.outside && chat.agents.length ? 'Kører uden for hubben og kan kun stoppes dér' : '');
-    setText(queue, !q ? '' : `${chat.next?.error ? 'Kunne ikke sendes' : q === 1 ? '1 besked i kø' : `${q} beskeder i kø`}${text ? `: ${text}` : ''}`);
+    setText(queue, !q ? '' : `${chat.next?.error ? 'Kunne ikke sendes' : chat.next?.hold ? 'Køen er på pause' : q === 1 ? '1 besked i kø' : `${q} beskeder i kø`}${text ? `: ${text}` : ''}`);
   }
   const shape = (c) => JSON.stringify([c.title, c.stop, c.provider, c.agents.map((a) => [a.kind, a.provider, a.wait, a.ask, a.task, a.kind === 'helper' && a.name])]);
   function draw() {

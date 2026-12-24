@@ -15,7 +15,7 @@ import weakref
 from pathlib import Path
 from typing import Any
 
-from app import accounts, flow, handover, ram_guard, spoerg
+from app import accounts, afvist, flow, handover, ram_guard, spoerg
 from app.helpers import Helpers
 
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
@@ -206,6 +206,7 @@ class _Live:
         self.mine: set[str] = set()  # beskeder, hubben selv har sendt
         self.current = ""  # beskeden, Claude svarer på nu
         self.sent: dict[str, dict[str, Any]] = {}  # skrevet i hubben, mens svaret var i gang. Claude har dem, men har ikke læst dem endnu
+        self.back: set[str] = set()  # taget tilbage, fordi svaret før dem blev afvist
         self.read: set[str] = set()  # numrene på dem, Claude har læst. Køen kan være lidt bagefter
         self.settling: asyncio.Task[None] | None = None
         self.queued: set[str] = set()  # beskeder, der venter på, at Claude bliver færdig med den forrige
@@ -496,6 +497,8 @@ class _Live:
                 self.inserted.add(command)
             elif ev.get("state") == "started":
                 self.current = command
+                if command in self.back:  # den nåede at gå i gang med den. Beskeden ligger i køen og må ikke blive lavet to gange
+                    self._send({"type": "control_request", "request_id": f"stop-{command}", "request": {"subtype": "interrupt"}})
                 if command not in self.mine:  # ejeren skriver selv i Claude-appen
                     self.guest = ""
                 self.idle.clear()
@@ -525,6 +528,9 @@ class _Live:
         ev["total_cost_usd"], self.cost = max(0.0, total - self.cost), total
         stopped, self.current = self.current in self.mine, ""
         self.used = time.time()
+        if turn and self.sent and ev.get("is_error") and afvist.reason(f"{ev.get('result')} {ev.get('api_error_status') or ''}"):
+            self.back |= set(self.sent)
+            self.recall()  # de ville blive afvist på samme måde, så de bliver i køen
         if turn or stopped:  # efter et tryk på stop er der ingen turn, og det halve svar er allerede gemt
             if turn and self.sent:  # den går selv videre med det, brugeren skrev imens, og det hører til samme svar
                 turn.stdout.queue.put_nowait(json.dumps(ev).encode())
@@ -1094,6 +1100,12 @@ def has(chat_id: str, message_id: str) -> bool:
     """Har Claude allerede fået beskeden?"""
     live = _live.get(chat_id)
     return bool(live) and (message_id in live.read or any(x["id"] == message_id for x in live.sent.values()))
+
+
+def unread(chat_id: str, message_ids: list[str]) -> None:
+    """Claude læste dem, men nåede ikke at gøre noget ved dem. De skal gives igen senere."""
+    if live := _live.get(chat_id):
+        live.read.difference_update(message_ids)
 
 
 def recall(chat_id: str, message_id: str) -> None:

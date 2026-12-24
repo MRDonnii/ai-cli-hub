@@ -15,9 +15,9 @@
     }, 120);
   };
 
-  const live = (s) => s.status === 'ok' && s.windows.length;
+  const live = (s) => s.status === 'ok' && (s.windows.length || s.resets?.available > 0);
   const account = (s) => el('section', 'u-card use-card',
-    el('div', 'use-head', el('h2', '', ui.shortAgent(s.name)), el('span', '', s.plan)), ...s.windows.map(ui.quota), ui.stale(s));
+    el('div', 'use-head', el('h2', '', ui.shortAgent(s.name)), el('span', '', s.plan)), ...s.windows.map(ui.quota), ui.resets(s), ui.stale(s));
   // Konti uden tal er stille rækker. Kun det, der kan gøres noget ved, har en knap.
   function silent(s) {
     const why = s.status === 'ok' ? 'Der er ikke kommet tal endnu' : /^(Ikke logget ind|Kontoen er ikke logget ind\.?)$/.test(s.error || '') ? '' : s.error;
@@ -30,12 +30,19 @@
   function paint(d) {
     const all = [...(d.subscriptions || [])].sort((a, b) => Boolean(live(b)) - Boolean(live(a))), best = d.recommended;
     const shown = all.filter(live), rest = all.filter((s) => !live(s));
-    const top = all.find((s) => live(s));
+    const top = all.find((s) => s.status === 'ok' && s.windows.length);
     ui.setValue('usage', top ? `${Math.round(Math.max(...top.windows.map((w) => w.used_percent)))} % brugt` : '');
     // Oversigten: den bjælke, der er tættest på at være fuld, for hver konto
     ui.draw($('dash-usage'), all, () => group('Forbrug', !all.length ? [row({ title: 'Ingen konti endnu', value: 'Log ind', run: () => window.__needLogin() })] : all.map((s) => {
-      const w = live(s) && s.windows.reduce((a, b) => (b.used_percent > a.used_percent ? b : a));
-      return row({ title: ui.shortAgent(s.name), value: w ? `${Math.round(w.used_percent)} % brugt` : s.status === 'error' ? 'Ingen tal lige nu' : 'Log ind', bar: w && ui.bar(w.used_percent), run: () => (w || s.status === 'error' ? ui.open('usage') : window.__loginAccount(s.id)) });
+      const w = live(s) && s.windows.length && s.windows.reduce((a, b) => (b.used_percent > a.used_percent ? b : a));
+      const avail = s.resets?.available || 0;
+      return row({
+        title: ui.shortAgent(s.name),
+        sub: avail > 0 ? (avail === 1 ? '1 gemt nulstilling klar' : `${avail} gemte nulstillinger klar`) : undefined,
+        value: w ? `${Math.round(w.used_percent)} % brugt` : s.status === 'error' ? 'Ingen tal lige nu' : s.status === 'ok' ? 'Klar' : 'Log ind',
+        bar: w && ui.bar(w.used_percent),
+        run: () => (w || s.status === 'error' || s.status === 'ok' ? ui.open('usage') : window.__loginAccount(s.id)),
+      });
     })));
     const ls = d.local_stats;
     ui.draw(box, [all, best, ls, new Date().toDateString()], () => (all.every((s) => s.status === 'logged_out') ? ui.empty('meter', 'Her kan du se, hvor meget du har brugt hos hver agent, og hvor meget der er tilbage.', ui.button('Log ind', () => window.__needLogin(), { cls: 'lead' })) : [

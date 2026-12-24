@@ -76,17 +76,27 @@
     return window.__raa(words.length > 3 ? window.__t(`${text} og mere`) : text); // stykkerne er allerede på det rigtige sprog
   }
 
+  let activeLazy = null;
+
   function stepHtml(s, key, live) {
     const running = live && !s.done;
     const detail = s.detail && s.detail !== s.label ? String(s.detail) : '';
     const long = detail.length > 60 || detail.includes('\n');
-    const body = `${long ? `<pre class="wk-in">${esc(detail)}</pre>` : ''}${s.out ? `<pre class="wk-out${s.bad ? ' bad' : ''}">${esc(s.out)}</pre>` : ''}`;
+    const hasBody = long || Boolean(s.out);
     const meta = s.sub ? `${s.sub} trin` : s.ms >= 1000 ? time(s.ms) : '';
     const row = `<span class="wk-ic">${svg(ICON[s.kind] || ICON.tool)}</span><span class="wk-txt">${esc(running ? now(s) : past(s))}${detail ? `<span class="wk-sub">${esc(detail.split('\n')[0])}</span>` : ''}</span>`
       + `<span class="wk-meta">${meta}</span>${running ? '' : s.bad ? '<span class="wk-bad">fejlede</span>' : `<span class="wk-ok">${DONE}</span>`}`;
-    return body
-      ? `<details class="wk-step${running ? ' run' : ''}" data-k="${esc(key)}"><summary>${row}${CHEV}</summary><div class="wk-body">${body}</div></details>`
-      : `<div class="wk-step${running ? ' run' : ''}" data-k="${esc(key)}">${row}</div>`;
+    if (!hasBody) return `<div class="wk-step${running ? ' run' : ''}" data-k="${esc(key)}">${row}</div>`;
+    const bodyHtml = () => `<div class="wk-body">${long ? `<pre class="wk-in">${esc(detail)}</pre>` : ''}${s.out ? `<pre class="wk-out${s.bad ? ' bad' : ''}">${esc(s.out)}</pre>` : ''}</div>`;
+    if (activeLazy) {
+      activeLazy.set(key, {
+        first: '',
+        text: () => `${long ? detail : ''}\n${s.out || ''}`,
+        html: bodyHtml,
+      });
+      return `<details class="wk-step${running ? ' run' : ''}" data-k="${esc(key)}" data-lazy="1"><summary>${row}${CHEV}</summary></details>`;
+    }
+    return `<details class="wk-step${running ? ' run' : ''}" data-k="${esc(key)}"><summary>${row}${CHEV}</summary>${bodyHtml()}</details>`;
   }
   const stepsHtml = (part, key, live) => part.steps.map((s, i) => stepHtml(s, `${key}.${i + (part.cut || 0)}`, live)).join('');
   const foldLine = (text) => `<summary><span class="wk-txt">${esc(text)}</span>${CHEV}</summary>`;
@@ -101,7 +111,17 @@
     if (!did.length) return '';
     const failed = did.filter((s) => s.bad).length;
     const bad = failed ? `<span class="wk-bad">${failed} fejl</span>` : '';
-    return `<details class="wk" data-k="${esc(key)}">${foldLine(summary(did, part.cut)).replace('</span>', `</span>${bad}`)}<div class="wk-list">${stepsHtml(part, key, live)}</div></details>`;
+    const sum = foldLine(summary(did, part.cut)).replace('</span>', `</span>${bad}`);
+    if (activeLazy) {
+      const s0 = did[0];
+      activeLazy.set(key, {
+        first: s0 ? (live && !s0.done ? now(s0) : past(s0)) : '',
+        text: () => steps.map((s) => `${live && !s.done ? now(s) : past(s)}\n${s.detail || ''}\n${s.out || ''}`).join('\n'),
+        html: () => `<div class="wk-list">${stepsHtml(part, key, live)}</div>`,
+      });
+      return `<details class="wk" data-k="${esc(key)}" data-lazy="1">${sum}</details>`;
+    }
+    return `<details class="wk" data-k="${esc(key)}">${sum}<div class="wk-list">${stepsHtml(part, key, live)}</div></details>`;
   }
 
   // Svar fra før hubben gemte rækkefølgen: trinene stod for sig selv.
@@ -150,16 +170,27 @@
     out.push(text.slice(from));
     return out;
   }
-  function textHtml(text) {
+  // raw: udbyderens egne ord om fejlen, når hubben har sat sine egne i stedet
+  function textHtml(text, raw = '') {
     const [said, ...bad] = warnings(text);
-    return `${said.trim() ? `<div class="md-body">${md(said)}</div>` : ''}${bad.map((t) => `<div class="oops">${WARN}<div class="md-body">${md(t)}</div></div>`).join('')}`;
+    const more = raw && !text.includes(raw) ? `<details class="oops-raw"><summary>Vis detaljer</summary><pre data-raa>${esc(raw)}</pre></details>` : '';
+    return `${said.trim() ? `<div class="md-body">${md(said)}</div>` : ''}${bad.map((t) => `<div class="oops">${WARN}<div class="md-body">${md(t)}${more}</div></div>`).join('')}`;
   }
   // Det, brugeren skrev, mens der blev arbejdet, står inde i svaret, dér hvor agenten læste det.
-  const itemHtml = (p, key, live) => (p.t === 'said' ? `<div class="said">${userHtml(p)}</div>` : p.t === 'work' ? workHtml(p, key, live) : p.quiet ? `<p class="carry-on${p.smart ? ' bigger' : ''}">${esc(window.__t(p.text.replace(/[*\n]/g, '')))}</p>` : textHtml(p.text));
+  const itemHtml = (p, key, live) => (p.t === 'said' ? `<div class="said">${userHtml(p)}</div>` : p.t === 'work' ? workHtml(p, key, live) : p.quiet ? `<p class="carry-on${p.smart ? ' bigger' : ''}">${esc(window.__t(p.text.replace(/[*\n]/g, '')))}</p>` : textHtml(p.text, p.raw));
 
   function foldHtml(items, key, title) {
     // Et enkelt sæt trin foldes i forvejen sammen til én linje.
     if (items.length === 1 && items[0].t === 'work') return workHtml(items[0], key);
+    if (activeLazy) {
+      const s0 = items.find((p) => p.t === 'work')?.steps?.[0];
+      activeLazy.set(key, {
+        first: s0 ? past(s0) : '',
+        text: () => items.map((p) => (p.t === 'work' ? p.steps.map((s) => `${past(s)}\n${s.detail || ''}\n${s.out || ''}`).join('\n') : p.text || '')).join('\n'),
+        html: () => `<div class="turn-list">${items.map((p, i) => (p.t === 'work' ? stepsHtml(p, `${key}.${i}`) : textHtml(p.text))).join('')}</div>`,
+      });
+      return `<details class="wk turn-before work-notes" data-k="${esc(key)}" data-lazy="1">${foldLine(title)}</details>`;
+    }
     return `<details class="wk turn-before work-notes" data-k="${esc(key)}">${foldLine(title)}<div class="turn-list">${items.map((p, i) => (p.t === 'work' ? stepsHtml(p, `${key}.${i}`) : textHtml(p.text))).join('')}</div></details>`;
   }
 
@@ -220,32 +251,90 @@
   const keyOf = (m, i) => (m.role === 'user' ? `u${m.mid || m.id || i}` : `a${m.id || i}`);
 
   // Samtalen som rækker. Kun de rækker, der er ændret, tegnes igen, så åbne trin, billeder og markeret tekst får lov at blive.
-  function rows(all, { run, queue, info, cwd, surface, resume }) {
+  function rows(all, { run, queue, info, cwd, surface, resume, limit, target } = {}) {
     const acts = window.__actions;
     // Er der flere svar på et spørgsmål, er kun det valgte med her. Et svar, der er på vej, kan stå midt i samtalen.
     const messages = acts?.path(all, run) || all;
-    const out = [];
     const serif = (m) => ((m.surface || surface) === 'chat' ? ' serif' : '');
-    let shown = null; // den, der svarede sidst
-    let running = run;
+    const alone = (x) => x.provider === 'team' || x.agent_role;
     const newestAsk = messages.findLastIndex((m) => m.role === 'user');
-    let question = null, current = false; // det spørgsmål, der svares på, og om det er det seneste
-    const live = (alts) => {
-      const by = who(run, info, surface);
-      out.push({ key: 'live', cls: `assistant live${serif(run)}`, live: run, current, head: !alts && !run.external && !run.panel && run.provider !== 'auto' && shown && shown.name !== by.name ? headHtml(by) : '', under: acts?.pager(alts) || '' });
-      running = null;
-    };
+
+    // Del beskederne op i grupper først, så der kun bygges HTML og rækker for det, der vises.
+    const groups = [];
+    let running = run;
     for (let i = 0; i < messages.length; i += 1) {
       const m = messages[i];
-      if (m.role === 'live') { live(m.alts); continue; }
-      if (m.role === 'user') {
-        question = m; current = i === newestAsk;
-        out.push({ key: keyOf(m, i), cls: 'user', copy: m.content, msg: m, question, current, html: userHtml(m, acts?.userFoot(m, current)) });
+      if (m.role === 'live') { groups.push({ kind: 'live', alts: m.alts }); running = null; continue; }
+      if (m.role === 'user') { groups.push({ kind: 'user', i, m }); continue; }
+      let end = i;
+      while (!alone(m) && messages[end + 1]?.role === 'assistant' && messages[end + 1].provider === m.provider && !alone(messages[end + 1])) end += 1;
+      groups.push({ kind: 'turn', i, end, m });
+      i = end;
+    }
+    if (running && !running.hidden) groups.push({ kind: 'live', alts: null });
+
+    const from = acts?.origin();
+    const hasOrigin = Boolean(from);
+    const qList = queue || [];
+    let qCount = 0;
+    const qMeta = qList.map((q) => {
+      qCount += 1;
+      const offer = q.advice && !q.now ? window.__advisor?.row(q) : null;
+      if (offer) qCount += 1;
+      return { q, offer };
+    });
+
+    const total = (hasOrigin ? 1 : 0) + groups.length + qCount;
+    let shownLimit = limit == null ? total : limit;
+    if (target) {
+      const gIdx = groups.findIndex((g) => {
+        if (g.kind === 'user') return g.m === target || (target.id && g.m?.id === target.id);
+        if (g.kind === 'turn') {
+          for (let k = g.i; k <= g.end; k += 1) {
+            if (messages[k] === target || (target.id && messages[k]?.id === target.id)) return true;
+          }
+        }
+        return false;
+      });
+      if (gIdx >= 0) shownLimit = Math.max(shownLimit, total - ((hasOrigin ? 1 : 0) + gIdx) + 2);
+    }
+
+    const hidden = Math.max(0, total - shownLimit);
+    const skip = Math.max(0, hidden - (hasOrigin ? 1 : 0));
+
+    let shown = null;
+    if (skip > 0) {
+      for (let g = skip - 1; g >= 0; g -= 1) {
+        const grp = groups[g];
+        if (grp.kind !== 'turn') continue;
+        let model = '';
+        for (let k = grp.end; k >= grp.i; k -= 1) { if (messages[k].model) { model = messages[k].model; break; } }
+        const by = who({ ...grp.m, model }, info, surface);
+        if (!shown) { shown = by; if (shown.model) break; }
+        else if (by.model) { shown = { ...shown, model: by.model }; break; }
+      }
+    }
+    let question = null, current = false;
+    for (let g = Math.min(skip, groups.length) - 1; g >= 0; g -= 1) {
+      if (groups[g].kind === 'user') { question = groups[g].m; current = groups[g].i === newestAsk; break; }
+    }
+
+    const out = [];
+    if (!hidden && from) out.push(from);
+    for (let g = skip; g < groups.length; g += 1) {
+      const grp = groups[g];
+      if (grp.kind === 'live') {
+        const by = who(run, info, surface);
+        out.push({ key: 'live', cls: `assistant live${serif(run)}`, live: run, current, head: !grp.alts && !run.external && !run.panel && run.provider !== 'auto' && shown && shown.name !== by.name ? headHtml(by) : '', under: acts?.pager(grp.alts) || '' });
         continue;
       }
-      let end = i;
-      const alone = (x) => x.provider === 'team' || x.agent_role;
-      while (!alone(m) && messages[end + 1]?.role === 'assistant' && messages[end + 1].provider === m.provider && !alone(messages[end + 1])) end += 1;
+      if (grp.kind === 'user') {
+        const m = grp.m;
+        question = m; current = grp.i === newestAsk;
+        out.push({ key: keyOf(m, grp.i), cls: 'user', copy: m.content, msg: m, question, current, html: userHtml(m, acts?.userFoot(m, current)) });
+        continue;
+      }
+      const { i, end, m } = grp;
       const turn = messages.slice(i, end + 1);
       const asked = messages[i - 1]?.role === 'user' ? messages[i - 1] : null;
       const last = turn[turn.length - 1];
@@ -262,13 +351,23 @@
       const by = who({ ...m, model }, info, surface);
       const changed = !last.alts && (m.agent_role || (shown && (shown.name !== by.name || (shown.model && by.model && shown.model !== by.model))));
       const ms = turn.reduce((n, x) => n + (x.duration_ms || 0), 0) || (asked?.created_at && last.created_at ? (last.created_at - asked.created_at) * 1000 : 0);
-      let body;
-      if (going) {
-        const { old, rest, cut } = liveItems(items, key);
-        body = old + rest.map((p, n) => itemHtml(p, `${key}.${cut + n}`, true)).join('');
-      } else body = finishedHtml(items, key, ms);
-      const thinking = turn.map((x) => x.thinking).filter(Boolean).join('\n\n');
-      const think = thinking && !going ? `<details class="wk think" data-k="${esc(key)}.t"><summary><span class="wk-ic">${svg('<path d="M12 4a5.500 5.500 0 0 0-3 10.100V17h6v-2.900A5.500 5.500 0 0 0 12 4zM10 20h4"/>')}</span><span class="wk-txt">Tankegang</span>${CHEV}</summary><div class="think-body">${esc(thinking)}</div></details>` : '';
+      const rowLazy = new Map();
+      activeLazy = rowLazy;
+      let body, think = '';
+      try {
+        if (going) {
+          const { old, rest, cut } = liveItems(items, key);
+          body = old + rest.map((p, n) => itemHtml(p, `${key}.${cut + n}`, true)).join('');
+        } else body = finishedHtml(items, key, ms);
+        const thinking = turn.map((x) => x.thinking).filter(Boolean).join('\n\n');
+        if (thinking && !going) {
+          const tKey = `${key}.t`;
+          rowLazy.set(tKey, { first: 'Tankegang', text: () => thinking, html: () => `<div class="think-body">${esc(thinking)}</div>` });
+          think = `<details class="wk think" data-k="${esc(tKey)}" data-lazy="1"><summary><span class="wk-ic">${svg('<path d="M12 4a5.500 5.500 0 0 0-3 10.100V17h6v-2.900A5.500 5.500 0 0 0 12 4zM10 20h4"/>')}</span><span class="wk-txt">Tankegang</span>${CHEV}</summary></details>`;
+        }
+      } finally {
+        activeLazy = null;
+      }
       const strip = window.__mediaStrip?.({
         id: last.id, role: 'assistant', content: turn.map((x) => x.content || '').join('\n\n'), media: turn.flatMap((x) => x.media || []),
         tools: items.flatMap((p) => p.steps || []).filter((s) => s.kind === 'edit').map((s) => ({ input: s.detail })),
@@ -284,30 +383,48 @@
       const facts = [last.stopped ? 'Stoppet' : '', ms && !told ? time(ms) : '', changed ? '' : by.model].filter(Boolean).join(' · ');
       const newest = end === messages.length - 1 && !run;
       const failed = warnings(answer).length > 1;
-      const more = last.interrupted && newest && !queue?.length && !resume ? '<button type="button" data-continue>Fortsæt</button>' : '';
+      const more = last.interrupted && newest && !qList.length && !resume ? '<button type="button" data-continue>Fortsæt</button>' : '';
       const foot = going ? '' : `<div class="msg-foot">${spark(false)}${copy ? `<button type="button" class="ic" data-copy aria-label="Kopiér svaret" title="Kopiér svaret">${COPY}</button>` : ''}${acts?.foot({ answer, newest, failed }) || ''}${more}<span>${esc(facts)}</span></div>${acts?.verdict(last.id) || ''}`;
-      out.push({ key, cls: `assistant${serif(last)}`, copy, msg: last, turn, question, current, html: `${changed ? headHtml(by) : ''}<div class="msg-bubble">${think}${body}${strip}${going ? '' : window.__changes?.line(turn) || ''}</div>${acts?.pager(last.alts) || ''}${foot}` });
+      out.push({ key, cls: `assistant${serif(last)}`, copy, msg: last, turn, question, current, lazy: rowLazy.size ? rowLazy : null, html: `${changed ? headHtml(by) : ''}<div class="msg-bubble">${think}${body}${strip}${going ? '' : window.__changes?.line(turn) || ''}</div>${acts?.pager(last.alts) || ''}${foot}` });
       shown = by.model || !shown ? by : { ...by, model: shown.model };
-      i = end;
     }
-    if (running && !running.hidden) live();
-    const from = acts?.origin();
-    if (from) out.unshift(from);
-    for (const q of queue || []) {
-      if (q.advice && !q.now) { // rådgiveren ser på den. Den er sendt, så den ligner en almindelig besked
-        const acts = `<div class="q-foot">${q.advice.state === 'think' ? '<span class="ad-think">Finder den bedste til opgaven</span><button type="button" data-q="now">Spring over</button>' : ''}<button type="button" data-q="edit">Ret</button></div>`;
-        out.push({ key: `u${q.id}`, cls: 'user', q: q.id, html: userHtml({ content: q.prompt, attachments: q.attachments }, acts) });
-        const offer = window.__advisor?.row(q);
-        if (offer) out.push(offer);
+    const qStart = Math.max(0, hidden - (hasOrigin ? 1 : 0) - groups.length);
+    const paused = new Set(); // grunden står ved den første, der venter på kontoen
+    let qi = 0;
+    for (const { q, offer } of qMeta) {
+      if (q.hold && !q.now) {
+        const more = paused.has(q.hold.for);
+        paused.add(q.hold.for);
+        if (qi >= qStart) {
+          const back = q.hold.until && q.hold.until * 1000 < Date.now() ? 'Forbruget skulle være kommet igen.' : q.hold.why;
+          const actsHtml = `<div class="q-foot">${more ? '<span>På pause</span>' : `<span class="q-bad">På pause: ${esc(back)}</span><button type="button" data-q="now">Prøv igen</button>`}`
+            + `${more || window.__me?.guest ? '' : '<button type="button" data-q="other">Send til en anden</button>'}<button type="button" data-q="edit">Ret</button><button type="button" data-q="drop">Fjern</button></div>`;
+          out.push({ key: `u${q.id}`, cls: 'user queued', q: q.id, html: userHtml({ content: q.prompt, attachments: q.attachments }, actsHtml) });
+        }
+        qi += 1;
         continue;
       }
-      const acts = `<div class="q-foot">${q.error ? `<span class="q-bad">Blev ikke sendt: ${esc(q.error)}</span>` : `<span>${q.pending ? 'Venter på forbindelse' : q.now ? 'Sendes nu' : q.panel ? 'I kø til alle' : q.given && run ? 'Sendt. Claude læser den om lidt' : 'I kø'}</span>`}`
-        + `${q.pending ? '<button type="button" data-q="remove">Fjern</button>' : q.now && !q.error ? '' : `<button type="button" data-q="now"><svg class="q-play" aria-hidden="true" viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><path d="M7 4.5v15l12-7.500z"/></svg>${q.error ? 'Prøv igen' : q.given && run ? 'Stop og send nu' : 'Send nu'}</button><button type="button" data-q="edit">Ret</button><button type="button" data-q="drop">Fjern</button>`}</div>`;
-      out.push({ key: `u${q.id}`, cls: 'user queued', q: q.id, html: userHtml({ content: q.prompt, attachments: q.attachments }, acts) });
+      if (q.advice && !q.now) { // rådgiveren ser på den. Den er sendt, så den ligner en almindelig besked
+        if (qi >= qStart) {
+          const actsHtml = `<div class="q-foot">${q.advice.state === 'think' ? '<span class="ad-think">Finder den bedste til opgaven</span><button type="button" data-q="now">Spring over</button>' : ''}<button type="button" data-q="edit">Ret</button></div>`;
+          out.push({ key: `u${q.id}`, cls: 'user', q: q.id, html: userHtml({ content: q.prompt, attachments: q.attachments }, actsHtml) });
+        }
+        qi += 1;
+        if (offer) { if (qi >= qStart) out.push(offer); qi += 1; }
+        continue;
+      }
+      if (qi >= qStart) {
+        const actsHtml = `<div class="q-foot">${q.error ? `<span class="q-bad">Blev ikke sendt: ${esc(q.error)}</span>` : `<span>${q.pending ? 'Venter på forbindelse' : q.now ? 'Sendes nu' : q.panel ? 'I kø til alle' : q.given && run ? 'Sendt. Claude læser den om lidt' : 'I kø'}</span>`}`
+          + `${q.pending ? '<button type="button" data-q="remove">Fjern</button>' : q.now && !q.error ? '' : `<button type="button" data-q="now"><svg class="q-play" aria-hidden="true" viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><path d="M7 4.5v15l12-7.500z"/></svg>${q.error ? 'Prøv igen' : q.given && run ? 'Stop og send nu' : 'Send nu'}</button><button type="button" data-q="edit">Ret</button><button type="button" data-q="drop">Fjern</button>`}</div>`;
+        out.push({ key: `u${q.id}`, cls: 'user queued', q: q.id, html: userHtml({ content: q.prompt, attachments: q.attachments }, actsHtml) });
+      }
+      qi += 1;
     }
     // Det nyeste svar har sine knapper fremme.
     const tail = out.findLast((r) => !r.q);
     if (tail) tail.cls += ' last';
+    out.hidden = hidden;
+    out.shown = shownLimit;
     return out;
   }
 
@@ -344,6 +461,13 @@
           i += 1;
           // Et færdigt stykke kode med farver bliver stående.
           if (n.dataset?.full != null && n.textContent === w.textContent) continue;
+          if (w.hasAttribute('data-lazy')) {
+            for (const a of w.attributes) if (a.name !== 'data-lazy' && n.getAttribute(a.name) !== a.value) n.setAttribute(a.name, a.value);
+            for (const a of [...n.attributes]) if (!w.hasAttribute(a.name) && !['open', 'data-open', 'data-filled', 'data-lazy'].includes(a.name)) n.removeAttribute(a.name);
+            if (n.firstElementChild && w.firstElementChild) morph(n.firstElementChild, w.firstElementChild, fresh);
+            if (n.open || !n.hasAttribute('data-lazy')) hydrate(n, true);
+            continue;
+          }
         }
         else { n = w.cloneNode(false); el.insertBefore(n, first(have[i])); }
         for (const a of w.attributes) if (n.getAttribute(a.name) !== a.value) n.setAttribute(a.name, a.value);
@@ -378,6 +502,48 @@
     }
   }
 
+  function hydrate(d, refresh = false) {
+    if (!d || (!refresh && !d.hasAttribute('data-lazy'))) return;
+    const rowEl = d.closest('.msg-row');
+    const entry = rowEl?.__lazy?.get(d.dataset.k);
+    if (!entry) return;
+    const prev = activeLazy;
+    activeLazy = rowEl.__lazy;
+    let innerHtml;
+    try { innerHtml = entry.html(); } finally { activeLazy = prev; }
+    d.removeAttribute('data-lazy');
+    if (d.__lazyHtml === innerHtml) return;
+    d.__lazyHtml = innerHtml;
+    const sum = d.firstElementChild;
+    if (refresh && sum && sum.nextElementSibling) {
+      const opened = folds(d);
+      morph(d, parse(innerHtml), null, sum);
+      opened();
+    } else {
+      while (sum && sum.nextSibling) sum.nextSibling.remove();
+      d.append(parse(innerHtml));
+    }
+    window.__sprog?.straks?.();
+  }
+
+  function revealLazy(scope, q) {
+    if (!q || !scope) return;
+    const norm = (s) => s.toLowerCase().replace(/\u00a0|\n/g, ' ');
+    const needle = norm(q).trim();
+    if (!needle) return;
+    const check = (root) => {
+      for (const d of root.querySelectorAll('details[data-lazy]')) {
+        const rowEl = d.closest('.msg-row');
+        const entry = rowEl?.__lazy?.get(d.dataset.k);
+        if (entry && norm(entry.text()).includes(needle)) {
+          hydrate(d);
+          check(d);
+        }
+      }
+    };
+    check(scope);
+  }
+
   function setHtml(el, html) {
     if (el.__html === html) return;
     el.__html = html;
@@ -388,10 +554,24 @@
 
   // Trin, man har foldet ud, bliver ved med at være det, når de flytter plads: først hedder de live.3, så live.old.f3 og til sidst a7.f3.
   function folds(el) {
-    const name = (n) => `${n.dataset.k.replace(/^[^.]+\.(old\.)?f?/, '')} ${(n.matches('.wk-step') ? n : n.querySelector('.wk-step') || n).querySelector('.wk-txt')?.textContent}`;
+    const rowEl = el.closest?.('.msg-row') || el;
+    const stepTxt = (n) => (n.matches('.wk-step') ? n : n.querySelector('.wk-step') || n).querySelector('.wk-txt')?.textContent
+      || rowEl?.__lazy?.get(n.dataset.k)?.first
+      || n.querySelector('.wk-txt')?.textContent;
+    const name = (n) => `${n.dataset.k.replace(/^[^.]+\.(old\.)?f?/, '')} ${stepTxt(n)}`;
     const open = new Set([...el.querySelectorAll('details[open][data-k]')].map(name));
     return () => {
-      if (open.size) for (const n of el.querySelectorAll('details[data-k]:not([open])')) if (open.has(name(n))) { n.open = true; n.getAnimations({ subtree: true }).forEach((a) => a.finish()); }
+      if (!open.size) return;
+      const restore = (root) => {
+        for (const n of root.querySelectorAll('details[data-k]:not([open])')) {
+          if (!open.has(name(n))) continue;
+          n.open = true;
+          hydrate(n);
+          n.getAnimations({ subtree: true }).forEach((a) => a.finish());
+          restore(n);
+        }
+      };
+      restore(el);
     };
   }
 
@@ -553,11 +733,16 @@
       }
       const cls = `msg-row ${row.cls}`;
       if (el.className !== cls) el.className = cls;
-      if (row.live) liveRow(el, row.live, row.head, row.under); else setHtml(el, row.html);
+      if (row.live) liveRow(el, row.live, row.head, row.under);
+      else {
+        el.__lazy = row.lazy || null;
+        setHtml(el, row.html);
+      }
       if (el === live) opened?.();
       el.__copy = row.copy; el.__q = row.q; el.__row = row;
       if (el !== at) box.insertBefore(el, at); else at = at.nextElementSibling;
     }
+    box.parentElement?.classList.toggle('has-alt', list.some((r) => (r.html && r.html.includes('alt-wrap')) || (r.under && r.under.includes('alt-wrap'))));
     window.__sprog?.straks?.();
     if (still) { still(); return; }
     if (crew) {
@@ -607,8 +792,17 @@
     still?.();
   }
   function syncLive(el, run) {
-    const { old, rest, cut } = liveItems(run.parts || [], 'live');
     const opened = folds(el);
+    const liveLazy = new Map();
+    el.__lazy = liveLazy;
+    activeLazy = liveLazy;
+    let old, rest, cut, partsHtml;
+    try {
+      ({ old, rest, cut } = liveItems(run.parts || [], 'live'));
+      partsHtml = rest.map((p) => (p && p.t !== 'text' ? itemHtml(p, `live.${cut + rest.indexOf(p)}`, true) : null));
+    } finally {
+      activeLazy = null;
+    }
     setHtml(el.querySelector('.live-old'), old);
     setHtml(el.querySelector('.live-panel'), window.__raad?.lines(run.panel) || '');
     const list = el.querySelector('.live-parts');
@@ -626,7 +820,7 @@
         list.insertBefore(node, [...list.children].find((n) => Number(n.dataset.at) > at) || null);
       }
       if (text) typing(node, warnings(p.text, true).filter(Boolean).join('\n\n'), i === rest.length - 1 && !run.instant);
-      else setHtml(node, itemHtml(p, `live.${at}`, true));
+      else setHtml(node, partsHtml[i]);
     });
     opened();
     run.instant = false;
@@ -799,5 +993,14 @@
     }
   });
 
-  window.__story = { copyText, keyOf, rows, paint, paintLive, finish, follow, sticks: () => stick, still: () => !moving(), later, calmly, steady, toEnd, letGo: () => { stick = false; if (moving()) settled(); }, spark, time, svg, ICON, COPY, doing, now, past, summary };
+  box.addEventListener('click', (e) => {
+    const sum = e.target.closest?.('details[data-lazy] > summary');
+    if (sum && !sum.parentElement.open) hydrate(sum.parentElement);
+  });
+  box.addEventListener('toggle', (e) => {
+    const d = e.target;
+    if (d.matches?.('details[data-lazy]') && d.open) hydrate(d);
+  }, true);
+
+  window.__story = { copyText, keyOf, rows, paint, paintLive, revealLazy, finish, follow, sticks: () => stick, still: () => !moving(), later, calmly, steady, toEnd, letGo: () => { stick = false; if (moving()) settled(); }, spark, time, svg, ICON, COPY, doing, now, past, summary };
 })();

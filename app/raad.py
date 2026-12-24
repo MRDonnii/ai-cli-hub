@@ -21,7 +21,7 @@ Row = dict[str, Any]
 MAX_AGENTS = 6
 _BORN = int(time.time())
 _REASONS = (
-    (r"usage limit|rate.?limit|quota|hit your|too many requests|\b429\b", "Forbruget er brugt op"),
+    (r"usage limit|rate.?limit|quota|hit your|too many requests|resource.?exhausted|credit balance|out of (?:usage )?credits|\b429\b", "Forbruget er brugt op"),
     (r"overload|capacity|\b(?:503|529)\b", "Har for travlt lige nu"),
     (r"log ?in|logget ind|unauthori[sz]ed|credential|authenticat|\b401\b", "Skal logges ind igen"),
     (r"ikke installeret", "Er ikke installeret"),
@@ -204,6 +204,7 @@ def _collect(chat_id: str, of: str, row: Row, problem: str = "", cut: bool = Fal
     text = str(msg.get("content") or "")
     said = text.replace("*Stoppet.*", "").replace(chats.CUT_OFF, "").strip()
     whole = said and not msg.get("failed") and not said.startswith("Der kom intet svar.")
+    raw = next((p["raw"] for p in reversed(msg.get("parts") or []) if p.get("raw")), "")  # udbyderens egne ord om, hvorfor det gik galt
     half = _cut(msg)
     row.pop("now", None)
     row.pop("step", None)
@@ -217,7 +218,9 @@ def _collect(chat_id: str, of: str, row: Row, problem: str = "", cut: bool = Fal
     elif problem == "stop":
         row.update(state="stopped", error="Stoppet")
     else:
-        why = re.sub(r"```", "", text.partition("⚠️ ")[2] or problem).strip()
+        if msg.get("failed") and text.partition("⚠️ ")[0].strip():  # det, den nåede at skrive, kan stadig læses
+            _put(chat_id, of, {**branch.plain([msg])[0], "sid": "", "alt_of": of, "alt": row["alt"]})
+        why = raw or re.sub(r"```", "", text.partition("⚠️ ")[2] or problem).strip()
         found = next((words for pattern, words in _REASONS if re.search(pattern, why, re.I)), "Kunne ikke svare" if why else "Gav intet svar")
         row.update(state="failed", error=found, detail=why[-300:])
 

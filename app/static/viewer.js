@@ -96,10 +96,10 @@
         box.append(make('p', '', { textContent: `${picture(it) ? 'Billedet' : 'Filen'} kunne ikke hentes` }), again_);
         area.replaceChildren(box); sl.img = null;
       };
+      const text = async () => { const pre = make('pre', 'vw-text', { textContent: await M().source(it), tabIndex: 0 }); area.replaceChildren(pre); };
       try {
         if (showCode || it.kind === 'text') {
-          const pre = make('pre', 'vw-text', { textContent: await M().source(it), tabIndex: 0 });
-          wait.remove(); area.append(pre);
+          await text();
         } else if (it.kind === 'page') {
           const f = make('iframe', 'vw-page', { title: window.__raa(it.name) });
           // En PDF kan ikke vises i sandkasse. Alt andet må køre sine egne scripts, men kan ikke nå hubben.
@@ -117,7 +117,13 @@
           img.addEventListener('error', fail);
           if (small?.naturalWidth) size(small.naturalWidth, small.naturalHeight); else img.classList.add('loading');
           area.append(img);
-          let src = await pictureUrl(it);
+          let src;
+          try { src = await pictureUrl(it); } catch (e) { // kan et diagram ikke tegnes, vises koden i stedet
+            if (it.kind !== 'diagram') throw e;
+            await text(); sl.img = null;
+            if (sl === cur()) toast('Diagrammet kunne ikke tegnes. Her er koden');
+            return;
+          }
           if (again && !src.startsWith('data:')) src += `${src.includes('?') ? '&' : '?'}igen=${Date.now()}`;
           img.src = src;
         }

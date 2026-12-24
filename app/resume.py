@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import re
 import secrets
 import signal
 import time
@@ -18,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from app import chat_manager as chats
-from app import accounts, branch, claude_live, handover, programs, push, smart
+from app import accounts, afvist, branch, claude_live, handover, programs, push, smart
 
 MAX_TRIES = 2  # i træk for samme spørgsmål. Er det selve arbejdet, der vælter hubben, skal det ikke blive ved
 MAX_AGE = 12 * 3600
@@ -63,9 +62,7 @@ def plan(how: dict[str, Any] | None, why: str, answer: str = "", at: float = 0) 
 
 def refused(text: str) -> bool:
     """Forbruget er brugt op, der skal logges ind eller lignende. Det hjælper ikke at prøve igen."""
-    from app import raad
-
-    return any(re.search(pattern, text, re.I) for pattern, _ in raad._REASONS)
+    return bool(afvist.reason(text))
 
 
 def session_saved(provider: str, sid: str) -> bool:
@@ -77,7 +74,7 @@ def session_saved(provider: str, sid: str) -> bool:
         except OSError:
             return False
     if accounts.is_codex(provider):
-        return any(accounts.home(provider).glob(f"sessions/**/*{sid}*"))
+        return any(p for h in (accounts.home(provider), accounts.guest_home(provider)) for p in h.glob(f"sessions/**/*{sid}*"))
     return True
 
 

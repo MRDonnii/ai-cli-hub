@@ -254,7 +254,7 @@
   // Skrivefeltet folder sig ud, når noget i det får fokus. Det skal knapperne her ikke sætte i gang.
   slot.addEventListener('mousedown', (e) => e.preventDefault());
   slot.addEventListener('focusin', (e) => e.stopPropagation());
-  const self = { path, choose, pager, foot, userFoot, origin, verdict, editing: null, resend, shown, settle, again: answerAgain };
+  const self = { path, choose, pager, foot, userFoot, origin, verdict, editing: null, resend, shown, settle, again: answerAgain, sendOther };
   function put(item) { input.value = ''; S.attachments = []; window.__fillInput(item); }
   function edit(row) {
     if (window.__chatBusy()) { toast('Vent, til svaret er færdigt'); return; }
@@ -483,19 +483,35 @@
 
   // ==================== Spørg en anden ====================
   function askOther(row) {
-    const { msg } = row.__row, list = others(msg.provider);
+    const { msg } = row.__row;
+    pickOther('Spørg en anden', others(msg.provider), row.__row.current ? 'Spørgsmålet og svaret følger med. Bagefter kan du blade mellem svarene.' : 'Spørgsmålet og svaret følger med. Resten af samtalen bliver, som den er.',
+      (by) => answerAgain(row, 'ask', { ...by, surface: isChat(msg) ? 'chat' : 'agent' }));
+  }
+  // En besked på pause sendes til en anden konto. held er den, der ikke svarer.
+  function sendOther(cid, id, held) {
+    const list = S.catalog.providers.filter((p) => p.connected && p.id !== 'auto' && p.id !== held);
+    pickOther('Send til en anden', list, 'Er der flere beskeder på pause i samtalen, følger de med.', async (by) => {
+      try {
+        const { queue } = await api(`/api/chats/${cid}/queue/${id}/move`, 'POST', by);
+        if (S.activeChat?.id === cid) S.activeChat.queue = queue;
+      } catch (err) { failed(err); }
+      window.__repaint();
+      window.__pollSoon?.();
+    });
+  }
+  function pickOther(title, list, words, chosen) {
     const body = el('div', 'act-list');
     if (!list.length) body.innerHTML = '<p>Der er ikke logget ind på andre agenter. Det kan du gøre under Konti og login.</p>';
-    else body.append(el('p', '', row.__row.current ? 'Spørgsmålet og svaret følger med. Bagefter kan du blade mellem svarene.' : 'Spørgsmålet og svaret følger med. Resten af samtalen bliver, som den er.'));
+    else body.append(el('p', '', words));
     const sub = {};
     for (const p of list) {
       const model = p.models.find((m) => m.id === p.default_model);
       const b = el('button', 'act-who', `<i style="background:${esc(p.color || 'var(--accent)')}"></i><span><strong>${esc(p.chat_name || p.name)}</strong><small>${esc((model?.label || '').replace(/^Claude (?=.)/, ''))}</small></span><em></em>${svg('naeste')}`);
-      b.addEventListener('click', () => { me.close(); answerAgain(row, 'ask', { provider: p.id, model: p.default_model || '', effort: p.default_effort || '', surface: isChat(msg) ? 'chat' : 'agent' }); });
+      b.addEventListener('click', () => { me.close(); chosen({ provider: p.id, model: p.default_model || '', effort: p.default_effort || '' }); });
       sub[p.id] = b;
       body.append(b);
     }
-    const me = sheet('Spørg en anden', body);
+    const me = sheet(title, body);
     if (list.length) api('/api/usage', 'GET').then(({ subscriptions = [] }) => {
       for (const s of subscriptions) {
         const b = sub[s.chat_provider];

@@ -24,8 +24,8 @@ DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
 IMAGES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif"}
 KINDS = {**{e: "image" for e in IMAGES}, ".svg": "svg", ".html": "html", ".htm": "html", ".pdf": "pdf", ".mmd": "mermaid", ".mermaid": "mermaid"}
 MAX_SIZE = 30 * 1024 * 1024
-MERMAID_URL = "https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js"
-MERMAID_SHA256 = "a43bc1afd446f9c4cc66ac5dd45d02e8d65e26fc5344ec0ef787f88d6ddb6f9e"  # som i pakken fra npm
+MERMAID_URL = "https://cdn.jsdelivr.net/npm/mermaid@11.17.2/dist/mermaid.min.js"
+MERMAID_SHA256 = "581ed7d74bd9048d0e3a91363927d72ef22942d7722546b27f7cc29e35390eb8"  # som i pakken fra npm
 _CDN = "https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com"
 # En vist side må køre sine egne scripts, men kan hverken nå hubben eller sende noget ud.
 HTML_CSP = (
@@ -216,15 +216,18 @@ async def api_media_file(path: str, download: bool = False, _user: str = Depends
 def _fetch_mermaid(target: Path) -> None:
     with urllib.request.urlopen(MERMAID_URL, timeout=30) as resp:
         data = resp.read()
-    if hashlib.sha256(data).hexdigest() != MERMAID_SHA256:  # den kører på hubbens egen side
+    if hashlib.sha256(data).hexdigest() != MERMAID_SHA256:
         raise OSError("filen er ikke den, den skal være")
     _store(target, data)
+    for old in target.parent.glob("mermaid-*.min.js"):  # de gamle udgaver har kendte huller
+        if old != target:
+            old.unlink(missing_ok=True)
 
 
 @router.get("/static-ext/mermaid.js")
 async def api_mermaid(_user: str = Depends(get_current_user)):
     """Tegneren til diagrammer hentes første gang og gemmes, så en opdatering ikke kræver ny Docker-pakke."""
-    target = DATA_DIR / "vendor" / "mermaid-11.4.1.min.js"
+    target = DATA_DIR / "vendor" / "mermaid-11.17.2.min.js"
     if not target.is_file():
         try:
             await asyncio.to_thread(_fetch_mermaid, target)

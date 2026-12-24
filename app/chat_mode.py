@@ -8,6 +8,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
+import subprocess
 import time
 from pathlib import Path
 from typing import Any
@@ -25,8 +27,9 @@ _MAX_INLINE = 200_000
 # Alt, der giver Codex adgang til maskinen eller til andre tjenester.
 _CODEX_OFF = (
     "shell_tool", "unified_exec", "multi_agent", "apps", "plugins", "hooks",
-    "memories", "browser_use", "computer_use", "image_generation",
+    "memories", "browser_use", "computer_use", "image_generation", "view_image",
 )
+_known: dict[tuple[str, int], set[str]] = {}
 _GEMINI_SETTINGS = {
     "toolPermission": "request-review",
     "allowNonWorkspaceAccess": False,
@@ -99,6 +102,44 @@ def _gemini_home(account: str) -> Path:
     return top
 
 
+def codex_off(binary: str, env: dict[str, str]) -> list[str]:
+    """Flagene, der slår _CODEX_OFF fra. Codex nægter at starte med et navn, den ikke kender, så der spørges én gang pr. udgave."""
+    try:
+        real = Path(binary).resolve()
+        this = (str(real), real.stat().st_mtime_ns)
+        known = _known.get(this, set())
+        if not known:
+            out = subprocess.run([binary, "features", "list"], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5).stdout
+            known = {line.split()[0] for line in out.splitlines() if line.strip()} & set(_CODEX_OFF)
+        if known:
+            _known[this] = known
+    except (OSError, ValueError, subprocess.SubprocessError):
+        known = set()
+    if not known:  # listen kunne ikke læses. Så hellere et svar, der ikke starter, end et med adgang
+        known = set(_CODEX_OFF)
+    return [part for name in _CODEX_OFF if name in known for part in ("--disable", name)]
+
+
+def _guest_codex(account: str) -> Path:
+    """Egen mappe til gæsternes samtaler. Kun loginnet deles, og Codex gemmer et fornyet login dér, hvor genvejen peger hen."""
+    top = accounts.guest_home(account)
+    top.mkdir(mode=0o700, parents=True, exist_ok=True)
+    login, source = top / "auth.json", accounts.login_file(account)
+    if not (login.is_symlink() and login.readlink() == source):
+        if login.is_file() and not login.is_symlink() and source.is_file() and login.stat().st_mtime > source.stat().st_mtime:
+            tmp = source.with_name(source.name + ".hub-tmp")  # en anden udgave af Codex har gemt et nyt login oven i genvejen
+            shutil.copy2(login, tmp)
+            tmp.replace(source)
+        login.unlink(missing_ok=True)
+        login.symlink_to(source)
+    return top
+
+
+def guest_thread(account: str, session_id: str) -> bool:
+    """Ligger ChatGPT's tråd i gæsternes mappe? Ellers er den ejerens eller fra før gæsterne fik deres egen."""
+    return any(accounts.guest_home(account).glob(f"sessions/**/*{session_id}*"))
+
+
 def build_command(
     provider: str,
     binary: str,
@@ -110,8 +151,10 @@ def build_command(
     effort: str | None,
     attachments: list[dict[str, Any]],
     room: tuple[str, str] | None = None,
+    guest: bool = False,
 ) -> list[str]:
-    """Kommandoen til én besked. Retter `env` til den valgte konto. room: gæsten og projektet i et lukket rum (gaesterum.py)."""
+    """Kommandoen til én besked. Retter `env` til den valgte konto. room: gæsten og projektet i et lukket rum (gaesterum.py).
+    guest: ChatGPT skal køre uden ejerens egne regler."""
     folder.mkdir(parents=True, exist_ok=True)
     attachments = own_files(folder, attachments)
     family = _family(provider)
@@ -138,12 +181,12 @@ def build_command(
         return [*cmd, "--", prompt]  # "--", så en besked må begynde med en bindestreg
 
     if family == "codex":
+        if guest:  # HOME også, for Codex leder efter skills i ~/.agents
+            env["CODEX_HOME"] = env["HOME"] = str(_guest_codex(provider))
         instructions = DATA_DIR / "chatgpt-chat.md"
         instructions.write_text(system_prompt(provider), encoding="utf-8")
         files = inline_files(attachments)
-        cmd = [binary, "exec", *(["resume", session_id] if session_id else []), "--json", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules"]
-        for feature in _CODEX_OFF:
-            cmd += ["--disable", feature]
+        cmd = [binary, "exec", *(["resume", session_id] if session_id else []), "--json", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", *codex_off(binary, env)]
         for setting in (
             f"model_instructions_file={json.dumps(str(instructions))}",
             'web_search="live"', "project_doc_max_bytes=0", 'sandbox_mode="read-only"', 'approval_policy="never"',

@@ -88,7 +88,7 @@
     const head = (...more) => el('section', 'fb-part', el('h3', '', ui.agentName(id)), provider() === 'auto' && ui.note('Hubben vælger selv agenten. Denne svarede sidst.', 'soft'), ...more);
     if (!usage) return head(ui.note(failed ? 'Tallene kunne ikke hentes. Prøv igen om lidt.' : 'Henter …', 'soft'));
     if (!s) return head(ui.note('Ingen grænse', 'soft'));
-    if (live(s)) return head(...s.windows.map((w) => (current(s).includes(w) ? ui.quota(w) : line(ui.quotaLabel(w.label), 'Er nulstillet', 0, ''))), ui.stale(s));
+    if (live(s)) return head(...s.windows.map((w) => (current(s).includes(w) ? ui.quota(w) : line(ui.quotaLabel(w.label), 'Er nulstillet', 0, ''))), ui.resets(s, { onBeforeAsk: shut }), ui.stale(s));
     if (s.status === 'ok') return head(ui.note('Der er ikke kommet tal endnu.', 'soft'));
     if (s.status === 'error') return head(ui.note('Tallene kunne ikke hentes. Prøv igen om lidt.', 'soft'));
     return head(ui.note(s.error || 'Ikke logget ind', 'soft'), el('div', 'u-btns', again(s, ui.shortAgent(s.name))));

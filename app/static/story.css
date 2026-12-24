@@ -125,6 +125,8 @@ a.msg-att-file:hover { background:var(--hover); }
 .oops > svg { flex:none; width:20px; height:20px; margin-top:3px; color:var(--err-text); }
 .oops > .md-body { flex:1; min-width:0; font-family:inherit; font-size:calc(15px * var(--tekst, 1)); line-height:1.5; }
 .oops .code-wrap { margin-bottom:0; }
+.oops-raw summary { display:inline-flex; align-items:center; min-height:36px; color:var(--muted); font-size:14px; cursor:pointer; }
+.oops-raw pre { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; color:var(--muted); font-size:13px; }
 /* Hubben selv: arbejdet blev afbrudt og er gået i gang igen */
 .carry-on { margin:14px 0; font-size:14px; line-height:20px; color:var(--muted); }
 
@@ -194,7 +196,7 @@ details[open] > summary > .chev { transform:rotate(90deg); }
 
 /* Pilen ned til det nyeste. Prikken betyder, at der stadig svares. */
 .shell .sh-away .sh-down { display:inline-flex; position:absolute; z-index:16; left:50%; bottom:calc(var(--composer-h, 70px) + 12px); width:44px; height:44px; margin-left:-22px; border:1px solid var(--border); border-radius:50%; background:var(--panel); color:var(--text); box-shadow:0 4px 16px rgba(0,0,0,.35); animation:wk-in .2s ease-out; }
-.sh-away:has(#chat-stop-btn:not(.hidden)) .sh-down::after { content:""; position:absolute; top:1px; right:1px; width:10px; height:10px; border-radius:50%; background:var(--accent); }
+.sh-away.has-stop .sh-down::after { content:""; position:absolute; top:1px; right:1px; width:10px; height:10px; border-radius:50%; background:var(--accent); }
 
 @media (pointer:coarse) {
   .wk > summary, .msg-foot, .live-foot { min-height:44px; }

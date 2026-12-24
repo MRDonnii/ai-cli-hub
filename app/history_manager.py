@@ -759,7 +759,7 @@ def _source_changes(chat: dict[str, Any]) -> dict[str, Any]:
     team = [m for m in chat.get("messages", []) if m.get("provider") == "team" or m.get("agent_role") or m.get("alt_of")]
     branch.keep_ids(chat.get("messages", []), fresh_msgs)
     # Et halvt svar findes også kun i hubben. Det bliver stående, til kilden har mere at vise eller samtalen er gået videre.
-    cut = next((m for m in chat.get("messages", [])[-1:] if (m.get("interrupted") or m.get("stopped")) and m not in team), None)
+    cut = next((m for m in chat.get("messages", [])[-1:] if (m.get("interrupted") or m.get("stopped") or m.get("failed")) and m not in team), None)
     question = next((m for m in reversed(chat.get("messages", [])) if m["role"] == "user"), None) if cut else None
     # Det, brugeren skrev, mens svaret blev til, står inde i det halve svar og er ikke spørgsmålet.
     under_way = min((p["at"] for p in (cut or {}).get("parts") or [] if p.get("t") == "said" and p.get("at")), default=float("inf"))

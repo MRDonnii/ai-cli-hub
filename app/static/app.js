@@ -130,6 +130,13 @@
     // Står rækkerne til venstre, er siden markeret dér og ikke også i hovedmenuen
     document.querySelectorAll('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.view === name && !(rail && split.matches)));
     document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${name}`));
+    const activeView = $(`view-${name}`);
+    const mainEl = document.querySelector('.main');
+    mainEl?.classList.toggle('in-chat', name === 'chat');
+    mainEl?.classList.toggle('in-pg', Boolean(activeView?.classList.contains('pg-view')));
+    mainEl?.classList.toggle('in-page', Boolean(activeView?.classList.contains('v-page')));
+    $('app-shell')?.classList.toggle('in-chat', name === 'chat');
+    root.classList.toggle('in-chat', name === 'chat');
     paintHead();
     $('sidebar').classList.remove('open');
     if (from !== name && (how === 'ind' || how === 'ud')) slide(from, name, how === 'ud');
@@ -149,14 +156,15 @@
     const top = $(`view-${back ? from : to}`), under = $(`view-${back ? to : from}`);
     moving.forEach((a) => a.finish());
     if (ui.calm.matches || !top?.animate || !under) return;
-    top.classList.add('v-top'); under.classList.add('v-under');
+    const mainEl = document.querySelector('.main');
+    top.classList.add('v-top'); under.classList.add('v-under'); mainEl?.classList.add('has-v-top');
     const go = (n, frames) => n.animate(back ? [...frames].reverse() : frames, { duration: 300, easing: 'cubic-bezier(.32,.72,0,1)', fill: 'both' });
     const mine = moving = [
       go(top, [{ transform: 'translateX(100%)' }, { transform: 'none' }]),
       go(under, [{ transform: 'none', opacity: 1 }, { transform: 'translateX(-24%)', opacity: 0.35 }]),
       $('topbar-title').animate([{ opacity: 0 }, { opacity: 1 }], { duration: 260 }),
     ];
-    mine[0].onfinish = () => { mine.forEach((a) => a.cancel()); if (moving === mine) moving = []; top.classList.remove('v-top'); under.classList.remove('v-under'); };
+    mine[0].onfinish = () => { mine.forEach((a) => a.cancel()); if (moving === mine) moving = []; top.classList.remove('v-top'); under.classList.remove('v-under'); mainEl?.classList.remove('has-v-top'); };
   }
 
   // Fra en række til en underside. På telefonen kan man komme tilbage med et stryg.

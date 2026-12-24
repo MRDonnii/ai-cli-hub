@@ -13,6 +13,7 @@ button.media-thumb:disabled, button.media-card:disabled { cursor: default; }
 .media-thumb.ready img { opacity: 1; }
 .media-thumb.diagram.ready:not(.broken) { background: #fff; }
 .media-thumb.diagram img { object-fit: contain; box-sizing: border-box; padding: 10px; }
+.media-thumb.broken pre { flex: 0 1 auto; width: 100%; min-height: 0; margin: 0; padding: 0 12px; box-sizing: border-box; overflow: hidden; color: var(--text); font-size: 12px; line-height: 1.5; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; }
 .media-more { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(20,20,19,.62); color: #fff; font-size: 24px; font-weight: 500; }
 
 button.media-card { display: flex; align-items: center; gap: 12px; width: 100%; max-width: 420px; min-height: 0; margin: 0; padding: 10px; border: 1px solid var(--border); border-radius: 18px; background: var(--panel); color: var(--text); font: inherit; text-align: left; cursor: pointer; transition: transform .12s, border-color .15s; }

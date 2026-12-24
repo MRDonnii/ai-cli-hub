@@ -258,17 +258,22 @@ window.__ui = (() => {
     ok.type = 'submit';
     // Bliver stående nederst, mens felterne ruller, så både knappen og en fejl altid kan ses.
     const foot = el('div', 'u-form-foot', msg, submit && ok);
+    const syncFoot = () => foot.classList.toggle('is-empty', ![...foot.children].some((c) => !c.hidden && c.childNodes.length > 0));
+    syncFoot();
     const f = el('form', 'u-form', body, foot);
     f.noValidate = true;
     const me = sheet({ title, body: f, wide, onClose });
+    me.body.classList.add('has-form-foot');
+    me.body.closest('.mb-sheet-body')?.classList.add('has-form-foot');
     const ui = {
       body, ok, close: me.close, setTitle: me.setTitle, get open() { return me.open; },
       setSubmit: (text) => { ok.firstChild.textContent = text; },
       say(text, kind) {
         msg.className = `u-msg${kind ? ` ${kind}` : ''}`;
         msg.replaceChildren(...(text ? [kind === 'work' ? el('i', 'u-spin') : '', el('span', '', text)] : []));
+        syncFoot();
       },
-      done(...kids) { body.replaceChildren(...kids); ui.say(''); ok.remove(); foot.append(button('Færdig', () => me.close(), { cls: 'full lead' })); },
+      done(...kids) { body.replaceChildren(...kids); ui.say(''); ok.remove(); foot.append(button('Færdig', () => me.close(), { cls: 'full lead' })); syncFoot(); },
     };
     f.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -364,6 +369,50 @@ window.__ui = (() => {
   const counts = (w, model = '') => !w.model || plain(model).includes(plain(w.model));
   const stale = (s) => (s.stale_since ? note(`Nye tal kunne ikke hentes lige nu. Disse er hentet ${when(new Date(s.stale_since * 1000))}.`, 'soft') : null);
   const quota = (w) => el('div', 'u-quota', el('span', '', quotaLabel(w.label)), el('b', '', `${Math.round(w.used_percent)} % brugt`), bar(w.used_percent), el('small', '', reset(w.resets_at)));
+  function resetExpiry(iso) {
+    const d = new Date(iso || NaN);
+    return Number.isNaN(d.getTime()) ? '' : d <= Date.now() ? 'Udløbet' : `Udløber ${when(d)}`;
+  }
+  function confirmReset(s) {
+    const r = s?.resets || {};
+    const url = /^https:\/\//.test(r.manage_url || '') ? r.manage_url : '';
+    const expiry = resetExpiry(r.expires_at);
+    const extra = [
+      note(!r.can_trigger && url
+        ? 'Hubben kan ikke udløse nulstillingen direkte herfra. I stedet åbner udbyderens egen side, hvor du selv kan bekræfte den.'
+        : 'Nulstillingen bruges kun på den valgte konto.', 'soft'),
+    ];
+    if (expiry) extra.push(note(expiry, 'soft'));
+    ask({
+      title: 'Brug nulstilling?',
+      text: 'Er du sikker på, at du vil bruge en gemt nulstilling? Den sætter forbrugsgrænsen tilbage til fuld én gang og køber ikke noget.',
+      yes: !r.can_trigger && url ? 'Åbn udbyderens side' : 'Brug nulstilling',
+      more: extra,
+      submit: () => {
+        if (!r.can_trigger && url) {
+          const w = window.open(url, '_blank', 'noopener,noreferrer');
+          if (!w) toast('Browseren blokerede det nye vindue. Tillad pop-ups for at åbne siden.', true);
+        }
+      },
+    });
+  }
+  function resets(s, { onBeforeAsk } = {}) {
+    const r = s?.resets;
+    const avail = Math.max(0, Number(r?.available) || 0);
+    if (!r || (!r.supported && avail === 0)) return null;
+    const app = Math.max(0, Number(r.applicable) || 0);
+    const canUse = avail > 0 && app > 0 && (r.can_trigger || Boolean(r.manage_url));
+    const expiry = avail > 0 ? resetExpiry(r.expires_at) : '';
+    const countText = avail > 0 && app === 0 ? `${avail} gemt` : `${avail} klar til brug`;
+    const hint = avail === 0 ? 'Du har ingen gemte nulstillinger lige nu.' : app === 0 ? 'Ingen kan bruges endnu — kræver at en grænse har under 80 % tilbage.' : '';
+    const btn = button('Brug nulstilling', () => { onBeforeAsk?.(); confirmReset(s); }, { name: shortAgent(s.name) });
+    btn.disabled = !canUse;
+    return el('div', 'u-reset',
+      el('div', 'u-reset-top', el('span', '', 'Gemte nulstillinger'), el('b', '', countText)),
+      expiry && el('small', '', expiry),
+      hint && el('small', '', hint),
+      el('div', 'u-reset-foot', btn));
+  }
 
   // --- Siderne ---
   const views = {};
@@ -381,5 +430,5 @@ window.__ui = (() => {
   // Kort sti: "~" i stedet for hjemmemappen
   const place = (path) => String(path || '').replace(/^\/home\/[^/]+/, '~');
 
-  return { $, phone, calm, api, el, icon, work, button, pause, round, toggle, row, list, group, note, empty, loading, search, draw, field, select, check, trap, sheet, form, ask, toast, when, clock, two, dayGap, shortAgent, agentName, agents, folderName, place, quota, quotaLabel, counts, stale, bar, reset, level, onView, setValue, values, head, heads };
+  return { $, phone, calm, api, el, icon, work, button, pause, round, toggle, row, list, group, note, empty, loading, search, draw, field, select, check, trap, sheet, form, ask, toast, when, clock, two, dayGap, shortAgent, agentName, agents, folderName, place, quota, quotaLabel, counts, stale, resets, bar, reset, level, onView, setValue, values, head, heads };
 })();

@@ -22,7 +22,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 
 from app.auth import SESSION_COOKIE, _check_tailscale_sso, _check_trusted_proxy, get_current_user, validate_token
 from app.chat_manager import _ACTIVE_RUNS, IMAGE_EXT_RE, UPLOADS_DIR, asked_by, cancel_and_wait, get_upload_path, load_chat, save_changes
-from app import changes, claude_live, filer, gaesterum, handover, push, resume, side, sprog, waiting
+from app import changes, claude_live, filer, gaesterum, handover, push, resume, side, sprog, static_cache, waiting
 
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
 STATE_FILE = DATA_DIR / "guests.json"
@@ -476,7 +476,9 @@ def _guest(request: Request) -> dict[str, Any]:
 
 @router.get("/gaest", include_in_schema=False)
 def page():
-    return HTMLResponse(sprog.page((Path(__file__).parent / "static" / "gaest.html").read_text(encoding="utf-8")), headers={"Cache-Control": "no-store"})
+    static_dir = Path(__file__).parent / "static"
+    content = static_cache.stamp_static(sprog.page((static_dir / "gaest.html").read_text(encoding="utf-8")), static_dir)
+    return HTMLResponse(content, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/api/gaest/ping")

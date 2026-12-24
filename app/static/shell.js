@@ -103,6 +103,13 @@
 
   // Menuer lukker ved klik udenfor og med Esc.
   const menus = [];
+  function syncWrapMenu() {
+    const composerWrap = document.querySelector('.chat-composer-wrap');
+    if (!composerWrap) return;
+    const open = menus.some(({ panel }) => composerWrap.contains(panel) && !panel.classList.contains('hidden'))
+      || Boolean($('slash-menu') && !$('slash-menu').classList.contains('hidden'));
+    composerWrap.classList.toggle('has-open-menu', open);
+  }
   function menu(trigger, panel) {
     menus.push({ trigger, panel });
     panel.classList.add('sh-menu', 'hidden');
@@ -113,12 +120,14 @@
       closeMenus();
       panel.classList.toggle('hidden', !open);
       trigger.setAttribute('aria-expanded', String(open));
+      syncWrapMenu();
     });
     // Vejen op gennem siden er fra før klikket. En knap kan være tegnet om undervejs.
     panel.addEventListener('click', (e) => { if (e.target.closest('button') && !e.composedPath().some((n) => n.dataset?.bliv !== undefined)) closeMenus(); });
   }
   function closeMenus() {
     menus.forEach(({ trigger, panel }) => { panel.classList.add('hidden'); trigger.setAttribute('aria-expanded', 'false'); });
+    syncWrapMenu();
   }
   document.addEventListener('pointerdown', (e) => {
     if (!menus.some(({ trigger, panel }) => trigger.contains(e.target) || panel.contains(e.target))) closeMenus();
@@ -326,7 +335,9 @@
 
     // --- Alt, der følger den åbne samtale. Kaldes, hver gang listen eller samtalen tegnes ---
     const live = () => st.chats.find((c) => c.id === st.activeChatId);
+    const chatMainEl = $('chat-main');
     function paint() {
+      chatMainEl?.classList.toggle('chat-is-empty', Boolean($('chat-messages')?.querySelector('.chat-empty')));
       const c = live() || st.activeChat;
       const proj = st.chatProjects.find((p) => p.id === c?.project_id);
       setText(name.firstChild, c?.title && c.title !== 'Ny opgave' ? window.__raa(c.title) : 'Ny samtale');
@@ -674,7 +685,7 @@
       const covered = document.querySelector(COVER), chatting = $('view-chat').classList.contains('active');
       const key = e.key.toLowerCase(), cmd = e.ctrlKey || e.metaKey;
       if (cmd && e.shiftKey && key === 'o') { e.preventDefault(); if (!covered) $('chat-new-btn').click(); return; }
-      if (covered) { if (key === 'escape') $('slash-menu').classList.add('hidden'); return; }
+      if (covered) { if (key === 'escape') { $('slash-menu').classList.add('hidden'); syncWrapMenu(); } return; }
       if (chatting && cmd && key === 'enter' && e.target === input) { e.preventDefault(); $(st.activeRuns[st.activeChatId] ? 'chat-send-now-btn' : 'chat-send-btn').click(); return; }
       if (key === 'escape' && chatting && !window.__actions?.editing && !window.__dikt?.on && !e.target.closest?.('.sh-rename, .git-drawer, .sp-box, .ag-panel, [role="dialog"]') && !$('chat-stop-btn').classList.contains('hidden')) { e.preventDefault(); $('chat-stop-btn').click(); return; }
       if (cmd || e.altKey || inField(e.target)) return;
@@ -848,8 +859,11 @@
       const open = held || Boolean(input.value) || !choices.classList.contains('hidden')
         || bars.some((b) => !b.classList.contains('hidden') && b.childElementCount) || Boolean($('chat-skill-bar')?.querySelector('.active'));
       wrap.classList.toggle('sh-open', open);
+      chatMain.classList.toggle('has-sh-open', open);
       syncAway();
     }
+    if ($('slash-menu')) new MutationObserver(syncWrapMenu).observe($('slash-menu'), { attributes: true, attributeFilter: ['class'] });
+    syncWrapMenu();
     wrap.addEventListener('focusin', () => { held = true; syncOpen(); });
     // Et tryk på en knap i feltet kan flytte fokus et øjeblik. Først når det er helt væk, bliver feltet lille igen.
     wrap.addEventListener('focusout', () => setTimeout(() => {

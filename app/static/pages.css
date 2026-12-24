@@ -1,6 +1,6 @@
 /* Siderne Code, Projekter og Visninger. Telefonens ramme kan give plads øverst og nederst med --pages-top og --pages-bottom. */
 .shell .view.pg-view { max-width:none; padding:0; overflow:hidden; }
-.shell .main:has(.pg-view.active) .topbar { display:none; }
+.shell .main.in-pg .topbar { display:none; }
 .pg-nav-run { margin-left:auto; min-width:20px; padding:0 6px; border-radius:99px; background:var(--active); color:var(--text); font-size:12px; font-style:normal; line-height:20px; text-align:center; }
 .pg-nav-run:empty { display:none; }
 

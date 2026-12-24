@@ -554,8 +554,8 @@ def gemini_calls(path: Path | None) -> dict[str, tuple[str, Any, str]]:
 def codex_log(provider: str, session: str) -> Path | None:
     from app import ollama_manager
 
-    home = ollama_manager.CODEX_HOME if provider == "ollama" else accounts.home(provider)
-    return next((home / "sessions").glob(f"*/*/*/*{session}.jsonl"), None) if re.fullmatch(r"[\w-]+", session) else None
+    homes = [ollama_manager.CODEX_HOME] if provider == "ollama" else [accounts.home(provider), accounts.guest_home(provider)]
+    return next((p for h in homes for p in (h / "sessions").glob(f"*/*/*/*{session}.jsonl")), None) if re.fullmatch(r"[\w-]+", session) else None
 
 
 def codex_changes(path: Path | None, since: float = 0) -> list[dict[str, Any]]:

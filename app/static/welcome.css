@@ -34,7 +34,7 @@
 .mb-hello .wl-home button { min-height:44px; padding:0 18px 0 14px; display:flex; align-items:center; gap:10px; border:1px solid var(--border); border-radius:999px; background:none; color:var(--muted); font:inherit; font-size:15px; }
 .mb-hello .wl-home button:active { transform:scale(.97); background:var(--panel); }
 .mb-hello .wl-home .u-ic { width:18px; height:18px; color:inherit; }
-.shell:is(.kbd, [data-mb-dim]) .mb-hello .wl-home, .shell .chat-main:has(.sh-open) .mb-hello .wl-home { opacity:0; visibility:hidden; }
+.shell:is(.kbd, [data-mb-dim]) .mb-hello .wl-home, .shell .chat-main.has-sh-open .mb-hello .wl-home { opacity:0; visibility:hidden; }
 .sh-starters.wl-home .u-ic { width:17px; height:17px; color:inherit; }
 
 @media (min-width:821px) {

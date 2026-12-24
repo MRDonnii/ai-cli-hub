@@ -24,6 +24,93 @@ _USAGE_TTL = 90  # 90 sek cache for hurtig indlæsning
 _LAST_GOOD: dict[str, tuple[float, dict[str, Any]]] = {}
 _KEEP_GOOD = 3600  # så længe vises de sidst kendte tal, når nye ikke kan hentes
 _NO_ANSWER = "Tallene kunne ikke hentes lige nu"
+_OPENAI_USAGE_URL = "https://chatgpt.com/#settings/Usage"
+_CLAUDE_USAGE_URL = "https://claude.ai/settings/usage"
+
+
+def _default_resets(*, supported: bool = False, manage_url: str | None = None) -> dict[str, Any]:
+    return {
+        "available": 0,
+        "applicable": 0,
+        "expires_at": None,
+        "supported": supported,
+        "can_trigger": False,
+        "manage_url": manage_url,
+    }
+
+
+def _safe_count(val: Any) -> int:
+    try:
+        return max(0, int(val))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _parse_expiry_value(val: Any) -> tuple[float, str] | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    if isinstance(val, (int, float)):
+        iso = _fmt_iso_from_epoch(val)
+        return (float(val), iso) if iso else None
+    if isinstance(val, str):
+        s = val.strip()
+        if not s:
+            return None
+        try:
+            dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return (dt.timestamp(), s)
+        except ValueError:
+            try:
+                num = float(s)
+                iso = _fmt_iso_from_epoch(num)
+                return (num, iso) if iso else None
+            except ValueError:
+                return None
+    return None
+
+
+def _extract_resets_expiry(obj: dict[str, Any]) -> str | None:
+    for key in ("expires_at", "next_expiry", "next_expires_at", "expiry_at", "expire_at", "valid_until"):
+        parsed = _parse_expiry_value(obj.get(key))
+        if parsed:
+            return parsed[1]
+    for list_key in ("credits", "items", "grants"):
+        items = obj.get(list_key)
+        if not isinstance(items, list):
+            continue
+        found: list[tuple[float, str]] = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            for key in ("expires_at", "expire_at", "expiry_at", "next_expiry", "valid_until"):
+                parsed = _parse_expiry_value(item.get(key))
+                if parsed:
+                    found.append(parsed)
+                    break
+        if found:
+            now = time.time()
+            upcoming = [x for x in found if x[0] > now]
+            pick = min(upcoming or found, key=lambda x: x[0])
+            return pick[1]
+    return None
+
+
+def _parse_reset_credits(raw: Any, *, manage_url: str | None) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        return _default_resets(supported=False, manage_url=manage_url)
+    available = _safe_count(raw.get("available_count", raw.get("available")))
+    raw_app = raw.get("applicable_available_count", raw.get("applicable"))
+    applicable = available if raw_app is None else _safe_count(raw_app)
+    return {
+        "available": available,
+        "applicable": applicable,
+        "expires_at": _extract_resets_expiry(raw),
+        "supported": True,
+        "can_trigger": False,
+        "manage_url": manage_url,
+    }
 
 
 def _find_bin(name: str) -> str:
@@ -81,7 +168,7 @@ def _keep_last(subs: list[dict[str, Any]], now: float) -> list[dict[str, Any]]:
         elif s["status"] != "error":
             _LAST_GOOD.pop(s["id"], None)
         elif (last := _LAST_GOOD.get(s["id"])) and now - last[0] < _KEEP_GOOD:
-            s = {**s, "status": "ok", "error": None, "plan": last[1]["plan"], "windows": last[1]["windows"], "stale_since": int(last[0])}
+            s = {**s, "status": "ok", "error": None, "plan": last[1]["plan"], "windows": last[1]["windows"], "resets": last[1].get("resets", s.get("resets")), "stale_since": int(last[0])}
         out.append(s)
     return out
 
@@ -113,6 +200,7 @@ async def _fetch_claude_account(
         "status": "unknown",
         "error": None,
         "windows": [],
+        "resets": _default_resets(supported=False, manage_url=_CLAUDE_USAGE_URL),
     }
     if not cred_path.exists():
         base["status"] = "logged_out"
@@ -173,6 +261,10 @@ async def _fetch_claude_account(
                     **({"model": label.split()[-1]} if key in ("seven_day_sonnet", "seven_day_opus") else {}),
                 })
         base["windows"] = windows + _claude_model_limits(u.get("limits"), windows)
+        for key in ("limit_resets", "rate_limit_reset_credits", "reset_credits"):
+            if isinstance(u.get(key), dict):
+                base["resets"] = _parse_reset_credits(u[key], manage_url=_CLAUDE_USAGE_URL)
+                break
         base["status"] = "ok"
         return base
     except Exception:
@@ -198,6 +290,7 @@ async def _fetch_codex_account(
         "status": "unknown",
         "error": None,
         "windows": [],
+        "resets": _default_resets(supported=True, manage_url=_OPENAI_USAGE_URL),
     }
     if not auth_path.exists():
         base["status"] = "logged_out"
@@ -258,6 +351,9 @@ async def _fetch_codex_account(
                     "resets_at": _fmt_iso_from_epoch(w.get("reset_at")),
                 })
         base["windows"] = windows
+        rc = u.get("rate_limit_reset_credits")
+        if isinstance(rc, dict):
+            base["resets"] = _parse_reset_credits(rc, manage_url=_OPENAI_USAGE_URL)
         base["status"] = "ok"
         return base
     except Exception:
@@ -277,6 +373,7 @@ def _fetch_agy_usage_sync(account: str = "agy", name: str = "Antigravity CLI (ag
         "status": "unknown",
         "error": None,
         "windows": [],
+        "resets": _default_resets(supported=False, manage_url=None),
     }
     token_file = accounts.login_file(account)
     if not token_file.exists():

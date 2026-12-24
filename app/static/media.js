@@ -28,27 +28,69 @@
     return out;
   }
 
-  // Et tegneprogram til diagrammer hentes først, når der er et diagram at vise.
-  let mermaidReady = null, mermaidNo = 0;
-  const drawn = new Map();
   // Kun de nyeste huskes, så en side, der står åben længe, ikke vokser
   const trim = (map, most = 300) => { while (map.size > most) map.delete(map.keys().next().value); };
+
+  // Diagrammer tegnes i en skjult, lukket ramme, en ny til hver tegning. Den kan hverken nå hubben, nettet eller de andre diagrammer.
+  // Kun teksten med den færdige tegning kommer ud, og den må kun vises som billede: aldrig som indhold på siden.
+  const RUM = "<meta http-equiv=\"Content-Security-Policy\" content=\"frame-src 'none'\">"; // så den lukkede ramme heller ikke kan skifte til en anden side
+  const TEGN = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'"><body><script>
+    onmessage = async ({ data: [program, code] }) => {
+      const say = (svg) => parent.parent.postMessage({ svg }, '*');
+      try {
+        const s = document.createElement('script');
+        s.text = program;
+        document.head.append(s);
+        mermaid.initialize({ startOnLoad: false, suppressErrorRendering: true, securityLevel: 'strict', theme: 'neutral', htmlLabels: false, flowchart: { htmlLabels: false } });
+        say((await mermaid.render('d', code)).svg);
+      } catch { say(''); }
+    };</script>`;
+  function drawIn(program, code) {
+    const room = document.createElement('iframe');
+    room.setAttribute('aria-hidden', 'true');
+    room.style.cssText = 'position:fixed;right:100%;top:0;width:100vw;height:800px;border:0;visibility:hidden';
+    room.srcdoc = RUM;
+    let box = null, heard, timer;
+    return new Promise((ok, fail) => {
+      timer = setTimeout(() => fail(new Error('timeout')), 15000);
+      heard = (e) => {
+        if (!box || e.source !== box.contentWindow) return;
+        const svg = e.data?.svg;
+        if (typeof svg === 'string' && svg.length < 5e6 && /^<svg[\s>]/.test(svg)) ok(svg); else fail(new Error('diagram'));
+      };
+      window.addEventListener('message', heard);
+      room.addEventListener('load', () => {
+        box = room.contentDocument.createElement('iframe');
+        box.setAttribute('sandbox', 'allow-scripts');
+        box.style.cssText = 'width:100%;height:700px;border:0';
+        box.srcdoc = TEGN;
+        box.addEventListener('load', () => box.contentWindow.postMessage([program, code], '*'), { once: true });
+        room.contentDocument.body.append(box);
+      }, { once: true });
+      document.body.append(room);
+    }).finally(() => { clearTimeout(timer); window.removeEventListener('message', heard); room.remove(); });
+  }
+
+  // Tegneprogrammet hentes først, når der er et diagram at vise. Går det galt, prøves der igen efter lidt.
+  const PROGRAM = '/static-ext/mermaid.js?v=11.17.2'; // ny udgave, ny adresse: browseren husker ellers den gamle fil et døgn
+  let program = null, drawing = false;
+  const drawn = new Map(), queue = [];
+  const getProgram = () => program ||= fetch(PROGRAM, { signal: AbortSignal.timeout(20000) }).then((r) => (r.ok ? r.text() : Promise.reject(new Error('Diagramtegneren kunne ikke hentes'))))
+    .catch((e) => { setTimeout(() => { program = null; }, 15000); throw e; });
+  // Ét diagram ad gangen, og det sidst ønskede først: det er det, man ser på.
+  async function work() {
+    if (drawing) return;
+    drawing = true;
+    for (let job; (job = queue.pop());) await getProgram().then((p) => drawIn(p, job.code)).then(job.ok, job.fail);
+    drawing = false;
+  }
   function mermaidSvg(code) {
     if (drawn.has(code)) return drawn.get(code);
-    mermaidReady ||= new Promise((ok, fail) => {
-      const s = document.createElement('script');
-      s.src = '/static-ext/mermaid.js';
-      s.onload = () => { window.mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'neutral', htmlLabels: false, flowchart: { htmlLabels: false } }); ok(window.mermaid); };
-      s.onerror = () => { mermaidReady = null; drawn.clear(); fail(new Error('Diagramtegneren kunne ikke hentes')); };
-      document.head.append(s);
-    });
-    const job = mermaidReady.then(async (mm) => {
-      const id = `mm${++mermaidNo}`;
-      try { return (await mm.render(id, code)).svg; } finally { document.getElementById(`d${id}`)?.remove(); }
-    });
+    const job = new Promise((ok, fail) => queue.push({ code, ok, fail }));
     job.catch(() => drawn.delete(code));
     drawn.set(code, job);
-    trim(drawn, 60);
+    trim(drawn, 200);
+    queueMicrotask(work);
     return job;
   }
   // Et billede skal have en størrelse i pixels, ellers bliver det tegnet meget småt.
@@ -138,7 +180,8 @@
     return b;
   }
 
-  function tile(item, single) {
+  // el er rullefeltet: så tegnes et diagram først, når det er ved at komme til syne.
+  function tile(item, single, el) {
     const b = button(`media-thumb ${item.kind}`, item, `Vis ${item.name}`);
     const pic = document.createElement('span');
     pic.className = 'media-pic';
@@ -162,12 +205,19 @@
       remember(item.key, img.naturalWidth, img.naturalHeight);
       if (single) keepEnd(b, () => shape(img.naturalWidth, img.naturalHeight));
     });
-    const broken = () => { b.classList.add('broken', 'ready'); pic.innerHTML = `${FILE_ICON}<span>Kunne ikke vises</span>`; };
+    const broken = async () => {
+      b.classList.add('broken', 'ready');
+      pic.innerHTML = `${FILE_ICON}<span>Kunne ikke vises</span>`;
+      // Kan et diagram ikke tegnes, vises koden i stedet.
+      const code = item.kind === 'diagram' && await source(item).catch(() => '');
+      if (code) pic.append(Object.assign(document.createElement('pre'), { textContent: code.slice(0, 2000) }));
+    };
     img.addEventListener('error', broken);
     pic.append(img);
     if (item.kind === 'image') img.src = item.url;
     else {
-      source(item).then((code) => (code.trim().startsWith('<') ? sized(code) : mermaidSvg(code).then(sized))).then((svg) => { img.src = dataSvg(svg); }).catch(broken);
+      const draw = () => source(item).then((code) => (code.trim().startsWith('<') ? sized(code) : mermaidSvg(code.trim()).then(sized))).then((svg) => { img.src = dataSvg(svg); }).catch(broken);
+      if (el && !drawn.has(item.code) && !/^</.test(item.code)) new IntersectionObserver((hits, me) => { if (hits.some((x) => x.isIntersecting)) { me.disconnect(); draw(); } }, { root: el, rootMargin: '1200px 0px' }).observe(b); else draw();
     }
     return b;
   }
@@ -213,7 +263,7 @@
       const grid = document.createElement('div');
       grid.className = `media-grid n${Math.min(pics.length, 4)}`;
       pics.slice(0, 4).forEach((item, i) => {
-        const b = tile(item, pics.length === 1);
+        const b = tile(item, pics.length === 1, el.closest('#chat-messages'));
         if (i === 3 && pics.length > 4) {
           b.insertAdjacentHTML('beforeend', `<span class="media-more">+${pics.length - 4}</span>`);
           b.setAttribute('aria-label', `Vis ${item.name} og ${pics.length - 4} mere`);

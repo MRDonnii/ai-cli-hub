@@ -181,6 +181,7 @@
   let tab = 'chat';
   let shown = null; // home, page, chat eller view
   let shownTab = 'chat';
+  let warmSide = () => {}; // bygger menuen færdig i ro, så første tryk på menuknappen ikke skal bygge den (sættes ved sidebjælken)
   let pending = null; // samtalen, der hentes, eller beskeden, der er ved at blive sendt fra forsiden
   let leaving = false;
   let lastActive = null;
@@ -393,6 +394,7 @@
     paintTabs();
     paintTop();
     settle();
+    warmSide();
   }
 
   // --- Overgange ---
@@ -453,13 +455,13 @@
 
   // Mens en samtale hentes, vises rolige linjer. Sender man fra forsiden, står beskeden der med det samme.
   function paintGhost() {
-    const key = !pending ? '' : pending.send ? `s${pending.text}` : `c${pending.cid}`;
+    const key = !pending || pending.ready ? '' : pending.send ? `s${pending.text}` : `c${pending.cid}`;
     if (ghost.dataset.key === key) return;
     const had = ghost.dataset.key;
     ghost.dataset.key = key;
     ghost.replaceChildren();
-    root.toggleAttribute('data-mb-wait', Boolean(pending));
-    if (!pending) {
+    root.toggleAttribute('data-mb-wait', Boolean(key));
+    if (!key) {
       if (had?.startsWith('c')) box.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: calm.matches ? 0 : 200 });
       return;
     }
@@ -486,6 +488,15 @@
     if (!phone.matches || auto || !loggedIn() || !c || (!c.message_count && !busy(c))) return openFirst(cid, auto);
     if (leaving) { stopMoves(); leaving = false; }
     if (cid === state.activeChatId) { pending = null; sync(); return openFirst(cid, auto); }
+    // Er samtalen husket, står den der allerede, når openFirst vender tilbage. Så skal der ingen ventelinjer vises.
+    if (window.__chatReady?.(cid)) {
+      const done = openFirst(cid, auto);
+      const mine = pending = { cid, ready: true };
+      sync(); // samme overgang som ellers
+      if (pending === mine) pending = null;
+      sync();
+      return done;
+    }
     const mine = pending = { cid };
     sync();
     return openFirst(cid, auto).finally(() => { if (pending === mine) { pending = null; sync(); } });
@@ -498,8 +509,11 @@
   function toChatView() { if (!view.classList.contains('active')) nav('chat').click(); }
   async function openChat(id, keepMenu = false) {
     toChatView();
-    try { await window.__openChat(id); } catch { note('Samtalen kunne ikke hentes. Prøv igen.'); }
+    // Menuen lukker med det samme. Den nye samtale (eller ventelinjerne) står allerede bag den, så man ikke venter på hubben med menuen åben.
+    let going;
+    try { going = window.__openChat(id); } catch (err) { going = Promise.reject(err); }
     if (!keepMenu) closeSide();
+    try { await going; } catch { note('Samtalen kunne ikke hentes. Prøv igen.'); }
     return state.activeChatId === id;
   }
   function setProject(pid) {
@@ -1234,6 +1248,11 @@
     }, 220);
   }
   sideFind.addEventListener('input', find);
+  let warmT = 0;
+  warmSide = () => {
+    clearTimeout(warmT);
+    warmT = setTimeout(() => { if (!side.open && !side.p && phone.matches && loggedIn()) { sideFind.value = ''; sideAll = false; paintSide(); } }, 900);
+  };
 
   const sideW = () => sideEl.offsetWidth;
   function sideAt(p) {
@@ -1331,6 +1350,7 @@
       if (/^image\//.test(f.type)) { const i = el('img', ''); i.alt = ''; i.src = URL.createObjectURL(f); t.append(i); } else t.append(svg('file'));
       return t;
     }));
+    dispatchEvent(new Event('aihub-filer'));
   };
 
   // --- Ruder, der findes i forvejen, lukkes også med tilbage-stryg ---

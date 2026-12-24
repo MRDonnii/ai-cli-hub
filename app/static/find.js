@@ -15,6 +15,7 @@
   function scan(scope = box, value = input.value) {
     const q = fold(value);
     if (!q.trim()) return [];
+    window.__story?.revealLazy?.(scope, q);
     const blocks = new Map();
     const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
     for (let n = walker.nextNode(); n; n = walker.nextNode()) {

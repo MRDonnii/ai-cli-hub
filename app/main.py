@@ -80,7 +80,7 @@ from app.chat_manager import (
     update_chat_settings,
     upsert_chat_project,
 )
-from app import account_names, accounts, advisor, app_projects, backup, branch, browser_link, changes, chat_manager, claude_live, downloads, filer, gallery, guests, handover, links, listen, machines_api, media, ollama_manager, pictures, prefs, push, putaway, raad, ram_guard, rooms, rooms_api, search, since, speech, spoerg, sprog, styring, tailscale_manager, vms, voice_worker, waiting, welcome, working
+from app import account_names, accounts, advisor, app_projects, backup, branch, browser_link, changes, chat_manager, claude_live, downloads, filer, gallery, guests, handover, links, listen, machines_api, media, ollama_manager, pictures, prefs, push, putaway, raad, ram_guard, rooms, rooms_api, search, since, speech, spoerg, sprog, static_cache, styring, tailscale_manager, vms, voice_worker, waiting, welcome, working
 from app.companion_manager import (
     close_logged_out,
     handle_companion_message,
@@ -159,7 +159,8 @@ def _page(text: str) -> str:
 
 
 def _html(name: str, cache: str = "no-store") -> Response:
-    return Response(content=sprog.page((STATIC_DIR / name).read_text(encoding="utf-8")), media_type="text/html; charset=utf-8", headers={"Cache-Control": cache})
+    content = static_cache.stamp_static(sprog.page((STATIC_DIR / name).read_text(encoding="utf-8")), STATIC_DIR)
+    return Response(content=content, media_type="text/html; charset=utf-8", headers={"Cache-Control": cache})
 
 
 BOOT_TIME = time.time()
@@ -273,31 +274,37 @@ app = FastAPI(title="AI CLI Hub", version=APP_VERSION, lifespan=lifespan)
 @app.middleware("http")
 async def _no_stale_static_cache(request: Request, call_next):
     response = await call_next(request)
-    p = request.url.path
-    if p == "/" or (p.startswith("/static/") and not p.startswith("/static/vendor/")):
-        # Oversættelserne hentes, før siden tegnes. Browseren må beholde dem og nøjes med at spørge, om de er ændret.
-        response.headers["Cache-Control"] = "no-cache" if p == "/static/en.json" else "no-cache, no-store, must-revalidate"
+    cc = static_cache.cache_control(
+        request.url.path,
+        request.query_params.get("v"),
+        response.status_code,
+        STATIC_DIR,
+    )
+    if cc:
+        response.headers["Cache-Control"] = cc
     return response
 
 
 @app.get("/static/bundle.css")
 async def static_bundle_css():
-    parts = []
-    for name in ("vendor/xterm.css", "app.css", "chat.css", "usage.css", "v3.css", "v31.css", "v4.css", "machines.css", "media.css", "ui.css", "guests.css"):
-        f = STATIC_DIR / name
-        if f.is_file():
-            parts.append(f"/* === {name} === */\n" + f.read_text(encoding="utf-8"))
-    return Response(content="\n".join(parts), media_type="text/css; charset=utf-8")
+    return Response(content=static_cache.bundle_css(STATIC_DIR), media_type="text/css; charset=utf-8")
 
 
 @app.get("/static/bundle.js")
 async def static_bundle_js():
-    parts = []
-    for name in ("ui.js", "app.js", "story.js", "highlight.js", "code.js", "chat.js", "usage.js", "history.js", "v3.js", "v31.js", "v4.js", "machines.js", "rooms.js", "tailscale.js", "ollama.js", "settings.js", "media.js", "guests.js"):
-        f = STATIC_DIR / name
-        if f.is_file():
-            parts.append(f"\n;/* === {name} === */\n" + f.read_text(encoding="utf-8"))
-    return Response(content=_page("\n".join(parts)), media_type="application/javascript; charset=utf-8")
+    return Response(content=static_cache.bundle_js(STATIC_DIR, HOME), media_type="application/javascript; charset=utf-8")
+
+
+@app.get("/static/manifest.json")
+async def static_manifest():
+    content = static_cache.stamp_static((STATIC_DIR / "manifest.json").read_text(encoding="utf-8"), STATIC_DIR)
+    return Response(content=content, media_type="application/manifest+json; charset=utf-8")
+
+
+@app.get("/static/story.css")
+async def static_story_css():
+    content = static_cache.stamp_static((STATIC_DIR / "story.css").read_text(encoding="utf-8"), STATIC_DIR)
+    return Response(content=content, media_type="text/css; charset=utf-8")
 
 
 # Efter en opdatering er vendor-mappen (skærm og terminal) en genvej til filerne i Docker-billedet. Den skal følges.
@@ -488,7 +495,8 @@ class HubUpdateBody(BaseModel):
 
 @app.get("/")
 async def index():
-    return Response(content=sprog.page(_page((STATIC_DIR / "index.html").read_text(encoding="utf-8"))), media_type="text/html; charset=utf-8")
+    content = static_cache.stamp_static(sprog.page(_page((STATIC_DIR / "index.html").read_text(encoding="utf-8"))), STATIC_DIR)
+    return Response(content=content, media_type="text/html; charset=utf-8")
 
 
 @app.get("/hurtig", include_in_schema=False)
@@ -1083,6 +1091,23 @@ async def api_chats_queue_now(chat_id: str, message_id: str, _user: str = Depend
     return {"ok": True}
 
 
+class MoveBody(BaseModel):
+    provider: str
+    model: str = ""
+    effort: str = ""
+
+
+@app.post("/api/chats/{chat_id}/queue/{message_id}/move")
+def api_chats_queue_move(chat_id: str, message_id: str, body: MoveBody, _user: str = Depends(get_current_user)):
+    known = next((p for p in get_model_catalog()["providers"] if p["id"] == body.provider and p.get("connected")), None)
+    if not known:
+        raise HTTPException(status_code=400, detail="Der er ikke logget ind på den agent")
+    line = waiting.move(chat_id, message_id, body.provider, body.model or known.get("default_model") or "", body.effort or known.get("default_effort") or "")
+    if line is None:
+        raise HTTPException(status_code=409, detail="Beskeden er allerede sendt")
+    return {"queue": line}
+
+
 @app.get("/api/chats/{chat_id}")
 async def api_chats_get(chat_id: str, have: str = "", following: bool = False, _user: str = Depends(get_current_user)):
     try:
@@ -1138,7 +1163,7 @@ async def api_chats_get(chat_id: str, have: str = "", following: bool = False, _
     last = msgs[-1] if msgs else {}
     sig = "-".join(str(x) for x in (
         chat.get("updated_at"), len(msgs), last.get("id"), len(str(last.get("content") or "")), len(last.get("work") or []),
-        sum(1 for w in last.get("work") or [] if w.get("done")), "/".join(q["id"] + str(bool(q.get("error"))) + (q.get("advice") or {}).get("state", "") for q in chat.get("queue") or []), chat.get("title"), chat.get("rev"),
+        sum(1 for w in last.get("work") or [] if w.get("done")), "/".join(q["id"] + str(bool(q.get("error"))) + str(bool(q.get("hold"))) + (q.get("advice") or {}).get("state", "") for q in chat.get("queue") or []), chat.get("title"), chat.get("rev"),
         chat.get("provider"), chat.get("model"), chat.get("effort"), chat.get("ultracode"),  # kan skiftes to gange i samme sekund
         chat.get("deleted") or 0, chat.get("archived") or 0,
     ))

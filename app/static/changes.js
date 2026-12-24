@@ -527,6 +527,7 @@
       if (gone) return Promise.resolve();
       gone = true;
       view = null;
+      document.documentElement.classList.remove('chg-side');
       follow.disconnect();
       wide.removeEventListener('change', leave);
       return new Promise((ok) => {
@@ -552,6 +553,7 @@
     if (side) {
       document.getElementById('git-drawer')?.classList.add('hidden');
       document.querySelector('.chat-layout').append(d);
+      document.documentElement.classList.add('chg-side');
       d.show();
     } else {
       document.activeElement?.blur?.();

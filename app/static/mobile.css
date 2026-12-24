@@ -41,12 +41,11 @@
   .mb-title .mb-ic svg { width:18px; height:18px; }
   .shell .mb-title.new::after { content:""; width:8px; height:8px; flex:none; margin-right:4px; border-radius:50%; background:var(--blue); }
   #mb-menu { position:absolute; z-index:4; left:12px; top:calc(var(--sat) + 8px); }
-  .shell:not([data-mb="home"], [data-mb="page"], [data-mb="chat"]) #mb-menu { visibility:hidden; }
+  .shell:not([data-mb="home"], [data-mb="page"], [data-mb="chat"]) #mb-menu,
+  html.git-open .shell #mb-menu { visibility:hidden; }
   /* I en samtale står menuknappen øverst til venstre, hvor tilbageknappen var. Samtalen forlades med fanerne nedenfor. */
   .shell[data-mb="chat"] .chat-controls { padding-left:68px; }
-  .shell[data-mb="chat"] .chat-controls > .mb-back { visibility:hidden; }
-  /* Smalle telefoner: den skjulte tilbageknap holder pladsen under menuknappen, så titlen får resten */
-  @media (max-width:380px) { .shell[data-mb="chat"] .chat-controls { padding-left:12px; } }
+  .shell[data-mb="chat"] .chat-controls > .mb-back { display:none; }
   .shell .topbar { height:var(--top-h); padding:var(--sat) 12px 0; }
   .shell .topbar-title { font-size:18px; }
   .shell .view:not(.view-chat):not(#view-terminal) { padding-bottom:calc(var(--pad) + 16px); }
@@ -66,16 +65,16 @@
   .shell .mb-resume { position:absolute; top:calc(100% + 30px); left:24px; right:24px; width:fit-content; max-width:min(calc(100% - 48px), 330px); min-height:36px; margin:0 auto; padding:0 14px; display:flex; align-items:center; gap:8px; border:0; border-radius:999px; background:color-mix(in srgb, var(--panel) 62%, transparent); color:var(--muted); font-size:13.5px; cursor:pointer; transition:opacity .2s, visibility .2s, background .15s; }
   .mb-resume::after { content:""; position:absolute; inset:-5px 0; }
   .shell .mb-resume[hidden] { display:none; }
-  .shell:is(.kbd, [data-mb-dim]) .mb-resume, .shell .chat-main:has(.sh-open) .mb-resume { opacity:0; visibility:hidden; }
+  .shell:is(.kbd, [data-mb-dim]) .mb-resume, .shell .chat-main.has-sh-open .mb-resume { opacity:0; visibility:hidden; }
   .shell .mb-resume:active { background:var(--panel-2); }
   .mb-resume-t { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--text); }
   .mb-resume-s { flex:none; }
   .mb-resume .mb-ic svg { width:16px; height:16px; }
 
   /* Samtalen og det, der vises, mens den hentes */
-  .shell .chat-main:has(.chat-empty) { justify-content:flex-start; }
+  .shell .chat-main.chat-is-empty { justify-content:flex-start; }
   .shell .chat-main #chat-messages.chat-messages { flex:1; overflow-y:auto; padding:16px 16px calc(var(--composer-h, 70px) + 26px); }
-  .shell .chat-main:has(.chat-empty) .chat-controls { position:relative; inset:auto; }
+  .shell .chat-main.chat-is-empty .chat-controls { position:relative; inset:auto; }
   .shell .chat-main .chat-empty, .shell .chat-main .sh-starters { display:none !important; }
   .shell:not([data-mb="chat"], [data-mb-move="pop"], [data-mb-move="under"]) :is(#chat-messages, #mb-wait, .chat-controls) { visibility:hidden; }
   .shell[data-mb-wait] #chat-messages { opacity:0; }
@@ -134,7 +133,7 @@
   .shell[data-mb-dim="soft"]:not([data-mb-wait]) :is(#mb-menu, #mb-home, #chat-messages, .chat-composer-wrap, .chat-controls > .mb-round) { opacity:.2; }
 
   /* Skrivefeltet: en pille, der folder sig ud, når man skriver. Det ligger fast i bunden og flyttes kun op over ikonrækken. */
-  .shell .chat-main .chat-composer-wrap, .shell .chat-main:not(:has(.chat-empty)) .chat-composer-wrap { position:absolute; inset:auto 0 0; z-index:15; padding:0 12px var(--pad); background:none; transition:transform .28s var(--ease), opacity .2s; }
+  .shell .chat-main .chat-composer-wrap, .shell .chat-main:not(.chat-is-empty) .chat-composer-wrap { position:absolute; inset:auto 0 0; z-index:15; padding:0 12px var(--pad); background:none; transition:transform .28s var(--ease), opacity .2s; }
   .shell:is([data-mb="home"], [data-mb="page"]:not([data-mb-move="under"])):not(.kbd) .chat-composer-wrap { transform:translateY(calc(-1 * var(--row))); }
   .shell:is([data-mb="page"], [data-mb-move="over"], [data-mb-move="under"]) .chat-composer-wrap { transition:none; }
   .shell.kbd .chat-main .chat-composer-wrap { padding-bottom:8px; transition:none; }
@@ -276,8 +275,13 @@
   #mb-side { position:absolute; left:0; top:0; z-index:0; width:min(334px, 84vw); height:var(--app-h, 100dvh); display:flex; flex-direction:column; padding-top:var(--sat); background:var(--bg-2); touch-action:pan-y; }
   .shell:not([data-mb-side]) :is(#mb-side, #mb-shade) { visibility:hidden; pointer-events:none; }
   .shell[data-mb-side] body { background:var(--bg-2); }
-  .shell[data-mb-side] .main { border-radius:30px; }
+  /* De runde hjørner tegnes oven på siden af skyggen. border-radius på selve .main får iPhones browser til at tegne hele samtalen om i hvert billede, så menuen hakker. */
   #mb-shade { position:absolute; inset:0; z-index:9; background:rgba(0,0,0,.42); opacity:0; touch-action:none; }
+  #mb-shade::before { content:""; position:absolute; inset:0; pointer-events:none; --r:30px;
+    background:radial-gradient(circle at 100% 100%, #0000 calc(var(--r) - .5px), var(--bg-2) var(--r)) 0 0 / var(--r) var(--r) no-repeat,
+      radial-gradient(circle at 0 100%, #0000 calc(var(--r) - .5px), var(--bg-2) var(--r)) 100% 0 / var(--r) var(--r) no-repeat,
+      radial-gradient(circle at 100% 0, #0000 calc(var(--r) - .5px), var(--bg-2) var(--r)) 0 100% / var(--r) var(--r) no-repeat,
+      radial-gradient(circle at 0 0, #0000 calc(var(--r) - .5px), var(--bg-2) var(--r)) 100% 100% / var(--r) var(--r) no-repeat; }
   #mb-edge { position:absolute; z-index:3; left:0; top:var(--top-h); bottom:calc(var(--tabs-h) + 72px); width:20px; touch-action:none; }
   .shell:not([data-mb="home"], [data-mb="page"]) #mb-edge, .shell[data-mb="page"][data-mb-deep] #mb-edge, .shell.kbd #mb-edge { display:none; }
   .shell[data-mb="page"] #mb-edge { bottom:var(--tabs-h); }

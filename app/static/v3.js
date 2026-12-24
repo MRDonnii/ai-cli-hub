@@ -54,11 +54,15 @@
     }
   }
 
+  const syncGitClass = () => document.documentElement.classList.toggle('git-open', Boolean($('git-drawer') && !$('git-drawer').classList.contains('hidden')));
+  if ($('git-drawer')) new MutationObserver(syncGitClass).observe($('git-drawer'), { attributes: true, attributeFilter: ['class'] });
+  syncGitClass();
   $('chat-git-toggle')?.addEventListener('click', () => {
     $('git-drawer')?.classList.toggle('hidden');
+    syncGitClass();
     refreshGitDrawer();
   });
-  $('git-close-btn')?.addEventListener('click', () => $('git-drawer')?.classList.add('hidden'));
+  $('git-close-btn')?.addEventListener('click', () => { $('git-drawer')?.classList.add('hidden'); syncGitClass(); });
   $('git-refresh-btn')?.addEventListener('click', refreshGitDrawer);
   $('git-drawer-files')?.addEventListener('click', (e) => {
     const row = e.target.closest('[data-path]');

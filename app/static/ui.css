@@ -92,6 +92,13 @@ a.u-btn, a.u-btn span { text-decoration:none; }
 .u-quota b { font-size:14px; font-weight:500; font-variant-numeric:tabular-nums; }
 .u-quota .u-bar { grid-column:1 / -1; }
 .u-quota small { grid-column:1 / -1; color:var(--faint); font-size:13px; }
+.u-reset { display:flex; flex-direction:column; gap:6px; padding-top:14px; border-top:1px solid var(--line); }
+.u-reset-top { display:flex; align-items:baseline; justify-content:space-between; gap:12px; }
+.u-reset-top > span { color:var(--muted); font-size:14px; }
+.u-reset-top > b { font-size:14px; font-weight:500; font-variant-numeric:tabular-nums; }
+.u-reset > small { color:var(--faint); font-size:13px; text-wrap:pretty; }
+.u-reset-foot { display:flex; align-items:center; gap:8px; margin-top:4px; }
+.u-reset-foot .u-btn { min-height:36px; padding:6px 14px; font-size:14px; }
 
 /* --- Felter --- */
 .u-fields { display:flex; flex-direction:column; gap:16px; }
@@ -113,9 +120,9 @@ select.u-pick { appearance:none; text-align-last:right; }
 /* Knappen og fejlteksten: står fast nederst i arket. --out er arkets egen luft, som de dækker helt ud til kanten. */
 .u-form-foot { position:sticky; z-index:2; bottom:calc(-1 * var(--out)); display:flex; flex-direction:column; gap:10px; margin:0 calc(-1 * var(--side)) calc(-1 * var(--out)); padding:0 var(--side) var(--out); background:var(--bg-2); }
 .u-form-foot::before { content:""; position:absolute; inset:-16px 0 100%; background:linear-gradient(transparent, var(--bg-2)); pointer-events:none; }
-.u-form-foot:not(:has(> :not([hidden], :empty))) { display:none; }
+.u-form-foot.is-empty { display:none; }
 .u-dlg .u-sheet { --side:24px; --out:24px; }
-:is(.u-dlg .u-sheet, .mb-sheet-body):has(.u-form-foot) { scroll-padding-bottom:120px; }
+:is(.u-dlg .u-sheet, .mb-sheet-body).has-form-foot { scroll-padding-bottom:120px; }
 .u-msg { display:flex; align-items:center; gap:10px; margin:0; color:var(--muted); }
 .u-msg:empty { display:none; }
 .u-msg.bad { color:var(--err-text); }
@@ -174,16 +181,16 @@ select.u-pick { appearance:none; text-align-last:right; }
 #look-box .btn { min-height:44px; padding:0 20px; border-radius:999px; font-size:15px; }
 
 /* Teksten toner ud under overskriften og nederst på siden i stedet for at blive skåret over */
-.shell .main:has(.v-page.active) { position:relative; }
-.shell .main:has(.v-page.active) .topbar { position:relative; z-index:3; }
-.shell .main:has(.v-page.active) .topbar::after { content:""; position:absolute; inset:100% 0 auto; height:22px; background:linear-gradient(var(--soft)); pointer-events:none; }
-.shell .main:has(.v-page.active)::after { content:""; position:absolute; z-index:3; inset:auto 0 0; height:calc(var(--sab, 0px) + 36px); background:linear-gradient(0deg, var(--soft)); pointer-events:none; }
+.shell .main.in-page { position:relative; }
+.shell .main.in-page .topbar { position:relative; z-index:3; }
+.shell .main.in-page .topbar::after { content:""; position:absolute; inset:100% 0 auto; height:22px; background:linear-gradient(var(--soft)); pointer-events:none; }
+.shell .main.in-page::after { content:""; position:absolute; z-index:3; inset:auto 0 0; height:calc(var(--sab, 0px) + 36px); background:linear-gradient(0deg, var(--soft)); pointer-events:none; }
 
 /* Overskriften på computeren følger spalten under den */
 @media (min-width:821px) {
-  .shell .main:has(.v-page.active) .topbar { height:auto; min-height:52px; padding:30px max(24px, (100% - 680px) / 2) 4px; }
-  .shell .main:has(.v-page.active) .topbar-title { font:400 30px/1.2 var(--serif); letter-spacing:-.01em; }
-  .shell .main:has(.v-page.active) #cmdk-open-btn { display:none; }
+  .shell .main.in-page .topbar { height:auto; min-height:52px; padding:30px max(24px, (100% - 680px) / 2) 4px; }
+  .shell .main.in-page .topbar-title { font:400 30px/1.2 var(--serif); letter-spacing:-.01em; }
+  .shell .main.in-page #cmdk-open-btn { display:none; }
 }
 /* Indstillinger på en bred skærm: rækkerne til venstre, siden til højre */
 @media (min-width:1100px) {
@@ -231,7 +238,7 @@ select.u-pick { appearance:none; text-align-last:right; }
   .u-dlg-head { padding:18px 12px 8px 20px; }
   .u-dlg[open] .u-dlg-card { animation:u-up .28s var(--ease); }
   @keyframes u-up { from { transform:translateY(100%); } }
-  .main:has(.v-top) { position:relative; overflow:hidden; }
+  .main.has-v-top { position:relative; overflow:hidden; }
   .view:is(.v-top, .v-under) { display:flex; position:absolute; inset:var(--top-h, 56px) 0 0; background:var(--bg); }
   .view.v-top { z-index:4; box-shadow:-1px 0 0 var(--line); }
 }

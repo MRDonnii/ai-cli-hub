@@ -13,6 +13,10 @@ body.guest-own .kind-bar { display:none !important; }
   .shell .sidebar.collapsed .kind-bar { width:39px; box-sizing:border-box; flex-direction:column; }
   .shell .sidebar.collapsed .kind-bar button { flex:none; width:33px; min-height:30px; padding:0; }
 }
+@media (min-width:821px) and (pointer:coarse) {
+  .shell .kind-bar button { min-height:42px; }
+  .shell .sidebar.collapsed .kind-bar button { min-height:40px; }
+}
 @media (max-width:820px) {
   .kind-bar { border-radius:999px; background:var(--panel); }
   .shell .kind-bar button { min-height:38px; padding:0 16px; border-radius:999px; font-size:15px; }

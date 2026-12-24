@@ -247,7 +247,7 @@ async def _run(t: dict[str, Any], chat_id: str, again: Any = None) -> None:
         said = str(last[0].get("content", "")) if last else ""
         if not status and last:
             status = (
-                "Stoppet" if last[0].get("stopped") else f"Fejl: {push.first_line(said.replace('⚠️', ''))}" if planned["failed"]
+                "Stoppet" if last[0].get("stopped") else f"Fejl: {push.first_line(said.rpartition('⚠️')[2])}" if planned["failed"]
                 else push.NOTHING if planned["only_news"] and push.is_nothing(said) else "OK"
             )
     except Exception as exc:

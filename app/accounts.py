@@ -129,6 +129,11 @@ def home(account_id: str | None) -> Path:
     return HOME / acc["home"]
 
 
+def guest_home(account_id: str) -> Path:
+    """Mappen til gæsternes samtaler med ChatGPT, så ejerens egne regler og skills ikke følger med. Laves af chat_mode.py."""
+    return DATA_DIR / f"gaest-{key(account_id)}"
+
+
 def login_file(account_id: str) -> Path:
     return home(account_id) / FAMILIES[family(account_id)]["login"]
 
