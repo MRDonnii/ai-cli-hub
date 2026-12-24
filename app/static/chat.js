@@ -981,6 +981,9 @@
   function renderMessages(target) {
     const box = $('chat-messages');
     if (!box) return;
+    // Ruller man i samtalen, tegnes den først om, når den ligger stille. En anden samtale vises med det samme.
+    if (!target && box.__chat === chatState.activeChatId && window.__story.later('all', () => renderMessages())) return;
+    box.__chat = chatState.activeChatId;
     const activeRun = chatState.activeChatId ? chatState.activeRuns[chatState.activeChatId] : null;
     const waiting = getChatQueue(chatState.activeChatId);
     if ((!chatState.activeChat || !chatState.activeChat.messages.length) && !activeRun && !waiting.length) {
@@ -1491,7 +1494,8 @@
             runObj.over = true;
             if (chatState.activeChatId === runChatId) await window.__story.finish();
             delete chatState.activeRuns[runChatId];
-            if (window.__notifyTaskDone) window.__notifyTaskDone(ev.title || chatState.activeChat?.title, runChatId);
+            if (ev.more) bigger.add(runChatId); // en større model prøver nu, så lyden kommer først bagefter
+            else if (window.__notifyTaskDone) window.__notifyTaskDone(ev.title || chatState.activeChat?.title, runChatId);
             if (chatState.activeChatId === runChatId) {
               await window.__openChat(runChatId, true);
             }
@@ -1612,6 +1616,7 @@
     parts: r.parts?.length ? r.parts : (r.partial_text ? [{ t: 'text', text: r.partial_text }] : []), instant: true,
   });
 
+  const bigger = new Set(); // samtaler, hvor en større model prøver igen, og der endnu ikke er sagt til
   // Følger et svar, som siden ikke selv har sendt: fra køen, fra en anden enhed eller fra før siden blev åbnet.
   let following = null;
   async function followRun(cid) {
@@ -1648,6 +1653,7 @@
     }
     if (loggedIn() && run && chatState.activeChatId === cid && !mine.left) {
       delete chatState.activeRuns[cid];
+      if (bigger.delete(cid)) window.__notifyTaskDone?.(chatState.activeChat?.title, cid);
       await window.__openChat(cid, true).catch(pollSoon);
     }
   }
@@ -2290,7 +2296,8 @@
       newChats.forEach((c) => {
         const prevCount = chatState.lastMsgCountByChat[c.id];
         if (prevCount !== undefined && c.message_count > prevCount && c.id !== chatState.activeChatId) {
-          if (window.__notifyTaskDone) window.__notifyTaskDone(c.title, c.id);
+          if (!c.resume) bigger.delete(c.id);
+          if (window.__notifyTaskDone && !c.resume) window.__notifyTaskDone(c.title, c.id);
         }
         chatState.lastMsgCountByChat[c.id] = c.message_count;
       });

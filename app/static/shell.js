@@ -925,7 +925,7 @@
     }, { passive: true });
     new ResizeObserver(() => {
       size = sizeNow();
-      if (atNewest) box.scrollTop = box.scrollHeight;
+      if (atNewest && window.__story.still()) box.scrollTop = box.scrollHeight;
       syncAway();
     }).observe(box);
 
@@ -933,7 +933,7 @@
     new ResizeObserver(() => {
       cancelAnimationFrame(sizing);
       sizing = requestAnimationFrame(() => {
-        const atEnd = window.__story.sticks() && box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+        const atEnd = window.__story.sticks() && window.__story.still() && box.scrollHeight - box.scrollTop - box.clientHeight < 60;
         chatMain.style.setProperty('--composer-h', `${wrap.offsetHeight}px`);
         if (atEnd) box.scrollTop = box.scrollHeight;
         syncAway();

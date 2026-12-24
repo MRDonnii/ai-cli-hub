@@ -231,8 +231,8 @@
     el.replaceChildren(...out);
   }
 
-  // Vokser samtalen, mens man står nederst, bliver man stående nederst.
-  const keepEnd = (work) => { work(); window.__story?.follow(); };
+  // Vokser samtalen, mens man står nederst, bliver man stående nederst. Læser man længere oppe, flytter teksten sig ikke.
+  const keepEnd = (name, work) => { if (window.__story) window.__story.calmly(name, work); else work(); };
 
   function fill(el) {
     el.dataset.filled = '1';
@@ -244,18 +244,18 @@
     list.job.then((items) => {
       list.items = items;
       // Siden tegnes tit om. Kun den række, der stadig vises, fyldes ud.
-      if (el.isConnected) keepEnd(() => render(el, items));
+      keepEnd(el, () => { if (el.isConnected) render(el, items); });
     }).catch(() => {
       list.job = null;
-      if (el.isConnected) render(el, merge(list, {}));
+      keepEnd(el, () => { if (el.isConnected) render(el, merge(list, {})); });
     });
   }
 
   let waiting = 0;
   function scan() {
     waiting = 0;
-    const fresh = document.querySelectorAll('.media-strip:not([data-filled])');
-    if (fresh.length) keepEnd(() => fresh.forEach(fill));
+    const fresh = () => document.querySelectorAll('.media-strip:not([data-filled])');
+    if (fresh().length) keepEnd('media', () => fresh().forEach(fill));
     // Brugerens egne billeder skal også kunne åbnes med tastaturet.
     document.querySelectorAll('img[data-pic]:not([tabindex])').forEach((i) => { i.tabIndex = 0; i.setAttribute('role', 'button'); });
     trim(lists);

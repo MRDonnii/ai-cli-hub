@@ -22,7 +22,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from app import handover, slots, vm_inside
 
-APP_VERSION = "4.34.3"
+APP_VERSION = "4.34.4"
 
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
 STATUS_FILE = DATA_DIR / "self_update.json"
@@ -413,14 +413,19 @@ def _stage_release(root: Path) -> Path:
     src = CONTAINER_SRC_DIR
     if src.is_symlink() or os.path.ismount(src):
         raise RuntimeError("Kildemappen kan ikke byttes sikkert. Opdatér den på serveren")
-    stage = Path(tempfile.mkdtemp(prefix=f".{src.name}-forrige-", dir=src.parent))
+    # Ejer serveren mappen udenom, kan hubben kun skrive i selve kilden. Så ligger den nye udgave dér, og delene byttes hver for sig.
+    beside = os.access(src.parent, os.W_OK)
+    if not beside:
+        for old in src.glob(f".{src.name}-forrige-*"):  # hubbens egen sikkerhedskopi fra sidste gang
+            shutil.rmtree(old, ignore_errors=True)
+    stage = Path(tempfile.mkdtemp(prefix=f".{src.name}-forrige-", dir=src.parent if beside else src))
     try:
         # Egne filer, bl.a. rollout.sh og .env, hverken læses eller overskrives.
         managed = {"app", "bin", "BASE", "Dockerfile", "supervisor.py", "requirements.txt", "vmnet.c"}
         if (root / "entrypoint.sh").is_file() and not (src / "rollout.sh").exists():
             managed.add("entrypoint.sh")
         shutil.copytree(src, stage, symlinks=True, copy_function=os.link, dirs_exist_ok=True,
-                        ignore=lambda folder, _: managed | {".hub-release.json"} if Path(folder) == src else set())
+                        ignore=lambda folder, _: managed | {".hub-release.json", stage.name} if Path(folder) == src else set())
         for name in managed:
             if (root / name).is_dir():
                 shutil.copytree(root / name, stage / name)
@@ -436,9 +441,38 @@ def _stage_release(root: Path) -> Path:
 
 def _exchange(stage: Path) -> None:
     """Linux bytter begge mappenavne i ét trin. Ingen periode med en halv eller manglende kilde."""
-    exchange = ctypes.CDLL(None, use_errno=True).renameat2
-    if exchange(-100, os.fsencode(stage), -100, os.fsencode(CONTAINER_SRC_DIR), 2):  # AT_FDCWD, RENAME_EXCHANGE
-        raise RuntimeError(f"Kildemapperne kunne ikke byttes sikkert. {os.strerror(ctypes.get_errno())}")
+    rename = ctypes.CDLL(None, use_errno=True).renameat2
+    src = CONTAINER_SRC_DIR
+
+    def swap(a: Path, b: Path) -> None:
+        both = os.path.lexists(b)
+        if rename(-100, os.fsencode(a), -100, os.fsencode(b), 2 if both else 1):  # AT_FDCWD, RENAME_EXCHANGE eller RENAME_NOREPLACE
+            raise RuntimeError(f"Kildemapperne kunne ikke byttes sikkert. {os.strerror(ctypes.get_errno())}")
+
+    if stage.parent != src:
+        swap(stage, src)
+        return
+    done: list[tuple[Path, Path, bool]] = []
+    marker = stage / ".nye-dele"  # det, der ikke var der før, så et bytte tilbage også fjerner det igen
+    added = json.loads(marker.read_text()) if marker.is_file() else []
+    try:
+        for name in added:
+            swap(src / name, stage / name)
+            done.append((src / name, stage / name, False))
+        for part in sorted(stage.iterdir()):
+            here = src / part.name
+            if part == marker or part.name in added:
+                continue
+            if here.exists() and part.is_file() and os.path.samefile(part, here):
+                continue  # en af serverens egne filer. Den er ikke ændret
+            had = os.path.lexists(here)
+            swap(part, here)
+            done.append((part, here, had))
+        marker.write_text(json.dumps([part.name for part, here, had in done if not had and here.parent == src]))
+    except BaseException:
+        for part, here, had in reversed(done):
+            swap(part, here) if had else swap(here, part)
+        raise
 
 
 class _Cancelled(Exception):
@@ -549,7 +583,7 @@ async def _run_self_update_worker(source: str, channel: str, restart_policy: str
                     return
 
         _check_cancelled()
-        build_dir = str(Path(HOST_SRC_DIR).with_name(stage.name)) if stage else HOST_SRC_DIR
+        build_dir = str((Path(HOST_SRC_DIR) if stage.parent == CONTAINER_SRC_DIR else Path(HOST_SRC_DIR).parent) / stage.name) if stage else HOST_SRC_DIR
         _save("running", "Bygger nyt Docker-image...")
         log_lines.append(f"[{time.strftime('%H:%M:%S')}] Bygger {NEW_IMAGE} på værten...")
         build_cmd = f"docker build -t {shlex.quote(NEW_IMAGE)} {shlex.quote(build_dir)}"

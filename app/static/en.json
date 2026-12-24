@@ -2592,6 +2592,10 @@
 "Afbryd eller fortsæt": "Interrupt or continue"
 },
 "moenstre": {
+"{navn} fandt det ikke, så {navn2} prøver nu": "{navn} did not find it, so {navn2} is trying now",
+"{navn} fandt det ikke og prøver nu mere grundigt": "{navn} did not find it and is now trying more thoroughly",
+"{navn} fandt det ikke, og de større modeller har ikke mere forbrug lige nu": "{navn} did not find it, and the larger models have no usage left right now",
+"{navn} fandt det ikke, og der er ingen større model at prøve med": "{navn} did not find it, and there is no larger model to try",
 "Fejl ved indlæsning: {t}": "Error while loading: {t}",
 "Skjul eller vis siden ({navn}+B)": "Show or hide the sidebar ({navn}+B)",
 "God nat, {navn}": "Good night, {navn}",

@@ -229,6 +229,11 @@ def take_error(chat_id: str, item_id: str, text: str) -> None:
             save_changes(chat_id, {"queue": [{**q, "error": text, "now": False} if q["id"] == item_id else q for q in line]})
 
 
+def wake() -> None:
+    """Der er noget at sende nu."""
+    _wake.set()
+
+
 def start() -> None:
     global _loop_task
     if _loop_task is None or _loop_task.done():

@@ -155,7 +155,7 @@
     return `${said.trim() ? `<div class="md-body">${md(said)}</div>` : ''}${bad.map((t) => `<div class="oops">${WARN}<div class="md-body">${md(t)}</div></div>`).join('')}`;
   }
   // Det, brugeren skrev, mens der blev arbejdet, står inde i svaret, dér hvor agenten læste det.
-  const itemHtml = (p, key, live) => (p.t === 'said' ? `<div class="said">${userHtml(p)}</div>` : p.t === 'work' ? workHtml(p, key, live) : p.quiet ? `<p class="carry-on">${esc(p.text.replace(/[*\n]/g, ''))}</p>` : textHtml(p.text));
+  const itemHtml = (p, key, live) => (p.t === 'said' ? `<div class="said">${userHtml(p)}</div>` : p.t === 'work' ? workHtml(p, key, live) : p.quiet ? `<p class="carry-on${p.smart ? ' bigger' : ''}">${esc(window.__t(p.text.replace(/[*\n]/g, '')))}</p>` : textHtml(p.text));
 
   function foldHtml(items, key, title) {
     // Et enkelt sæt trin foldes i forvejen sammen til én linje.
@@ -273,9 +273,13 @@
         id: last.id, role: 'assistant', content: turn.map((x) => x.content || '').join('\n\n'), media: turn.flatMap((x) => x.media || []),
         tools: items.flatMap((p) => p.steps || []).filter((s) => s.kind === 'edit').map((s) => ({ input: s.detail })),
       }, cwd) || '';
-      const final = items.findLast((p) => p.t === 'text');
+      // Tog en større model over, er det dens svar, der gælder. Hubbens egne linjer hører ikke til svaret.
+      const theirs = items.filter((p) => p.t === 'text' && !p.quiet);
+      const taken = items.findLastIndex((p) => p.smart), said = theirs.filter((p) => items.indexOf(p) > taken);
+      const texts = said.length ? said : theirs;
+      const final = texts[texts.length - 1];
       const answer = final?.text || '';
-      const copy = items.filter((p) => p.t === 'text' && (p === final || !isAside(p) || p.text.includes('⚠️'))).map((p) => p.text).join('\n\n');
+      const copy = texts.filter((p) => p === final || !isAside(p) || p.text.includes('⚠️')).map((p) => p.text).join('\n\n');
       const told = !going && body.includes(`Arbejdede i ${time(ms)}`); // står tiden over svaret, gentages den ikke under det
       const facts = [last.stopped ? 'Stoppet' : '', ms && !told ? time(ms) : '', changed ? '' : by.model].filter(Boolean).join(' · ');
       const newest = end === messages.length - 1 && !run;
@@ -382,26 +386,50 @@
 
   // --- Rulning. Man følger med det nyeste, til man selv ruller op. Så står teksten helt stille ---
   const box = document.getElementById('chat-messages');
-  let stick = true, touching = false, gliding = 0, seen = {}, grip = 0;
+  let stick = true, touching = false, gliding = 0, seen = {}, grip = 0, gripAt = 0;
   const left = () => box.scrollHeight - box.clientHeight - box.scrollTop;
+  // Mens en finger, et skub eller et hjul flytter siden, må intet andet skrive til rulningen. På en iPhone ruller skærmen selv,
+  // og så hopper den tilbage til et sted, den har forladt. Det, der skal tegnes imens, venter, til siden ligger stille.
+  let coasting = false, resting = 0;
+  const waitingFor = new Map();
+  const moving = () => touching || coasting;
+  function settled() {
+    clearTimeout(resting);
+    touching = coasting = false;
+    const work = [...waitingFor.values()];
+    waitingFor.clear();
+    for (const run of work) run();
+    follow();
+  }
+  function rest(ms) {
+    clearTimeout(resting);
+    resting = setTimeout(() => { if (!touching) settled(); }, ms);
+  }
+  // Siger ja, når arbejdet er gemt til siden ligger stille. Det samme arbejde gemmes kun én gang.
+  function later(name, work) {
+    if (!moving()) return false;
+    waitingFor.set(name, work);
+    return true;
+  }
   const note = () => { seen = { top: box.scrollTop, all: box.scrollHeight, view: box.clientHeight }; };
-  function toEnd(smooth) { stick = true; if (smooth) { follow(); return; } box.scrollTop = box.scrollHeight; note(); }
+  function toEnd(smooth) { stick = true; if (moving()) settled(); if (smooth) { follow(); return; } box.scrollTop = box.scrollHeight; note(); }
   function follow() {
-    if (!stick) return;
+    if (!stick || moving()) return;
     // Beskeder i kø skal stå stille, så man kan ramme knapperne. Så rykker teksten i stedet en linje ad gangen.
-    if (!touching && box.querySelector('.queued')) { if (left() >= 1) toEnd(); } else gliding ||= requestAnimationFrame((ts) => glide(ts, ts - 16));
+    if (box.querySelector('.queued')) { if (left() >= 1) toEnd(); } else gliding ||= requestAnimationFrame((ts) => glide(ts, ts - 16));
   }
   function glide(ts, before) {
     gliding = 0;
-    const rest = left();
-    if (!stick || touching || rest < 1) return;
-    if (calm.matches || rest > box.clientHeight * 2) { toEnd(); return; }
+    const over = left();
+    if (!stick || moving() || over < 1) return;
+    if (calm.matches || over > box.clientHeight * 2) { toEnd(); return; }
     const top = box.scrollTop;
-    box.scrollTop = top + Math.max(1, rest * (1 - Math.exp((before - ts) / 90)));
+    box.scrollTop = top + Math.max(1, over * (1 - Math.exp((before - ts) / 90)));
     note();
     if (box.scrollTop > top) gliding = requestAnimationFrame((next) => glide(next, ts));
   }
   box.addEventListener('scroll', () => {
+    if (coasting) rest(180);
     const top = box.scrollTop, same = box.scrollHeight >= seen.all - 1 && box.clientHeight === seen.view;
     // Fingerens eget startpunkt: der kan blive tegnet om midt i et langsomt træk.
     if (touching) grip = Math.max(grip, top);
@@ -414,9 +442,21 @@
     else if (stick && same && top < seen.top) return; // et langsomt træk tælles sammen, til det er tydeligt
     note();
   }, { passive: true });
-  box.addEventListener('wheel', (e) => { if (e.deltaY < 0 && box.scrollTop > 0) stick = false; }, { passive: true });
-  box.addEventListener('touchstart', () => { touching = true; grip = box.scrollTop; }, { passive: true });
-  for (const ev of ['touchend', 'touchcancel']) box.addEventListener(ev, () => { touching = false; follow(); }, { passive: true });
+  box.addEventListener('wheel', (e) => { if (e.deltaY < 0 && box.scrollTop > 0) stick = false; coasting = true; rest(180); }, { passive: true });
+  const lifted = (e) => {
+    if (!touching || e.touches?.length) return;
+    touching = false;
+    coasting = true;
+    rest(Math.abs(box.scrollTop - gripAt) > 1 ? 180 : 60);
+  };
+  box.addEventListener('touchstart', (e) => {
+    if (!touching) gripAt = grip = box.scrollTop;
+    touching = true;
+    // Er det, man rørte ved, taget væk imens, når slippet kun frem til det selv.
+    for (const ev of ['touchend', 'touchcancel']) e.target.addEventListener(ev, lifted, { passive: true, once: true });
+  }, { passive: true });
+  for (const ev of ['touchend', 'touchcancel']) box.addEventListener(ev, lifted, { passive: true });
+  document.addEventListener('visibilitychange', () => { if (document.hidden && moving()) settled(); });
   new ResizeObserver(() => { if (stick) { note(); follow(); } }).observe(box);
 
   // Ændrer noget højde, fordi man trykkede på det, bliver toppen af det stående. Med show kommer toppen frem, hvis den er rullet forbi.
@@ -462,6 +502,14 @@
       if (Math.abs(moved) >= 1) box.scrollTop += moved;
       note();
     };
+  }
+
+  // Arbejde, der kan ændre højder i samtalen: det venter på fingeren, og bagefter står det, man læser, samme sted.
+  function calmly(name, work) {
+    if (later(name, () => calmly(name, work))) return;
+    const back = stick ? null : hold();
+    work();
+    if (back) back(); else follow();
   }
 
   function paint(list) {
@@ -541,6 +589,7 @@
   }
 
   function paintLive(el, run) {
+    if (later('live', () => { if (el.isConnected && el.__run === run) paintLive(el, run); })) return;
     const still = stick ? null : hold();
     syncLive(el, run);
     still?.();
@@ -736,5 +785,5 @@
     }
   });
 
-  window.__story = { copyText, keyOf, rows, paint, paintLive, finish, follow, sticks: () => stick && !touching, steady, toEnd, letGo: () => { stick = false; }, spark, time, svg, ICON, COPY, doing, now, past, summary };
+  window.__story = { copyText, keyOf, rows, paint, paintLive, finish, follow, sticks: () => stick, still: () => !moving(), later, calmly, steady, toEnd, letGo: () => { stick = false; if (moving()) settled(); }, spark, time, svg, ICON, COPY, doing, now, past, summary };
 })();

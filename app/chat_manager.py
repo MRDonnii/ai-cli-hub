@@ -17,7 +17,7 @@ from typing import Any, AsyncGenerator, Callable
 
 from app import media
 from app import changes as file_changes
-from app import account_names, accounts, branch, claude_live, filer, flow, handover, ollama_manager, plain_text, programs, push, speech, spoerg
+from app import account_names, accounts, branch, claude_live, filer, flow, handover, ollama_manager, plain_text, programs, push, smart, speech, spoerg
 from app.context_use import ContextUse
 from app.helpers import Helpers
 from app.ollama_chat import OllamaError
@@ -622,6 +622,31 @@ def _first(models: list[dict[str, Any]], part: str) -> str:
 
 def _provider(pid: str) -> dict[str, Any]:
     return next((p for p in get_model_catalog()["providers"] if p["id"] == pid), {})
+
+
+def _auto_rows(big: bool, fenced: bool = False) -> list[dict[str, Any]]:
+    """Dem, Smart kan vælge imellem: kun det, der er logget ind på. fenced: en gæst må kun bruge Claude og ChatGPT."""
+    families = [("claude-primary", "opus"), ("codex", ""), ("agy", "neon")] if big else [("codex", ""), ("agy", "carbon"), ("claude-primary", "haiku")]
+    rows = []
+    for first, part in families:
+        for pid in accounts.ids(accounts.family(first)):
+            if (fenced and accounts.is_agy(pid)) or not provider_connected(pid) or (model := smart.model(_provider(pid), part)) is None:
+                continue
+            effort = "high" if big else "medium"
+            rows.append({"provider": pid, "part": part, "model": model, "effort": effort if accounts.is_agy(pid) else _fit_effort(pid, model, effort)})
+    return rows
+
+
+def _room(usage: dict[str, Any]) -> Callable[[dict[str, Any]], float]:
+    """Hvor mange procent der er tilbage til en af _auto_rows. -1, når det ikke vides."""
+    from app.usage_manager import most_used
+
+    subs = {s["chat_provider"]: s for s in usage.get("subscriptions", []) if s.get("status") == "ok" and s.get("windows")}
+    return lambda row: 100.0 - most_used(subs[row["provider"]], row["part"]) if row["provider"] in subs else -1.0
+
+
+def _short_name(pid: str, model: str) -> str:
+    return smart.name(model, next((str(m.get("label") or "") for m in _provider(pid).get("models") or [] if m["id"] == model), ""))
 
 
 def _fit_effort(pid: str, model: str, effort: str) -> str:
@@ -1469,8 +1494,8 @@ async def stream_chat_turn(
     usage: dict[str, Any] = {}
     ollama_alias = ""
     saved = load_chat(chat_id) or {}
-    if (provider or saved.get("provider")) == "auto":
-        from app.usage_manager import get_usage_overview, most_used
+    if (provider or saved.get("provider")) == "auto" or (resume and resume.get("smart")):
+        from app.usage_manager import get_usage_overview
         try:
             usage = await get_usage_overview(force_refresh=False)
         except Exception:
@@ -1547,29 +1572,35 @@ async def stream_chat_turn(
     chat_cwd = cwd if (cwd and Path(cwd).is_dir()) else chat.get("cwd", str(HOME / "projects"))
     active_cwd = cwd if cwd and only_cwd else chat_cwd
 
-    # Smart Auto-Router: vælger bedste udbyder & model ud fra opgavetype og live kvote!
-    chosen = {"provider": active_provider, "model": active_model, "effort": active_effort}
-    if active_provider == "auto":
-        subs = {s["chat_provider"]: s for s in usage.get("subscriptions", []) if s.get("status") == "ok" and s.get("windows")}
-        def _free(pid: str, family: str) -> float:
-            s = subs.get(pid)
-            if not s:
-                return -1.0
-            return 100.0 - most_used(s, family)
+    # Startet af en gæst, der kun må bruge almindelig chat, eller skrevet af en, der er lukket ind i en af ejerens samtaler.
+    visiting = bool(guest) and chat.get("guest_level") != "own" and guests.known(guest)["level"] != "help"
+    fenced = chat.get("guest_level") == "own" or visiting
 
-        is_heavy = (active_model == "best") or len(raw_prompt) > 280 or any(k in raw_prompt.lower() for k in ("arkitektur", "refactor", "debug", "fejl", "byg", "implement"))
-        quick = active_model == "fast" or not is_heavy
-        # Kun det, der er logget ind på. Den med mest fri kvote vinder.
-        families = [("codex", ""), ("agy", "carbon"), ("claude-primary", "haiku")] if quick else [("claude-primary", "opus"), ("codex", ""), ("agy", "neon")]
-        everyone = [(pid, part) for first, part in families for pid in accounts.ids(accounts.family(first)) if provider_connected(pid)]
+    # Smart: hubben vælger model ud fra opgaven, og hvor meget der er tilbage (smart.py)
+    chosen = {"provider": active_provider, "model": active_model, "effort": active_effort}
+    room_for = _room(usage)
+    # Husker, at det er Smart, også når svaret fortsætter efter en genstart, og om der er prøvet med en større model
+    clever: dict[str, Any] | None = resume.get("smart") if resume else None
+    judged: dict[str, Any] = {}
+    if active_provider == "auto":
+        judged = {"level": {"best": "big", "fast": "small"}.get(active_model, "")}
+        if not judged["level"]:
+            retry = bool(alt and alt["kind"] == "retry")
+            judged = smart.choose(raw_prompt, attachments, branch.visible(chat) if retry else past["messages"], chat.get("smart"), retry)
+            clever = {"level": judged["level"]}
+        big = judged["level"] == "big"
+        everyone = _auto_rows(big, fenced) or _auto_rows(not big, fenced)
         if not everyone:
             yield f"data: {json.dumps({'type': 'error', 'code': 'refused', 'message': 'Der er ingen konto til at svare. Log ind på en under Konti.'})}\n\n"
             return
-        ranked = sorted(everyone, key=lambda x: _free(*x), reverse=True)
-        active_provider, family = ranked[0]
-        entry = _provider(active_provider)
-        active_model = _first(entry["models"], family) if family else entry["default_model"]
-        active_effort = "medium" if quick else "high"
+        # Den store bliver hos den konto, der har samtalen, så den ikke skal have det hele fortalt forfra
+        stay = str(chat.get("last_provider") or "") if big and judged.get("of") else ""
+        best = smart.pick(everyone, room_for, stay)
+        if not best and big and (best := smart.pick(_auto_rows(False, fenced), room_for)):
+            judged["level"] = "small"  # ingen af de store har plads
+            clever = clever and {"level": "small"}
+        best = best or max(everyone, key=room_for)  # alt er brugt op, og det siger udbyderen selv
+        active_provider, active_model, active_effort = best["provider"], best["model"], best["effort"]
 
     agy_cli_model: str | None = None
     agy_cli_effort: str | None = None
@@ -1581,9 +1612,6 @@ async def stream_chat_turn(
         chosen = {"provider": active_provider, "model": active_model, "effort": active_effort}
 
     # Indsæt evt. projekt-instruktioner hvis chatten hører til et projekt
-    # Startet af en gæst, der kun må bruge almindelig chat, eller skrevet af en, der er lukket ind i en af ejerens samtaler.
-    visiting = bool(guest) and chat.get("guest_level") != "own" and guests.known(guest)["level"] != "help"
-    fenced = chat.get("guest_level") == "own" or visiting
     proj_instr = ""
     try:
         if chat.get("project_id"):
@@ -1621,9 +1649,14 @@ async def stream_chat_turn(
     if active_provider == "ollama" and is_chat:
         switched_provider = False  # hele samtalen sendes med hver gang
 
-    final_prompt = _compose_final_prompt(past, cleaned_text, applied_skills, atts, switched_provider, alt["note"] if alt else "")
+    final_prompt = _compose_final_prompt(past, cleaned_text, applied_skills, [] if resume else atts, switched_provider, alt["note"] if alt else "")
     if note:
         final_prompt = (final_prompt + plain_text.note(note)).lstrip()
+    command = cleaned_text.lstrip().startswith("/")  # en kommando til Claude selv skal stå alene
+    if judged.get("again") and judged["level"] == "big" and not command:
+        final_prompt += plain_text.note(smart.AGAIN)
+    if clever and clever["level"] == "small" and not command:
+        final_prompt += plain_text.note(smart.ASK)
     if is_chat:
         from app.chat_mode import no_mentions
 
@@ -1683,6 +1716,10 @@ async def stream_chat_turn(
     aside = bool(alt and alt["aside"])
     marks = (resume.get("marks") or {}) if resume else branch.marks(alt)
     changes: dict[str, Any] = {"updated_at": now, **({"title": short} if short else {})}
+    if clever and not aside:
+        changes["smart"] = {"level": clever["level"], "of": judged.get("of") or (user_msg["id"] if judged else (chat.get("smart") or {}).get("of", ""))}
+    elif chat.get("smart") and not aside and not resume:
+        changes["smart"] = None  # brugeren har selv valgt
     if not aside and not merging and not resume and not visiting:  # brugeren kan have valgt noget andet til sin næste besked. Og en gæst vælger ikke for ejeren
         changes.update(**chosen, **spoerg.before_plan(chat.get("mode", "auto"), active_mode), mode=active_mode, surface=active_surface, cwd=chat_cwd)
         if ultracode is not None:
@@ -1696,6 +1733,7 @@ async def stream_chat_turn(
         "of": asked, "provider": active_provider, "model": active_model, "effort": active_effort, "ultracode": many, "mode": active_mode, "surface": active_surface, "cwd": active_cwd, "guest": guest,
         "note": (resume or {}).get("note", note), "marks": marks, "variant": resume["variant"] if resume else alt and {k: alt[k] for k in ("of", "alt", "kind", "aside")},
         "tries": resume["tries"] + 1 if resume else 0, "crashed": bool(resume and (resume.get("crashed") or resume["why"] == "crash")),
+        "spoken": bool(spoken), **({"smart": clever} if clever else {}),
     }
 
     def _place(fresh: dict[str, Any]) -> None:
@@ -1743,7 +1781,7 @@ async def stream_chat_turn(
             cmd.extend(spoerg.flags(active_mode))
         if existing_session_id and not switched_provider:
             cmd.extend(["--resume", existing_session_id])
-        cmd.extend(claude_live.choice(active_model, active_effort, "" if chosen["provider"] == "auto" else fit_ultracode(active_provider, active_model, active_surface, many)))
+        cmd.extend(claude_live.choice(active_model, active_effort, "" if chosen["provider"] == "auto" or clever else fit_ultracode(active_provider, active_model, active_surface, many)))
         cmd.extend(["--append-system-prompt", about])
         cmd.extend(["--", final_prompt])  # "--", så en besked må begynde med en bindestreg
 
@@ -1919,7 +1957,7 @@ async def stream_chat_turn(
         nonlocal thought
         if len(thought) < 4000:  # begyndelsen gemmes med svaret, og slutningen vises, mens der arbejdes
             thought += text
-        run_state["thinking"] = (run_state["thinking"] + text)[-4000:]
+        run_state["thinking"] = smart.thought(run_state["thinking"] + text)[-4000:]
         run_state["status"] = "Tænker..."
         _broadcast({"type": "thinking", "text": text})
 
@@ -2005,6 +2043,8 @@ async def stream_chat_turn(
 
     async def _execute_turn_bg() -> None:
         nonlocal used_model, thought
+        quiet_mark = smart.Filter()
+        bad_result = False  # udbyderen meldte selv en fejl, fx at forbruget er brugt op
         full_text = ""
         tools_log: list[dict[str, Any]] = []
         new_session_id = existing_session_id
@@ -2035,7 +2075,7 @@ async def stream_chat_turn(
                 "steps": run_state["tasks"],
                 "phases": run_state["phases"],
                 "parts": parts,
-                "thinking": thought.strip()[:4000],
+                "thinking": smart.thought(thought).strip()[:4000],
                 "duration_ms": int((time.time() - t0) * 1000),
                 "usage": context.on(usage_info),
                 "created_at": int(time.time()),
@@ -2056,7 +2096,46 @@ async def stream_chat_turn(
                     except OSError as exc:
                         print(f"[AI-CLI-Hub] Det halve svar kunne ikke gemmes: {exc}", flush=True)
 
-        def _save_answer(again: dict[str, Any] | None = None, **extra: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+        def _say(text: str, shows: bool = False) -> None:
+            """Noget nyt i svaret. Mærket fra den lille model kommer aldrig med (smart.py)."""
+            nonlocal full_text
+            text = quiet_mark.feed(text)
+            if not text:
+                return
+            if shows and not full_text:
+                _push_run_task("Skriver svar til dig", "Skriver svar...", icon="✍️", name="Svar")
+            full_text += text
+            story.text(text)
+            run_state["partial_text"] = full_text[-12000:]
+            _broadcast({"type": "delta", "text": text})
+
+        def _said_all() -> None:
+            """Teksten slutter her, så det, der blev holdt tilbage, kan vises, hvis det ikke var mærket."""
+            nonlocal full_text
+            if rest := quiet_mark.rest():
+                full_text += rest
+                story.text(rest)
+                _broadcast({"type": "delta", "text": rest})
+
+        def _try_bigger() -> tuple[dict[str, Any] | None, str]:
+            """Fandt den lille model ikke ud af det, prøver en større. Giver det næste forsøg og linjen om det."""
+            if not clever or clever["level"] != "small" or not how or bad_result:
+                return None, ""
+            question = next((m for m in chat["messages"] if m.get("id") == asked), user_msg)
+            edited = any(s.get("kind") == "edit" and not s.get("bad") for p in story.parts for s in p.get("steps") or ())
+            if not smart.gave_up(str(question.get("content") or ""), full_text, quiet_mark.seen, bool(question.get("attachments")), edited):
+                return None, ""
+            by = _short_name(active_provider, used_model)
+            now = {"provider": active_provider, "model": active_model, "effort": active_effort}
+            rows = smart.bigger(_auto_rows(True, fenced), now)
+            best = smart.pick(rows, room_for, active_provider)
+            if not best:
+                return None, smart.line(by, full=bool(rows))
+            words = smart.line(by, _short_name(best["provider"], best["model"]) if best["model"] != active_model else by)
+            plan = {**how, **{k: best[k] for k in now}, "pid": None, "tries": 0, "crashed": False, "smart": {"level": "big", "by": by, "line": words}}
+            return carry.plan(plan, "smart", answer_id), words
+
+        def _save_answer(again: dict[str, Any] | None = None, gave_up: bool = False, **extra: Any) -> tuple[dict[str, Any], dict[str, Any]]:
             _finish_open_steps(close_phases=True)
             asst_msg = {**_answer(story.saved()), **extra}
             made = media.generated(active_provider, new_session_id, t0)
@@ -2068,7 +2147,7 @@ async def stream_chat_turn(
                 if new_session_id:
                     chat.setdefault(sessions_key, {})[active_provider] = new_session_id
             # Begyndte samtalen med et billede uden tekst, får den navn efter svaret.
-            better = plain_text.headline(full_text) if short and not cleaned_text and not extra else ""
+            better = plain_text.headline(full_text) if short and not cleaned_text and not extra and not gave_up else ""
             chat["updated_at"] = int(time.time())
             keys = ("messages", "last_provider", "last_surface", "updated_at", "owned_uids", sessions_key)
             with CHAT_LOCK:
@@ -2077,12 +2156,13 @@ async def stream_chat_turn(
                 chat["messages"] = [m for m in latest["messages"] if m.get("id") != answer_id]
                 branch.place(chat["messages"], asst_msg)
                 renamed = {"title": better} if better and latest.get("title") == short else {}
-                saved = save_changes(chat_id, {**{k: chat[k] for k in keys if k in chat}, **renamed, **({"resume": again} if again else {})}) or chat
+                saved = save_changes(chat_id, {**{k: chat[k] for k in keys if k in chat}, **renamed, **({"resume": again} if again else {}), **({"smart": {**(latest.get("smart") or {}), "failed": True}} if gave_up else {})}) or chat
                 _draft_path(chat_id).unlink(missing_ok=True)
                 return asst_msg, saved
 
         def _add(text: str) -> None:
             nonlocal full_text
+            _said_all()
             note = f"\n\n{text}" if full_text else text
             full_text += note
             story.text(note)
@@ -2165,6 +2245,7 @@ async def stream_chat_turn(
                     context.claude(ev)
                     etype = ev.get("type")
                     if etype == "hub_said":
+                        _said_all()
                         answered = False  # svaret er først færdigt, når det nye også er gjort
                         item = ev["item"]
                         at = story.said(item)
@@ -2193,6 +2274,8 @@ async def stream_chat_turn(
                         inner = ev.get("event") or {}
                         delta = inner.get("delta") or {}
                         opened = inner.get("content_block") or {}
+                        if opened:
+                            _said_all()
                         if opened.get("type") == "text" and full_text and not full_text.endswith("\n"):
                             # Et nyt afsnit. Uden luft imellem ville de to tekster løbe sammen.
                             full_text += "\n\n"
@@ -2201,13 +2284,7 @@ async def stream_chat_turn(
                         elif opened.get("type") == "tool_use":
                             _show_part(story.begin(str(opened.get("id")), str(opened.get("name"))), "Arbejder...")
                         elif delta.get("type") == "text_delta" and delta.get("text"):
-                            chunk = delta["text"]
-                            story.text(chunk)
-                            if not full_text:
-                                _push_run_task("Skriver svar til dig", "Skriver svar...", icon="✍️", name="Svar")
-                            full_text += chunk
-                            run_state["partial_text"] = full_text[-12000:]
-                            _broadcast({"type": "delta", "text": chunk})
+                            _say(delta["text"], True)
                         elif delta.get("type") == "thinking_delta" and delta.get("thinking"):
                             tchunk = delta["thinking"]
                             _think(tchunk)
@@ -2227,27 +2304,22 @@ async def stream_chat_turn(
                                 _broadcast({"type": "tool", "tool": titem})
                             elif flow.said(blk):
                                 note = flow.said(blk)
-                                chunk = ("\n\n" if full_text and not full_text.endswith("\n") else "") + note
-                                full_text += chunk
-                                story.text(chunk)
+                                _said_all()
+                                _say(("\n\n" if full_text and not full_text.endswith("\n") else "") + note)
+                                _said_all()
                                 thought = thought.replace(note, "")  # står nu i svaret, ikke også under tankerne
-                                run_state["partial_text"] = full_text[-12000:]
-                                _broadcast({"type": "delta", "text": chunk})
-                            elif btype == "text" and blk.get("text") and not full_text:
-                                full_text = blk["text"]
-                                story.text(full_text)
-                                run_state["partial_text"] = full_text[-12000:]
-                                _broadcast({"type": "delta", "text": full_text})
+                            elif btype == "text" and blk.get("text") and not full_text and not quiet_mark.held and not quiet_mark.cut:
+                                _say(blk["text"])
                     elif etype == "result":
                         if not began and "No conversation found" in str(ev.get("errors")):
                             lost = True  # Claude har ikke samtalen mere. Så begyndes der en ny, som får den fortalt
                             stderr_lines.append(" ".join(map(str, ev["errors"])))
                         new_session_id = "" if lost else ev.get("session_id") or new_session_id
-                        if ev.get("result") and not full_text:
-                            full_text = ev["result"]
-                            story.text(full_text)
-                            run_state["partial_text"] = full_text[-12000:]
-                            _broadcast({"type": "delta", "text": full_text})
+                        _said_all()
+                        bad_result = bool(ev.get("is_error"))
+                        if ev.get("result") and not full_text and not quiet_mark.cut:
+                            _say(ev["result"])
+                            _said_all()
                         before, usage_info = usage_info, dict(ev.get("usage") or {})
                         if ev.get("total_cost_usd") is not None:
                             usage_info["cost_usd"] = round(float(ev["total_cost_usd"]), 4)
@@ -2287,15 +2359,8 @@ async def stream_chat_turn(
                         item = ev.get("item") or {}
                         itype = str(item.get("type") or "")
                         if itype == "agent_message" and item.get("text"):
-                            if not full_text:
-                                _push_run_task("Skriver svar til dig", "Skriver svar...", icon="✍️", name="Svar")
-                            chunk = item["text"]
-                            if full_text and not full_text.endswith("\n"):
-                                chunk = "\n\n" + chunk
-                            full_text += chunk
-                            story.text(chunk)
-                            run_state["partial_text"] = full_text[-12000:]
-                            _broadcast({"type": "delta", "text": chunk})
+                            _say(("\n\n" if full_text and not full_text.endswith("\n") else "") + item["text"], True)
+                            _said_all()
                         elif itype == "reasoning" and item.get("text"):
                             _think(str(item["text"]) + "\n")
                         elif etype == "item.started" and itype in ("command_execution", "mcp_tool_call", "file_change", "web_search"):
@@ -2314,6 +2379,8 @@ async def stream_chat_turn(
                             _show_part(story.end(key, item.get("aggregated_output"), failed), "Tænker...")
                     elif etype == "turn.completed":
                         usage_info = ev.get("usage") or {}
+                    elif etype == "turn.failed":
+                        bad_result = True
 
                 # --- ANTIGRAVITY (AGY) STREAM-JSON PARSER ---
                 elif accounts.is_agy(active_provider):
@@ -2327,13 +2394,7 @@ async def stream_chat_turn(
                         stype = str(su.get("step_type", ""))
                         sstate = str(su.get("state", "")).upper()
                         if stype == "agent_response" and su.get("text_delta"):
-                            chunk = su["text_delta"]
-                            if not full_text:
-                                _push_run_task("Skriver svar til dig", "Skriver svar...", icon="✍️", name="Svar")
-                            full_text += chunk
-                            story.text(chunk)
-                            run_state["partial_text"] = full_text[-12000:]
-                            _broadcast({"type": "delta", "text": chunk})
+                            _say(su["text_delta"], True)
                         elif stype in ("thought", "thinking") and su.get("text_delta"):
                             tchunk = su["text_delta"]
                             _think(tchunk)
@@ -2343,6 +2404,7 @@ async def stream_chat_turn(
                             detail = str(su.get("title") or su.get("tool_name") or su.get("summary") or "")[:300]
                             agy_step = str(su.get("step_index", ""))
                             if sstate == "ACTIVE":
+                                _said_all()
                                 titem = {"name": stype, "input": detail}
                                 tools_log.append(titem)
                                 icon, cat_label, st_txt = _classify_tool_step(stype, detail)
@@ -2356,13 +2418,17 @@ async def stream_chat_turn(
                     elif ename == "result":
                         res = ev.get("result") or {}
                         new_session_id = res.get("conversation_id") or new_session_id
-                        if res.get("response") and not full_text:
-                            full_text = res["response"]
-                            story.text(full_text)
-                            run_state["partial_text"] = full_text[-12000:]
-                            _broadcast({"type": "delta", "text": full_text})
+                        _said_all()
+                        if res.get("response") and not full_text and not quiet_mark.cut:
+                            _say(res["response"])
+                            _said_all()
                         usage_info = res.get("usage") or {}
 
+            _said_all()
+            if quiet_mark.cut:
+                full_text = smart.tidy(full_text)
+                if story.parts and story.parts[-1]["t"] == "text":
+                    story.parts[-1]["text"] = smart.tidy(story.parts[-1]["text"])
             await proc.wait()
             # Noget, programmet har ladet køre videre, kan holde dem åbne for altid.
             await asyncio.wait([t for t in (stderr_task, stdin_task) if t], timeout=5)
@@ -2402,6 +2468,19 @@ async def stream_chat_turn(
                 _broadcast({"type": "delta", "text": note_txt})
 
             in_the_app = getattr(proc, "in_app", False)
+            again, words = (None, "") if failed or in_the_app else _try_bigger()
+            if words and not again:  # der er ingen større at prøve med, så svaret bliver stående, og det bliver sagt
+                said = {"content": full_text.strip(), "parts": story.saved()}
+                carry.add_line(said, words)
+                asst_msg, saved = _save_answer(gave_up=True, **said)
+                _broadcast({"type": "done", "message": asst_msg, "title": saved["title"], "failed": False})
+                None if saved.get("guest") else push.answer_done(chat_id, saved["title"], asst_msg)
+                return
+            if again:
+                asst_msg, saved = _save_answer(again, gave_up=True)
+                run_state["next"] = True
+                _broadcast({"type": "done", "message": asst_msg, "title": saved["title"], "failed": False, "more": True})
+                return  # køen sætter den store model i gang nu, og den siger til, når svaret er klart
             if is_chat and not full_text and rc == 0 and not in_the_app:
                 full_text = "Der kom intet svar. Skulle der bruges en fil eller et system, så skift til Agent under skrivefeltet."
                 story.text(full_text)
@@ -2447,6 +2526,10 @@ async def stream_chat_turn(
             _RUN_TASKS.pop(chat_id, None)
             for q in list(_RUN_SUBSCRIBERS.pop(chat_id, [])):
                 q.put_nowait(None)
+            if run_state.get("next"):
+                from app import waiting
+
+                waiting.wake()
 
     # Begynder med det samme: stoppes et svar, før det er begyndt, bliver der ikke ryddet op efter det, og samtalen er optaget for altid.
     _RUN_TASKS[chat_id] = asyncio.Task(_execute_turn_bg(), loop=asyncio.get_running_loop(), eager_start=True)

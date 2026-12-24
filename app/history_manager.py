@@ -15,7 +15,7 @@ from typing import Any
 from urllib.parse import unquote
 
 from app import changes as file_changes
-from app import account_names, accounts, branch, flow, handover, media, plain_text, sources, spoerg
+from app import account_names, accounts, branch, flow, handover, media, plain_text, smart, sources, spoerg
 from app.chat_manager import CHATS_DIR, _save_chat, load_chat
 
 HOME = Path(os.environ.get("HOME", "/home/aihub"))
@@ -524,7 +524,7 @@ def _parse_messages(provider: str, lines: list[str], item: dict[str, Any]) -> li
                     done = next((i for i, bad in results.items() if not bad), "")
                     msgs.append({"role": "result", "ids": results, "files": {done: [file_changes.summary(edit["p"], [edit])]} if edit else {}, "told": {done: spoerg.told(ev, done)} if done else {}})
                 raw = _raw_claude_text(m.get("content"), notes=etype == "assistant")
-                txt = plain_text.clean(raw) if etype == "user" else raw.strip()  # agentens tekst står, som den er
+                txt = plain_text.clean(raw) if etype == "user" else smart.without(raw.strip())  # agentens tekst står, som den er, uden det skjulte mærke
                 atts = [*plain_text.files(raw), *media.pictures(blocks)] if etype == "user" else []
                 if (txt or atts) and not plain_text.from_machine(m.get("model") or "", txt):
                     msgs.append({
@@ -573,7 +573,7 @@ def _parse_messages(provider: str, lines: list[str], item: dict[str, Any]) -> li
                 if role in ("user", "assistant"):
                     parts = [str(c.get("text") or "").strip() for c in (p.get("content") or []) if isinstance(c, dict) and c.get("text")]
                     raw = "\n".join(parts)
-                    txt = plain_text.clean(raw) if role == "user" else raw.strip()
+                    txt = plain_text.clean(raw) if role == "user" else smart.without(raw.strip())
                     atts = plain_text.files(raw) if role == "user" else []
                     if (txt or atts) and not (role == "user" and txt.startswith(("# AGENTS", "<environment"))):
                         msgs.append({
@@ -632,7 +632,7 @@ def _parse_messages(provider: str, lines: list[str], item: dict[str, Any]) -> li
             elif etype == "PLANNER_RESPONSE":
                 about = {"provider": provider, "model": str(ev.get("model") or ""), "created_at": _event_time(ev, item["updated_at"])}
                 if txt:
-                    msgs.append({"id": secrets.token_hex(4), "role": "assistant", "content": _cap(txt), **about})
+                    msgs.append({"id": secrets.token_hex(4), "role": "assistant", "content": _cap(smart.without(txt)), **about})
                 if work:
                     msgs.append({"id": secrets.token_hex(4), "role": "work", "work": work, **about})
     return msgs
@@ -727,7 +727,7 @@ def _source_changes(chat: dict[str, Any]) -> dict[str, Any]:
     """Det, der er nyt i kildefilen, uden at gemme noget."""
     from app.chat_manager import is_busy
 
-    if is_busy(str(chat.get("id"))):
+    if is_busy(str(chat.get("id"))) or (chat.get("resume") or {}).get("why") == "smart":  # en større model går i gang om et øjeblik
         return {}
     # Overskriv ikke native multi-provider AI CLI Hub-chats med en enkelt CLI-log
     if not chat.get("imported_uid") or len(chat.get("provider_sessions") or {}) > 1 or chat.get("chat_sessions"):
@@ -768,7 +768,10 @@ def _source_changes(chat: dict[str, Any]) -> dict[str, Any]:
         fresh_msgs = [*fresh_msgs, question, cut]  # stoppet, før spørgsmålet nåede at komme med i kilden
     elif cut and asked >= 0 and fresh_msgs[asked]["created_at"] <= cut["created_at"] and sum(len(m["content"]) for m in fresh_msgs[asked + 1:] if m["role"] == "assistant") < len(cut["content"]):
         fresh_msgs = [*fresh_msgs[:asked + 1], cut]
-    only_here = [*team, *(m for m in _never_sent(chat.get("messages", []), fresh_msgs) if m not in team and m not in fresh_msgs)]
+    # Linjer fra hubben selv under et svar, fx at en større model tog over
+    lines = [{**{k: m.get(k) for k in ("role", "provider", "model", "surface", "created_at")}, "id": secrets.token_hex(4), "content": p["text"].strip(), "parts": [p]}
+             for m in chat.get("messages", []) if m not in team and m is not cut for p in m.get("parts") or [] if p.get("smart")]
+    only_here = [*team, *lines, *(m for m in _never_sent(chat.get("messages", []), fresh_msgs) if m not in team and m not in fresh_msgs)]
     if only_here:
         fresh_msgs = sorted([*fresh_msgs, *only_here], key=lambda m: m.get("created_at") or 0)
     return {

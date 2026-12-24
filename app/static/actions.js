@@ -318,8 +318,9 @@
   };
   // Korte bidder: så kan der holdes pause og skiftes fart uden at begynde forfra, og browseren går ikke i stå midt i en lang tekst.
   function pieces(row) {
-    const out = [];
-    for (const body of row.querySelectorAll(':scope > .msg-bubble > .md-body')) {
+    const out = [], all = [...row.querySelectorAll(':scope > .msg-bubble > :is(.md-body, .carry-on.bigger)')];
+    const from = all.findLastIndex((n) => n.matches('.carry-on')), theirs = all.slice(from + 1); // tog en større model over, er det dens svar, der læses
+    for (const body of (theirs.length ? theirs : all).filter((n) => n.matches('.md-body'))) {
       for (const n of body.querySelectorAll('p, li, h1, h2, h3, h4, blockquote:not(:has(p, li))')) {
         if (n.closest('table, pre, .code-wrap')) continue;
         const text = words(n);

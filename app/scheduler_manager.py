@@ -259,9 +259,9 @@ async def _run(t: dict[str, Any], chat_id: str, again: Any = None) -> None:
         _change(t["id"], last_run_at=int(time.time()), last_status=status or "OK")
 
 
-def gave_up(chat_id: str) -> None:
+def gave_up(chat_id: str, status: str = "Fejl: Svaret blev afbrudt") -> None:
     if t := waiting_for(chat_id):
-        _change(t["id"], last_run_at=int(time.time()), last_status="Fejl: Svaret blev afbrudt")
+        _change(t["id"], last_run_at=int(time.time()), last_status=status)
 
 
 def waiting_for(chat_id: str) -> dict[str, Any] | None:

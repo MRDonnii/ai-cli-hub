@@ -2,6 +2,7 @@
 
 `resume` i en samtale er en fortsættelse, der venter. Den skrives, når hubben lukker midt i et svar, når der ligger en kladde fra
 et nedbrud, og når agentens program går ned. Køen (waiting.py) sætter den i gang, før den sender andet i samtalen.
+På samme måde går en opgave videre til en større model, når Smart har valgt en lille, og den ikke fandt ud af det (smart.py).
 `behind` er de agenter, Claude har i baggrunden lige nu (claude_live.py). Står det der, når hubben starter, blev de afbrudt.
 """
 from __future__ import annotations
@@ -17,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from app import chat_manager as chats
-from app import accounts, branch, claude_live, handover, programs, push
+from app import accounts, branch, claude_live, handover, programs, push, smart
 
 MAX_TRIES = 2  # i træk for samme spørgsmål. Er det selve arbejdet, der vælter hubben, skal det ikke blive ved
 MAX_AGE = 12 * 3600
@@ -120,11 +121,35 @@ def drop(chat_id: str, failed: bool = False) -> None:
         chats.save_changes(chat_id, {"resume": None})
         from app import scheduler_manager
 
+        if rec["why"] == "smart":  # svaret fra den lille model er helt og bliver stående
+            scheduler_manager.gave_up(chat_id, "OK")
+            if failed:
+                _not_bigger(chat_id, rec)
+            return
         scheduler_manager.gave_up(chat_id)
         if failed and not rec["answer"]:
             lost(chat_id, rec)
         elif failed:
             push.mark(chat_id, failed=True)
+
+
+def _not_bigger(chat_id: str, rec: dict[str, Any]) -> None:
+    """Den store model kom ikke i gang alligevel. Brugeren har ikke fået at vide, at det første svar er klart, så det sker nu."""
+    with chats.CHAT_LOCK:
+        chat = chats.load_chat(chat_id) or {}
+        answer = next((m for m in chat.get("messages") or [] if m.get("id") == rec["answer"]), None)
+        if not answer:
+            return
+        add_line(answer, smart.line(rec["smart"]["by"]))
+        chats.save_changes(chat_id, {"messages": chat["messages"], "rev": int(chat.get("rev") or 0) + 1})
+    if not chat.get("guest"):
+        push.answer_done(chat_id, str(chat.get("title") or ""), answer)
+
+
+def add_line(answer: dict[str, Any], words: str, **marks: Any) -> None:
+    """En linje fra hubben selv under et svar."""
+    answer["content"] = f"{answer.get('content') or ''}\n\n*{words}*".strip()
+    answer["parts"] = [*(answer.get("parts") or []), {"t": "text", "text": f"\n\n*{words}*", "quiet": True, **marks}]
 
 
 def lost(chat_id: str, how: dict[str, Any]) -> None:
@@ -164,8 +189,12 @@ def collect() -> None:
 
 def announce(messages: list[dict[str, Any]], rec: dict[str, Any]) -> None:
     """Skriver under det halve svar, at arbejdet fortsætter. Det nye svar står lige efter og vises som det samme."""
-    line = {"t": "text", "text": f"\n\n*{SHOWN[rec['why']]}*", "quiet": True}
+    bigger = rec["why"] == "smart"
+    line = {"t": "text", "text": f"\n\n*{rec['smart']['line'] if bigger else SHOWN[rec['why']]}*", "quiet": True, **({"smart": True} if bigger else {})}
     half = next((m for m in messages if m.get("id") == rec["answer"]), None) if rec["answer"] else None
+    if half and bigger:
+        add_line(half, rec["smart"]["line"], smart=True)
+        return
     if half:
         half.pop("interrupted", None)
         half["content"] = str(half["content"]).replace(chats.CUT_OFF, line["text"].strip())
@@ -193,10 +222,17 @@ def tell_agent(rec: dict[str, Any], asked: dict[str, Any]) -> str:
 
 
 def stream(chat_id: str, rec: dict[str, Any]) -> AsyncGenerator[str, None]:
-    asked = next((m for m in (chats.load_chat(chat_id) or {}).get("messages", []) if m.get("id") == rec["of"]), {})
+    messages = (chats.load_chat(chat_id) or {}).get("messages", [])
+    asked = next((m for m in messages if m.get("id") == rec["of"]), {})
+    if rec["why"] == "smart":
+        answer = next((m for m in messages if m.get("id") == rec["answer"]), {})
+        note = smart.tell(rec, asked, answer, branch._steps([answer]))
+    else:
+        note = tell_agent(rec, asked)
+    files = (asked.get("attachments") or []) if rec["why"] == "smart" else []  # det kan være en anden konto, der ikke har set dem
     return chats.stream_chat_turn(
         chat_id, "", provider=rec["provider"], model=rec["model"], effort=rec["effort"], mode=rec["mode"], surface=rec["surface"],
-        cwd=rec["cwd"], only_cwd=True, skill_ids=[s["id"] for s in asked.get("skills") or [] if s.get("id")], note=tell_agent(rec, asked), resume=rec,
+        cwd=rec["cwd"], only_cwd=True, skill_ids=[s["id"] for s in asked.get("skills") or [] if s.get("id")], note=note, attachments=files, spoken=bool(rec.get("spoken")), resume=rec,
     )
 
 

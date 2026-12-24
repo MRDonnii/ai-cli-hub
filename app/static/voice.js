@@ -574,7 +574,7 @@
       turn.at = Date.now();
       feed([...answers.map((m) => textOf(m.parts) || m.content || ''), textOf(run.parts)].filter(Boolean).join('\n\n'), false);
       if (mode === 'venter') say(story.doing(run));
-    } else if (S.streamingChats.has(chatId)) {
+    } else if (S.streamingChats.has(chatId) || S.activeChat.resume) { // også når en større model går i gang om et øjeblik
       turn.at = Date.now();
     } else if (answers.length) {
       feed(answers.map((m) => textOf(m.parts) || m.content || '').join('\n\n'), true);
