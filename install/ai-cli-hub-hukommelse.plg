@@ -1,0 +1,43 @@
+<?xml version='1.0' standalone='yes'?>
+<PLUGIN name="ai-cli-hub-hukommelse" author="MRDonnii" version="2026.12.24" pluginURL="https://raw.githubusercontent.com/MRDonnii/ai-cli-hub/main/install/ai-cli-hub-hukommelse.plg" support="https://github.com/MRDonnii/ai-cli-hub">
+<CHANGES>
+Sætter en fast grænse for, hvor meget hukommelse AI CLI Hub må bruge: en fjerdedel af serverens, mindst 4 og højst 20 GB. Hubben bliver ikke genstartet. Udvidelsen fjerner sig selv igen.
+Resultatet står i serverens log (søg efter ai-cli-hub-hukommelse).
+</CHANGES>
+<FILE Name="/tmp/ai-cli-hub-hukommelse.sh" Mode="0700">
+<INLINE><![CDATA[
+#!/bin/bash
+# Grænsen gælder, til containeren laves om. Bruger hubben allerede for meget lige nu, ændres der ikke noget.
+sig() { logger -t ai-cli-hub-hukommelse "$*"; echo "$*"; }
+NAVN=ai-cli-hub
+docker inspect "$NAVN" >/dev/null 2>&1 || NAVN=AI-CLI-Hub
+ID=$(docker inspect -f '{{.Id}}' "$NAVN" 2>/dev/null) || { sig "Der er ingen container, der hedder ai-cli-hub"; exit 0; }
+GB=$(awk '/^MemTotal/{g=int($2/1048576/4+0.5); if(g<4)g=4; if(g>20)g=20; print g}' /proc/meminfo)
+G=/sys/fs/cgroup/docker/$ID
+BRUGT=$(awk '$1=="anon"||$1=="shmem"||$1=="kernel"{s+=$2} END{print int(s/1048576)}' "$G/memory.stat" 2>/dev/null)
+FOER=$(docker inspect -f '{{.HostConfig.Memory}}' "$NAVN")
+if [ -z "$BRUGT" ]; then sig "Forbruget kunne ikke læses, så intet er ændret"; exit 0; fi
+if [ "$BRUGT" -gt $((GB * 1024 * 85 / 100)) ]; then sig "Hubben bruger $BRUGT MB lige nu. Det er for tæt på $GB GB, så intet er ændret"; exit 0; fi
+if [ "$FOER" -gt 0 ] && [ "$FOER" -le $((GB * 1073741824)) ]; then sig "Grænsen er allerede $((FOER / 1048576)) MB, så intet er ændret"; exit 0; fi
+if UD=$(docker update --memory "${GB}g" --memory-swap "${GB}g" "$NAVN" 2>&1); then
+  sig "Grænsen er sat til $GB GB (før: $((FOER / 1048576)) MB). Bruger $BRUGT MB. Kører: $(docker inspect -f '{{.State.Running}} {{.HostConfig.Memory}}' "$NAVN")"
+else sig "Grænsen kunne ikke sættes: ${UD:0:200}"; fi
+]]></INLINE>
+</FILE>
+<FILE Run="/bin/bash">
+<INLINE><![CDATA[
+cat > /tmp/ai-cli-hub-hukommelse-start.sh <<'S'
+#!/bin/bash
+exec 9> /tmp/ai-cli-hub-hukommelse.lock; flock -n 9 || exit 0
+sleep 5
+/usr/local/sbin/plugin remove ai-cli-hub-hukommelse.plg >/dev/null 2>&1
+rm -f /boot/config/plugins-removed/ai-cli-hub-hukommelse.plg
+bash /tmp/ai-cli-hub-hukommelse.sh
+rm -f /tmp/ai-cli-hub-hukommelse.sh /tmp/ai-cli-hub-hukommelse-start.sh
+S
+chmod 700 /tmp/ai-cli-hub-hukommelse-start.sh
+nohup setsid /tmp/ai-cli-hub-hukommelse-start.sh > /dev/null 2>&1 < /dev/null &
+echo "Grænsen bliver sat i baggrunden. Resultatet står i serverens log: ai-cli-hub-hukommelse"
+]]></INLINE>
+</FILE>
+</PLUGIN>
