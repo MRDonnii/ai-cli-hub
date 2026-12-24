@@ -63,7 +63,8 @@ code {
 :is(.pg-search, .find-field, .u-find, .fd-bar, .mb-find, .pg-say):has(input:focus-visible, textarea:focus-visible) { box-shadow: inset 0 0 0 2px var(--focus, var(--primary)); }
 .view:focus { outline: none; }
 .skip-link { position: fixed; z-index: 1000; left: 12px; top: calc(env(safe-area-inset-top) + 8px); padding: 10px 16px; border-radius: 10px; background: var(--text); color: var(--bg); font-weight: 600; text-decoration: none; }
-.skip-link:not(:focus) { transform: translateY(-200%); }
+/* Uden fokus er den helt usynlig. At flytte den op er ikke nok: på en telefon med hak ligger den under uret, og bunden af den stak ned. */
+.skip-link:not(:focus) { opacity: 0; pointer-events: none; transform: translateY(calc(-200% - env(safe-area-inset-top))); }
 
 .btn {
   border: 1px solid transparent;

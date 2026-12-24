@@ -57,8 +57,12 @@ _START = "import sys; sys.path.insert(0, sys.argv[1]); from app import gaesterum
 _APP = str(Path(__file__).resolve().parent.parent)
 # seccomp: [arkitektur, nummeret på socket, nummeret på mq_open]
 _ARCH = {"x86_64": (0xC000003E, 41, 240), "aarch64": (0xC00000B7, 198, 180)}
+# System V-IPC (delt hukommelse, semaforer og beskedkøer) er fælles for alle rum og bliver liggende til den næste gæst med samme bruger.
+# Alle kaldene er med, for et nummer kan gættes, og noget kan ligge der fra før.
+_SYSV = {"x86_64": (29, 30, 31, 64, 65, 66, 67, 68, 69, 70, 71, 220), "aarch64": tuple(range(186, 198))}
 # /proc viser, hvad alle andre programmer er startet med, også ejerens beskeder. /dev/mqueue er fælles for alle rum og bliver ikke tømt.
-_KERNEL = ("/proc", "/dev/mqueue")
+# I /dev/pts kan en gæst åbne sin egen terminal for alle.
+_KERNEL = ("/proc", "/dev/mqueue", "/dev/pts")
 
 
 class RumFejl(RuntimeError):
@@ -101,6 +105,22 @@ def _deny(path: str) -> None:
         pass
 
 
+def _only(room: Path, uid: int) -> None:
+    """Af gæsterne kan kun rummets egen komme ind i det, også når den har åbnet sine mapper for alle. Andre har de rettigheder, 0711 giver."""
+    name, none = "system.posix_acl_access", 0xFFFFFFFF
+    rows = [(1, 7, none), (2, 1, uid), (4, 1, none), (8, 0, GID), (0x10, 1, none), (0x20, 1, none)]
+    want = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *r) for r in rows)
+    try:
+        if os.getxattr(room, name, follow_symlinks=False) == want:
+            return
+    except OSError:
+        pass
+    try:
+        os.setxattr(room, name, want, follow_symlinks=False)
+    except OSError:
+        raise RumFejl("Rummet kan ikke låses for andre gæster på denne server") from None
+
+
 def _become(uid: int) -> None:
     os.setgroups([])
     os.setresgid(GID, GID, GID)
@@ -137,6 +157,7 @@ def _no_net() -> None:
         (0x15, 0, 1, 425), (0x06, 0, 0, deny | 38),  # io_uring kan ellers åbne forbindelser uden om socket
         (0x06, 0, 0, allow),
     ]
+    code[-1:-1] = [c for n in _SYSV[os.uname().machine] for c in ((0x15, 0, 1, n), (0x06, 0, 0, deny | 38))]
     raw = ctypes.create_string_buffer(b"".join(struct.pack("HBBI", *c) for c in code))
 
     class Program(ctypes.Structure):
@@ -173,6 +194,7 @@ def _owner_of(room: str) -> int:
         raise RumFejl("Rummet findes ikke længere") from None
     if uid not in UIDS:
         raise RumFejl("Rummet findes ikke")
+    _only(path, uid)
     return uid
 
 
@@ -237,6 +259,7 @@ def _make(ask: dict[str, Any]) -> dict[str, Any]:
         room.parent.mkdir(mode=0o755, exist_ok=True)
         room.mkdir(mode=0o711)  # root ejer rummet, så gæsten ikke kan bytte mapperne i det ud med genveje
         room.chmod(0o711)
+        _only(room, uid)
         for sub in ("projekt", "hjem", "tmp", "vedhaeftet"):
             (room / sub).mkdir(mode=0o700)
             os.chown(room / sub, uid, GID)
@@ -268,6 +291,11 @@ def _run(ask: dict[str, Any]) -> dict[str, Any]:
     for p in closed:
         _deny(p)
     _sealed(uid, closed)
+    for other in ROOT.glob("*/*"):  # også rum fra en ældre udgave, som ikke er brugt siden
+        try:
+            _owner_of(str(other))
+        except (RumFejl, OSError):  # er ved at blive lavet eller slettet
+            pass
     rooms.ROOT = ROOT
     rooms._adopt()
     feed, me = bool(ask.get("feed")), os.getpid()
@@ -793,6 +821,6 @@ def prompt(gid: str, name: str) -> str:
     return (
         f"Du arbejder i en kopi af projektet {name} i et lukket rum. Mappen er {folder(gid) / 'projekt'}. Brug værktøjerne Bash, Read, Write og Edit fra rum til filer og kommandoer. "
         f"Filer, brugeren vedhæfter, ligger i {folder(gid) / 'vedhaeftet'}. "
-        "Rummet har intet net, så pakker kan ikke hentes, og en lokal server kan ikke prøves. /proc er lukket, så ps, /dev/stdout og <(...) virker ikke. Skjulte filer og filer med nøgler er ikke med i kopien. Du kan ikke nå resten af serveren, og det er med vilje. "
+        "Rummet har intet net, så pakker kan ikke hentes, og en lokal server kan ikke prøves. /proc er lukket, så ps, /dev/stdout og <(...) virker ikke. Terminaler (pty, script) og System V-IPC er også lukket. Skjulte filer og filer med nøgler er ikke med i kopien. Du kan ikke nå resten af serveren, og det er med vilje. "
         "Hubbens ejer ser dine ændringer og henter selv dem ind, der skal bruges, så sig aldrig, at noget er lagt ind i det rigtige projekt. "
     )
