@@ -19,7 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from app import chat_manager as chats
-from app import handover
+from app import accounts, handover
 from app.auth import get_current_user
 
 Message = dict[str, Any]
@@ -329,8 +329,8 @@ async def _someone_else(provider: str) -> dict[str, Any] | None:
     from app.usage_manager import get_usage_overview, most_used
 
     catalog = await asyncio.to_thread(chats.get_model_catalog)
-    family = provider.split("-", 1)[0]
-    others = [p for p in catalog["providers"] if p.get("connected") and p["id"] != "auto" and p["id"].split("-", 1)[0] != family]
+    family = accounts.family(provider)
+    others = [p for p in catalog["providers"] if p.get("connected") and p["id"] != "auto" and accounts.family(p["id"]) != family]
     if not others:
         return None
     try:

@@ -5,36 +5,46 @@ import json
 import os
 from pathlib import Path
 
+from app import accounts
+
 FILE = Path(os.environ.get("AI_HUB_DATA_DIR", "/data")) / "account_names.json"
-DEFAULTS = {"claude-primary": "", "claude-secondary": "Konto 2", "codex": "Primær", "codex-2": "Konto 2"}
-
-
-def _key(account_id: str) -> str:
-    return "codex" if account_id == "codex-1" else account_id
 
 
 def _load() -> dict[str, str]:
     try:
-        return json.loads(FILE.read_text(encoding="utf-8"))
+        data = json.loads(FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
 
 
 def known(account_id: str) -> bool:
-    return _key(account_id) in DEFAULTS
+    return accounts.get(account_id) is not None
 
 
 def own(account_id: str) -> str:
-    return _load().get(_key(account_id), "")
+    return _load().get(accounts.key(account_id), "")
 
 
 def full(base: str, account_id: str) -> str:
-    name = own(account_id) or DEFAULTS[_key(account_id)]
-    return f"{base} ({name})" if name else base
+    if name := own(account_id):
+        return f"{base} ({name})"
+    number = accounts.number(account_id)
+    return f"{base} (Konto {number})" if number > 1 else base
+
+
+def clean(name: str) -> str:
+    return " ".join(name.replace("(", " ").replace(")", " ").split())[:24]
+
+
+def taken(account_id: str, name: str) -> bool:
+    """Bruger en anden konto hos samme udbyder navnet?"""
+    names, fam = _load(), accounts.family(account_id)
+    return bool(name) and any(names.get(a["id"], "").casefold() == name.casefold() for a in accounts.listed(fam) if a["id"] != accounts.key(account_id))
 
 
 def rename(account_id: str, name: str) -> None:
-    names = {**_load(), _key(account_id): " ".join(name.replace("(", " ").replace(")", " ").split())}
+    names = {**_load(), accounts.key(account_id): clean(name)}
     tmp = FILE.with_suffix(".tmp")
     tmp.write_text(json.dumps({k: v for k, v in names.items() if v}, ensure_ascii=False), encoding="utf-8")
     tmp.replace(FILE)

@@ -76,14 +76,46 @@
   const accBox = $('accounts-box');
   async function loadAccounts() {
     const { accounts = [] } = await api('/api/accounts');
+    const mine = accounts.filter((a) => a.listed), gone = accounts.filter((a) => a.removed), other = accounts.filter((a) => a.id === 'gh');
     const inside = accounts.filter((a) => a.logged_in).length;
     ui.setValue('accounts', `${inside} logget ind`);
+    const line = (a) => row({
+      dot: a.logged_in ? 'ok' : 'off', title: ui.shortAgent(a.name).replace(' CLI (gh)', ''), sub: a.who, value: a.logged_in ? 'Logget ind' : 'Log ind', run: () => openAccount(a),
+    });
     ui.draw(accBox, accounts, () => [
-      group('', accounts.map((a) => row({
-        dot: a.logged_in ? 'ok' : 'off', title: ui.shortAgent(a.name).replace(' CLI (gh)', ''), value: a.logged_in ? 'Logget ind' : 'Log ind', run: () => openAccount(a),
-      })), 'Log ind én gang, så kan hubben bruge kontoen i samtaler, opgaver og terminaler.'),
+      group('', [...mine.map(line), row({ icon: 'plus', title: 'Tilføj konto', arrow: false, key: 'add', run: addAccount })],
+        mine.length ? 'Hubben bruger dem i samtaler, opgaver og terminaler. Tryk på en konto for at give den et navn eller fjerne den.' : 'Der er ingen konti endnu. Tilføj en, så kan hubben svare dig.'),
+      gone.length > 0 && group('Fjernet', gone.map((a) => row({ icon: 'history', title: ui.shortAgent(a.name), value: 'Hent tilbage', arrow: false, run: () => bringBack(a) })), 'De gamle samtaler kan stadig læses.'),
+      group('Andet', other.map(line)),
       group('Driller et login?', [row({ icon: 'link', title: 'Siden kom ikke frem efter login', sub: 'Indsæt adressen her, så klarer hubben resten', run: finishLogin })]),
     ]);
+  }
+  async function changed() {
+    await loadAccounts();
+    await window.__loadCatalog?.().catch(() => {});
+    window.dispatchEvent(new CustomEvent('aihub-accounts')); // fjernet eller hentet tilbage
+  }
+  // Pladsen kommer først på listen, når der er logget ind på den.
+  window.__addAccount = async (family) => window.__loginAccount((await api('/api/accounts', { provider: family })).id);
+  function addAccount() {
+    const sheet = ui.sheet({
+      title: 'Tilføj konto', body: el('div', '', note('Hvor har du kontoen? Du kan godt have flere hos den samme.'),
+        ui.list(...[['claude', 'Claude', '#d97757', 'Din konto fra claude.ai'], ['codex', 'ChatGPT', '#10a37f', 'Din konto fra chatgpt.com'], ['agy', 'Gemini', '#6a9bcc', 'Din Google-konto']]
+          .map(([id, title, color, sub]) => row({ color, title, sub, run: async () => { sheet.close(); await window.__addAccount(id); } })))),
+    });
+  }
+  function removeAccount(a) {
+    const name = ui.shortAgent(a.name);
+    ui.ask({
+      title: `Fjern ${name}?`, yes: 'Fjern', danger: true,
+      text: 'Kontoen forsvinder fra lister, menuer, forbrug og nye samtaler. Dine gamle samtaler bliver, og selve kontoen hos udbyderen sker der ikke noget med. Hubben gemmer loginnet, så du kan hente kontoen tilbage her på siden.',
+      submit: async () => { await api(`/api/accounts/${a.id}`, null, 'DELETE'); await changed(); ui.toast(`${name} er fjernet.`); },
+    });
+  }
+  async function bringBack(a) {
+    await api(`/api/accounts/${a.id}/restore`, {});
+    await changed();
+    ui.toast(`${ui.shortAgent(a.name)} er tilbage.`);
   }
   // Loginnet kører i en terminal på hubben, men man ser kun det, man skal bruge: siden, der skal åbnes, og feltet til koden.
   const AGENT = { claude: ['Claude', 'Siden viser en kode til sidst. Kopiér den, og indsæt den her.'],
@@ -160,11 +192,12 @@
   };
   window.addEventListener('aihub-account', () => loadAccounts().catch(() => {}));
   function openAccount(a) {
-    if (!a.logged_in) return window.__loginAccount(a.id);
+    if (!a.logged_in && a.id === 'gh') return window.__loginAccount(a.id);
     const sheet = ui.sheet({
-      title: ui.shortAgent(a.name), foot: ui.button('Log ind igen eller skift konto', async () => { sheet.close(); await window.__loginAccount(a.id); }, { cls: 'lead full' }),
-      body: el('div', '', note('Kontoen er logget ind og klar til brug.'), /@|Logged in/.test(a.detail) ? note(a.detail, 'soft') : null,
-        a.own_name !== undefined && ui.list(ui.row({ icon: 'edit', title: 'Navn', value: a.own_name || 'Intet', run: () => { sheet.close(); nameAccount(a); } }))),
+      title: ui.shortAgent(a.name), foot: ui.button(a.logged_in ? 'Log ind igen' : 'Log ind', async () => { sheet.close(); await window.__loginAccount(a.id); }, { cls: 'lead full' }),
+      body: el('div', '', note(!a.logged_in ? 'Kontoen er ikke logget ind lige nu.' : a.who ? `Logget ind som ${a.who}.` : 'Kontoen er logget ind og klar til brug.'), /@|Logged in/.test(a.detail) ? note(a.detail, 'soft') : null,
+        a.own_name !== undefined && ui.list(ui.row({ icon: 'edit', title: 'Navn', value: a.own_name || 'Intet', run: () => { sheet.close(); nameAccount(a); } }),
+          ui.row({ icon: 'trash', title: 'Fjern', danger: true, run: () => { sheet.close(); removeAccount(a); } }))),
     });
   }
   function nameAccount(a) {

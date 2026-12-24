@@ -14,7 +14,7 @@ from typing import Any
 from urllib.parse import unquote
 
 from app import changes as file_changes
-from app import account_names, branch, flow, handover, media, plain_text, sources, spoerg
+from app import account_names, accounts, branch, flow, handover, media, plain_text, sources, spoerg
 from app.chat_manager import CHATS_DIR, _save_chat, load_chat
 
 HOME = Path(os.environ.get("HOME", "/home/aihub"))
@@ -209,7 +209,7 @@ def _scan_codex_dir(base_dir: Path, provider_id: str, label: str, color: str, ma
             "cwd": cwd,
             "updated_at": int(mtime),
             "source_path": str(fpath),
-            "project_prefix": "gpt" if provider_id == "codex" else "gpt2",
+            "project_prefix": accounts.codex_tag(provider_id),
             # Arkiverede samtaler og hjælpeagenter vises heller ikke i GPT-appen.
             "visible": has_user and not th.get("archived") and "subagent" not in source and "archived_sessions" not in fpath.parts,
             # Kørsler startet fra en kommandolinje (også hubbens egne) hentes ikke ind som nye samtaler.
@@ -218,8 +218,8 @@ def _scan_codex_dir(base_dir: Path, provider_id: str, label: str, color: str, ma
     return items
 
 
-def _agy_first_line(cid: str) -> str:
-    path = HOME / ".gemini" / "antigravity-cli" / "brain" / cid / ".system_generated" / "logs" / "transcript.jsonl"
+def _agy_first_line(cid: str, base: Path) -> str:
+    path = base / "brain" / cid / ".system_generated" / "logs" / "transcript.jsonl"
     head = _head_cache.get(str(path))
     if head is None:
         try:
@@ -234,8 +234,8 @@ def _agy_first_line(cid: str) -> str:
     return head["title"]
 
 
-def _scan_agy_conversations() -> list[dict[str, Any]]:
-    db_path = HOME / ".gemini" / "antigravity-cli" / "conversation_summaries.db"
+def _scan_agy_conversations(provider_id: str, base: Path, label: str, color: str) -> list[dict[str, Any]]:
+    db_path = base / "conversation_summaries.db"
     if not db_path.exists():
         return []
     items: list[dict[str, Any]] = []
@@ -269,12 +269,12 @@ def _scan_agy_conversations() -> list[dict[str, Any]]:
                 if Path(cand).is_dir():
                     cwd = cand
         items.append({
-            "uid": f"agy:{cid}",
+            "uid": f"{provider_id}:{cid}",
             "external_id": str(cid),
-            "provider": "agy",
-            "provider_label": "Antigravity (agy)",
-            "color": "#60a5fa",
-            "title": (title or "").strip() or sources.clean_title(preview or "") or _agy_first_line(str(cid)) or f"Antigravity samtale ({str(cid)[:8]})",
+            "provider": provider_id,
+            "provider_label": label,
+            "color": color,
+            "title": (title or "").strip() or sources.clean_title(preview or "") or _agy_first_line(str(cid), base) or f"Antigravity samtale ({str(cid)[:8]})",
             "project_key": f"google:{project_id}" if project_id else "",
             # Agenters egne prøvekørsler i Claudes midlertidige mapper er ikke brugerens samtaler.
             "visible": "file:///tmp/claude-" not in str(ws_uris),
@@ -282,7 +282,7 @@ def _scan_agy_conversations() -> list[dict[str, Any]]:
             "cwd": cwd,
             "updated_at": ts,
             "step_count": int(step_count or 0),
-            "source_path": str(HOME / ".gemini" / "antigravity-cli" / "brain" / str(cid) / ".system_generated" / "logs" / "transcript.jsonl"),
+            "source_path": str(base / "brain" / str(cid) / ".system_generated" / "logs" / "transcript.jsonl"),
         })
     return items
 
@@ -294,11 +294,15 @@ def get_history_index(force_refresh: bool = False) -> list[dict[str, Any]]:
         return _INDEX_CACHE[1]
 
     all_items: list[dict[str, Any]] = []
-    all_items.extend(_scan_agy_conversations())
-    all_items.extend(_scan_claude_dir(HOME / ".claude", "claude-primary", account_names.full("Claude", "claude-primary"), "#d97757"))
-    all_items.extend(_scan_claude_dir(HOME / ".claude-secondary", "claude-secondary", account_names.full("Claude", "claude-secondary"), "#c084fc", max_files=150))
-    all_items.extend(_scan_codex_dir(HOME / ".codex", "codex", account_names.full("Codex / GPT", "codex"), "#10a37f"))
-    all_items.extend(_scan_codex_dir(HOME / ".codex-secondary", "codex-2", account_names.full("Codex / GPT", "codex-2"), "#14b8a6", max_files=100))
+    for acc in accounts.everyone():
+        pid, first = acc["id"], bool(acc.get("base"))
+        base, label = accounts.home(pid), account_names.full({"claude": "Claude", "codex": "Codex / GPT", "agy": "Antigravity (agy)"}[acc["family"]], pid)
+        if accounts.is_claude(pid):
+            all_items.extend(_scan_claude_dir(base, pid, label, accounts.color(pid), max_files=350 if first else 150))
+        elif acc["family"] == "codex":
+            all_items.extend(_scan_codex_dir(base, pid, label, accounts.color(pid), max_files=200 if first else 100))
+        else:
+            all_items.extend(_scan_agy_conversations(pid, base / "antigravity-cli", label, accounts.color(pid)))
 
     projects = sources.source_projects()
     for it in all_items:
@@ -313,11 +317,6 @@ def query_history(source: str = "all", q: str = "", limit: int = 80, refresh: bo
     items = get_history_index(force_refresh=refresh)
     counts: dict[str, int] = {
         "all": len(items),
-        "claude-primary": 0,
-        "claude-secondary": 0,
-        "codex": 0,
-        "codex-2": 0,
-        "agy": 0,
     }
     for it in items:
         p = it["provider"]
@@ -404,10 +403,10 @@ def followed(chat: dict[str, Any], fresh: list[dict[str, Any]], src: Path | None
     new = [m for m in fresh if m.get("role") == "assistant" and m.get("provider") == provider and (m.get("created_at") or 0) > after]
     if not new:
         return {}
-    if provider.startswith("codex"):
+    if accounts.is_codex(provider):
         return _codex_setup(src) if src else {}
     model = str(new[-1].get("model") or "")
-    return {**({"model": model} if model and not model.startswith("<") else {}), **(_ultracode_there(chat, src) if provider.startswith("claude") else {})}
+    return {**({"model": model} if model and not model.startswith("<") else {}), **(_ultracode_there(chat, src) if accounts.is_claude(provider) else {})}
 _MSG_CHARS = 100_000
 _MSG_MAX_BYTES = 96_000_000
 _msg_cache: dict[tuple[str, str], dict[str, Any]] = {}
@@ -474,7 +473,7 @@ def _cap(text: str) -> str:
 
 def _parse_messages(provider: str, lines: list[str], item: dict[str, Any]) -> list[dict[str, Any]]:
     msgs: list[dict[str, Any]] = []
-    if provider in ("claude-primary", "claude-secondary"):
+    if accounts.is_claude(provider):
         for line in lines:
             if not line.strip():
                 continue
@@ -517,7 +516,7 @@ def _parse_messages(provider: str, lines: list[str], item: dict[str, Any]) -> li
                         "created_at": _event_time(ev, item["updated_at"]),
                     })
 
-    elif provider in ("codex", "codex-2"):
+    elif accounts.is_codex(provider):
         for line in lines:
             if not line.strip():
                 continue
@@ -560,7 +559,7 @@ def _parse_messages(provider: str, lines: list[str], item: dict[str, Any]) -> li
                             "created_at": _event_time(ev, item["updated_at"]),
                         })
 
-    elif provider == "agy":
+    elif accounts.is_agy(provider):
         edits: dict[str, Any] = {}
         for line in lines:
             if not line.strip():
@@ -599,12 +598,12 @@ def _parse_messages(provider: str, lines: list[str], item: dict[str, Any]) -> li
                     "id": secrets.token_hex(4),
                     "role": "user",
                     "content": _cap(txt),
-                    "provider": "agy",
+                    "provider": provider,
                     "model": "",
                     "created_at": _event_time(ev, item["updated_at"]),
                 })
             elif etype == "PLANNER_RESPONSE":
-                about = {"provider": "agy", "model": str(ev.get("model") or ""), "created_at": _event_time(ev, item["updated_at"])}
+                about = {"provider": provider, "model": str(ev.get("model") or ""), "created_at": _event_time(ev, item["updated_at"])}
                 if txt:
                     msgs.append({"id": secrets.token_hex(4), "role": "assistant", "content": _cap(txt), **about})
                 if work:
@@ -639,10 +638,10 @@ def _find_existing_imported_chat(uid: str) -> dict[str, Any] | None:
 def _resolve_source_file(chat: dict[str, Any]) -> tuple[str, Path] | None:
     """Finder den live kildefil på disk for en importeret eller CLI-tilknyttet chat."""
     uid = chat.get("imported_uid") or ""
-    if uid.startswith("agy:"):
-        cid = uid.split(":", 1)[1]
-        p = HOME / ".gemini" / "antigravity-cli" / "brain" / cid / ".system_generated" / "logs" / "transcript.jsonl"
-        return ("agy", p) if p.exists() else None
+    if accounts.is_agy(uid.split(":", 1)[0]):
+        pid, _, cid = uid.partition(":")
+        p = accounts.home(pid) / "antigravity-cli" / "brain" / cid / ".system_generated" / "logs" / "transcript.jsonl"
+        return (pid, p) if p.exists() else None
 
     src_path = chat.get("source_path")
     if src_path:
@@ -652,10 +651,11 @@ def _resolve_source_file(chat: dict[str, Any]) -> tuple[str, Path] | None:
             return (uid.split(":", 1)[0] or chat.get("provider") or "claude-primary", p)
 
     ps = chat.get("provider_sessions") or {}
-    if ps.get("agy"):
-        p = HOME / ".gemini" / "antigravity-cli" / "brain" / ps["agy"] / ".system_generated" / "logs" / "transcript.jsonl"
-        if p.exists():
-            return ("agy", p)
+    for pid in accounts.ids("agy"):
+        if ps.get(pid):
+            p = accounts.home(pid) / "antigravity-cli" / "brain" / ps[pid] / ".system_generated" / "logs" / "transcript.jsonl"
+            if p.exists():
+                return (pid, p)
     return None
 
 
@@ -851,7 +851,7 @@ def auto_sync_latest_to_chats(limit: int = 300) -> dict[str, int]:
                 if uid in hidden_uids or not it.get("visible", True) or not it.get("auto_import", True):
                     continue
                 # Den anden Claude-konto er kun historik, så herfra hentes ikke mere end de nyeste.
-                if count[provider] > (20 if provider == "claude-secondary" else limit):
+                if count[provider] > (limit if accounts.key(provider) == "claude-primary" or not accounts.is_claude(provider) else 20):
                     continue
                 if provider in active and (now - int(it.get("updated_at") or 0)) < 30:
                     continue

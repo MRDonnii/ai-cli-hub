@@ -98,6 +98,7 @@ def sync_skills_to_clis(items: list[dict[str, Any]] | None = None) -> dict[str, 
         HOME / ".codex" / "skills",
         HOME / ".gemini" / "config" / "skills",
     ]
+    # Konti, der er tilføjet, peger på de samme mapper (se accounts.prepare).
     counts: dict[str, int] = {}
     for base in targets:
         try:

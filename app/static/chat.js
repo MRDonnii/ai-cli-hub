@@ -245,13 +245,19 @@
 
   const online = () => chatState.catalog.providers.filter((p) => p.id !== 'auto' && p.connected);
   // Hvem en ny samtale skal bruge: den valgte, når den er logget ind. Er kun én af agenterne logget ind, bliver det den.
-  function agentFor(id) {
-    const on = online(), one = new Set(on.map((p) => familyOf(p.id))).size === 1;
+  function agentFor(wanted) {
+    const id = standIn(wanted, false), on = online(), one = new Set(on.map((p) => familyOf(p.id))).size === 1;
     if (!on.length || on.some((p) => p.id === id)) return id;
     if (one && (id !== 'auto' || !savedPick())) return on[0].id;
     return 'auto';
   }
   window.__agentFor = agentFor;
+  // Er kontoen fjernet, svarer en anden konto hos den samme, og ellers den, en ny samtale ville bruge.
+  function standIn(id, ask = true) {
+    if (!chatState.catalog.providers.find((p) => p.id === id)?.hidden) return id;
+    return online().find((p) => familyOf(p.id) === familyOf(id))?.id || (ask ? agentFor('auto') : 'auto');
+  }
+  window.__standIn = standIn;
   const canAnswer = () => {
     const p = chatState.catalog.providers.find((x) => x.id === $('chat-provider').value);
     return !p || (p.id === 'auto' ? online().length > 0 : p.connected !== false);
@@ -415,10 +421,10 @@
     const mSel = $('chat-model');
     if (!pSel || !mSel || !chatState.catalog.providers.length) return;
 
-    pSel.innerHTML = chatState.catalog.providers.map((p) =>
+    pSel.innerHTML = chatState.catalog.providers.filter((p) => !p.hidden).map((p) =>
       `<option value="${esc(p.id)}">${esc(providerName(p))}</option>`
     ).join('');
-    const prov = providerInfo(selectedProvider || pSel.value);
+    const prov = providerInfo(standIn(selectedProvider || pSel.value));
     pSel.value = prov.id;
 
     const norm = normalizeSavedModelAndEffort(prov, selectedModel, selectedEffort);
@@ -463,6 +469,7 @@
     populateModelSelectors(chatState.activeChat?.messages?.length ? picked.provider : agentFor(picked.provider || 'auto'), picked.model, picked.effort);
     renderProviderPills();
     renderChatThreads(); // filteret kan være sat tilbage til Alle
+    window.dispatchEvent(new CustomEvent('aihub-catalog'));
     // Serveren er ved at hente nye lister. Tag dem med, når de er klar.
     if (chatState.catalog.refreshing && !refresh) {
       clearTimeout(catalogTimer);
@@ -526,11 +533,8 @@
   }
 
   function shortProvTag(provId) {
-    if (provId === 'claude-primary') return { label: 'Claude', color: '#d97757' };
-    if (provId === 'claude-secondary') return { label: 'Claude 2', color: '#c084fc' };
-    if (provId === 'codex') return { label: 'GPT', color: '#10a37f' };
-    if (provId === 'codex-2') return { label: 'GPT 2', color: '#14b8a6' };
-    if (provId === 'agy') return { label: 'Agy', color: '#6a9bcc' };
+    const p = chatState.catalog.providers.find((x) => x.id === provId), base = { claude: 'Claude', codex: 'GPT', agy: 'Agy' }[familyOf(provId)];
+    if (base) return { label: p?.number > 1 ? `${base} ${p.number}` : base, color: provId === 'agy' ? '#6a9bcc' : p?.color || { claude: '#d97757', codex: '#10a37f', agy: '#6a9bcc' }[familyOf(provId)] };
     if (provId === 'ollama') return { label: 'Ollama', color: '#a19e94' };
     return { label: provId || 'AI', color: '#a19e94' };
   }
@@ -538,7 +542,7 @@
   function renderThreadItem(c) {
     const p = providerInfo(c.by);
     const tag = shortProvTag(c.by);
-    if (c.surface === 'chat') tag.label = `${tag.label === 'Agy' ? 'Gemini' : tag.label} · chat`;
+    if (c.surface === 'chat') tag.label = `${tag.label.replace('Agy', 'Gemini')} · chat`;
     const isUnread = chatState.unreadChatIds.has(c.id) && c.id !== chatState.activeChatId;
     const isRun = !!c.running || isChatBusy(c.id) || c.behind > 0;
     const qLen = queueLength(c);

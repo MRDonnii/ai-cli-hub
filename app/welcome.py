@@ -15,13 +15,14 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from app import accounts
 from app.auth import get_current_user
-from app.chat_manager import CHATS_DIR, provider_connected
+from app.chat_manager import CHATS_DIR, provider_connected, rebuild_catalog
 from app.cli_manager import HOME, _find_bin, get_accounts_status
 from app.session_manager import PREFIX, create_session, kill_session, list_sessions
+from app.usage_manager import forget as forget_usage
 
 FILE = Path(os.environ.get("AI_HUB_DATA_DIR", "/data")) / "welcome.json"
-AGENTS = ("claude-primary", "claude-secondary", "codex", "codex-2", "agy", "ollama")
 # En ny hub har ikke programmerne endnu. De hentes hos dem, der laver dem, første gang man logger ind.
 INSTALL = {
     "claude": "curl -fsSL https://claude.ai/install.sh | bash",
@@ -52,7 +53,7 @@ def status() -> dict[str, Any]:
         saved = json.loads(FILE.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         saved = {}
-    if not saved and (any(map(provider_connected, AGENTS)) or any(CHATS_DIR.glob("*.json"))):
+    if not saved and (any(map(provider_connected, [*(a["id"] for a in accounts.everyone()), "ollama"])) or any(CHATS_DIR.glob("*.json"))):
         saved = {"state": "done"}
         _save("done")
     return {"welcome": saved.get("state") != "done", "welcome_step": saved.get("step", "")}
@@ -77,7 +78,7 @@ class CodeBody(BaseModel):
 
 
 def _account(account_id: str) -> dict[str, Any]:
-    acc = next((a for a in get_accounts_status(github=account_id == "gh") if a["id"] == account_id), None)
+    acc = next((a for a in get_accounts_status(github=account_id == "gh") if a["id"] == account_id and not a.get("removed")), None)
     if not acc:
         raise HTTPException(status_code=404, detail="Ukendt konto")
     return acc
@@ -129,9 +130,14 @@ def api_login_state(account_id: str, sid: str, _user: str = Depends(get_current_
     links = re.findall(r"https://[^\s\"'<>]+", text)
     # Installationen skriver også adresser. Kun en login-adresse har et langt spørgsmål bagpå.
     link = next((u for u in reversed(links) if "?" in u and len(u) > 60), "")
+    ready = bool(acc["logged_in"] and (acc["updated_at"] or 0) >= session["created_at"])
+    if ready:  # så står kontoen på listerne, når siden henter dem om lidt
+        accounts.remember()
+        forget_usage()
+        rebuild_catalog()
     return {
         "link": link,
-        "ready": bool(acc["logged_in"] and (acc["updated_at"] or 0) >= session["created_at"]),
+        "ready": ready,
         "ended": ended,
         "installing": not link and not ended and "Henter programmet" in text,
     }

@@ -3,17 +3,19 @@
   const ui = window.__ui;
   const { $, api, el, note, row, phone } = ui;
   const root = document.documentElement;
-  const AGENTS = [['claude-primary', 'Claude', '#d97757', 'Din konto fra claude.ai'], ['codex-1', 'ChatGPT', '#10a37f', 'Din konto fra chatgpt.com'], ['agy', 'Gemini', '#6a9bcc', 'Din Google-konto']];
+  const AGENTS = [['claude', 'Claude', '#d97757', 'Din konto fra claude.ai'], ['codex', 'ChatGPT', '#10a37f', 'Din konto fra chatgpt.com'], ['agy', 'Gemini', '#6a9bcc', 'Din Google-konto']];
   const chats = () => window.__chatState?.chats || [];
   const online = () => (window.__chatState?.catalog?.providers || []).filter((p) => p.id !== 'auto' && p.connected);
   const onHomeScreen = () => navigator.standalone === true || matchMedia('(display-mode:standalone)').matches || /Electron/i.test(navigator.userAgent);
   const accounts = async () => (await api('/api/accounts')).accounts || [];
 
+  const mine = (state, family) => state.filter((a) => a.cli === family && a.listed);
+  const isIn = (state, family) => mine(state, family).some((a) => a.logged_in);
   // De tre agenter som rækker. En, der er klar, får et flueben.
   function agentList(state) {
     return ui.list(...AGENTS.map(([id, name, color, sub]) => {
-      const ok = state.find((a) => a.id === id)?.logged_in;
-      const r = row({ color, title: name, sub: ok ? 'Klar til brug' : sub, value: ok ? ' ' : 'Log ind', arrow: false, run: ok ? undefined : () => window.__loginAccount(id) });
+      const ok = isIn(state, id), had = mine(state, id)[0];
+      const r = row({ color, title: name, sub: ok ? 'Klar til brug' : sub, value: ok ? ' ' : 'Log ind', arrow: false, run: ok ? undefined : () => (had ? window.__loginAccount(had.id) : window.__addAccount(id)) });
       if (ok) r.querySelector('.u-v').replaceChildren(ui.icon('check'));
       r.classList.toggle('wl-ok', Boolean(ok));
       return r;
@@ -103,7 +105,7 @@
     const go = ui.button('Gør det senere', next, { cls: 'full' });
     const paint = async () => {
       const state = await accounts();
-      const ready = AGENTS.some(([id]) => state.find((a) => a.id === id)?.logged_in);
+      const ready = AGENTS.some(([id]) => isIn(state, id));
       ui.draw(box, state.map((a) => [a.id, a.logged_in]), () => agentList(state));
       go.lastChild.textContent = ready ? 'Fortsæt' : 'Gør det senere';
       go.classList.toggle('lead', ready);
@@ -255,7 +257,7 @@
   }
   // Listen over samtaler tegnes om, hver gang samtaler eller agenter er hentet
   new MutationObserver(() => { loaded = true; paintHome(); }).observe($('chat-thread-list'), { childList: true });
-  window.addEventListener('aihub-account', paintHome);
+  for (const name of ['aihub-account', 'aihub-accounts', 'aihub-catalog']) window.addEventListener(name, paintHome);
   const begin = () => { if (window.__me?.welcome) welcome(window.__me); };
   window.addEventListener('aihub-login', begin);
   begin();

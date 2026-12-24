@@ -151,6 +151,7 @@
   $('dash-box').append(serverBox, el('div', ''), termBox, el('div', ''), netBox);
   $('dash-box').children[1].id = 'dash-usage';
   $('dash-box').children[3].id = 'dash-clis';
+  for (const name of ['aihub-account', 'aihub-accounts']) window.addEventListener(name, () => loadSystem().catch(() => {}));
   async function loadSystem() {
     const sys = await api('/api/system');
     state.presets = sys.presets || {};
@@ -191,7 +192,7 @@
     const start = (preset) => async () => { me.close(); await window.__openProj(preset, p.path); };
     const me = ui.sheet({ title: p.name, body: el('div', '',
       group('Åbn i terminal med', [
-        ...[['claude-primary', 'Claude'], ['codex', 'ChatGPT'], ['agy', 'Gemini']].map(([id, name]) => row({ icon: 'terminal', title: name, run: start(id) })),
+        ...Object.entries(state.presets).filter(([id]) => id !== 'bash').map(([id, p]) => [id, ui.shortAgent(p.label)]).map(([id, name]) => row({ icon: 'terminal', title: name, run: start(id) })),
         row({ icon: 'terminal', title: 'Kun kommandolinjen', run: start('bash') }),
       ], `${ui.place(p.path)}${p.is_git ? ' · gemmer historik med git' : ''}`)) });
   }
@@ -233,7 +234,7 @@
 
   function newTerminal() {
     const names = Object.entries(state.presets).map(([id, p]) => [id, id === 'bash' ? 'Kun kommandolinjen' : ui.shortAgent(p.label)]);
-    const preset = ui.select('Program', names.length ? names : [['claude-primary', 'Claude'], ['codex', 'ChatGPT'], ['agy', 'Gemini'], ['bash', 'Kun kommandolinjen']]);
+    const preset = ui.select('Program', names.length ? names : [['bash', 'Kun kommandolinjen']]);
     const cwd = ui.select('Mappe', [...$('ql-project').options].map((o) => [o.value, o.textContent.replace(/^\[([^\]]*)\]\s*/, '')]));
     const title = ui.field('Navn (må gerne være tomt)', { placeholder: 'F.eks. Rettelser', autocapitalize: 'sentences' });
     ui.form({ title: 'Ny terminal', submitText: 'Start', fields: [preset.box, cwd.box, title.box], submit: () => startSession({ preset: preset.value, cwd: cwd.value, title: title.value.trim() || null }) });

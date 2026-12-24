@@ -14,12 +14,11 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from app import rc_manager
+from app import accounts, rc_manager
 from app.rc_manager import HOME
 
 log = logging.getLogger(__name__)
 PROJECTS_DIR = HOME / "projects"
-_CODEX_HOMES = ((HOME / ".codex", "gpt"), (HOME / ".codex-secondary", "gpt2"))
 
 
 def clean_name(name: str) -> str:
@@ -50,7 +49,7 @@ def _known(prefix: str, name: str, folder: str) -> str | None:
 
 
 def _in_claude(name: str, folder: str) -> str | None:
-    if not shutil.which("claude") or not (HOME / ".claude" / ".credentials.json").is_file():
+    if not shutil.which("claude") or not accounts.logged_in("claude-primary"):
         return None
     if key := _known("claude", name, folder):
         return key
@@ -137,8 +136,9 @@ def _in_codex(name: str, folder: str) -> list[str]:
     keys = []
     if not shutil.which("codex"):
         return keys
-    for home, tag in _CODEX_HOMES:
-        if not (home / "auth.json").is_file():
+    for acc in accounts.listed("codex"):
+        home, tag = accounts.home(acc["id"]), accounts.codex_tag(acc["id"])
+        if not accounts.logged_in(acc["id"]):
             continue
         try:
             key = _known(tag, name, folder)

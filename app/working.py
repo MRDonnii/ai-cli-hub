@@ -17,7 +17,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from app import claude_live, flow, handover, resume, spoerg
+from app import accounts, claude_live, flow, handover, resume, spoerg
 from app.auth import get_current_user
 from app.chat_manager import _ACTIVE_RUNS, RUN_HELPERS, cancel_and_wait, is_running, list_chats, list_row, load_chat, run_line
 
@@ -169,7 +169,7 @@ def _build() -> list[dict[str, Any]]:
         if row.get("sync_hidden") or _hub_started(int(there.get("pid") or 0)):
             continue
         name = there.get("name") if there.get("nameSource") not in (None, "derived") else ""
-        account = "claude-secondary" if str(there.get("config")).endswith("-secondary") else "claude-primary"
+        account = next((a for a in (x["id"] for x in accounts.everyone() if accounts.is_claude(x["id"])) if str(accounts.home(a)) == str(there.get("config"))), "claude-primary")
         out.append({"id": "" if row.get("deleted") else row.get("id", ""), "key": sid, "title": row.get("title") or str(name or Path(str(there.get("cwd") or "")).name or "Claude"), "provider": account,
                     "agents": [_outside(sid, there, account)], "queued": 0, "next": None, "outside": True, "stop": False})
     out.sort(key=lambda c: (not c["agents"], -min((a.get("since") or 0 for a in c["agents"] if not a.get("wait")), default=0), c["id"]))

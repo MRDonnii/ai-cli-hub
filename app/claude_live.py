@@ -14,12 +14,12 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from app import handover, spoerg
+from app import accounts, handover, spoerg
 from app.helpers import Helpers
 
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
 SETTINGS_FILE = DATA_DIR / "app_sync.json"
-ACCOUNTS = ("claude-primary", "claude-secondary")
+FIRST = "claude-primary"
 MAX_OPEN = 4  # de nyeste samtaler holdes åbne. Hver fylder 50-100 MB
 KEEP_S = 24 * 3600
 SETTLE_S = 8  # så længe må Claude være om at gå i gang med en besked, der kom, mens den svarede
@@ -74,7 +74,7 @@ def file_end(chat: dict[str, Any]) -> int:
     """Hvor langt samtalens fil er nået nu. Det, der står før, er allerede i hubben."""
     from app.chat_manager import _claude_env
 
-    account = chat["app"].get("account") or ACCOUNTS[0]
+    account = chat["app"].get("account") or FIRST
     key = "chat_sessions" if chat.get("last_surface") == "chat" else "provider_sessions"
     return _size(_transcript(_config(_claude_env(account, dict(os.environ))), (chat.get(key) or {}).get(account) or ""))
 
@@ -119,7 +119,7 @@ def working_elsewhere() -> dict[str, dict[str, Any]]:
     found: dict[str, dict[str, Any]] = {}
     own = {live.proc.pid for live in list(_live.values()) if live.proc}
     seen: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
-    for config in (Path.home() / ".claude", Path.home() / ".claude-secondary"):
+    for config in accounts.homes("claude"):
         for f in (config / "sessions").glob("*.json"):
             try:  # der ligger tit flere hundrede. Kun de ændrede læses igen
                 st, key = f.stat(), str(f)
@@ -636,7 +636,7 @@ def fetch_inserted(chat_id: str, path: Path | None, start: int, end: int, uids: 
         chat = load_chat(chat_id)
         if not chat or chat.get("imported_uid"):  # samtaler fra appen hentes af den almindelige synkronisering
             return
-        account = (chat.get("app") or {}).get("account") or ACCOUNTS[0]
+        account = (chat.get("app") or {}).get("account") or FIRST
         fresh = [m for m in _parse_messages(account, lines, {"updated_at": int(time.time())}) if m["role"] == "user"]
         if fresh:
             save_changes(chat_id, {"messages": [*chat["messages"], *fresh], "updated_at": int(time.time())})
@@ -655,7 +655,7 @@ def fetch_new(chat_id: str, path: Path | None, offset: int | None) -> int | None
         if not chat or chat.get("imported_uid"):  # samtaler fra appen hentes af den almindelige synkronisering
             return _size(path)
         lines, end = _read_from(path, offset)
-        account = (chat.get("app") or {}).get("account") or ACCOUNTS[0]
+        account = (chat.get("app") or {}).get("account") or FIRST
         fresh = _merge(fold(_parse_messages(account, lines, {"updated_at": int(time.time())})))
         if fresh:
             save_changes(chat_id, {**followed(chat, fresh, path), "messages": [*chat["messages"], *fresh], "updated_at": int(time.time()), "app_offset": end})
@@ -904,6 +904,17 @@ async def forget(chat_id: str) -> None:
         await live.close(force=not live.idle.is_set())
 
 
+async def leave(account: str) -> bool:
+    """Kontoen skal fjernes. Lukker de samtaler, der bare står åbne, og siger, om en af dem stadig arbejder."""
+    mine = [live for live in list(_live.values()) if live.account == account]
+    if any(live.at_work() for live in mine):
+        return True
+    for live in mine:
+        live.how = None
+        await live.close(force=False)
+    return False
+
+
 async def close_idle() -> None:
     """Lukker dem, der ikke er midt i et svar. Resten lukker selv, når de er færdige."""
     for live in list(_live.values()):
@@ -945,7 +956,7 @@ async def _tend() -> None:
         app = (chat or {}).get("app") or {}
         key = "chat_sessions" if (chat or {}).get("last_surface") == "chat" else "provider_sessions"
         sid = ((chat or {}).get(key) or {}).get(app.get("account"))
-        if not sid or not app.get("args") or not Path(app.get("cwd") or "/-").is_dir():
+        if not sid or accounts.gone(app["account"]) or not app.get("args") or not Path(app.get("cwd") or "/-").is_dir():
             continue
         env = _claude_env(app["account"], {**os.environ, "TERM": "xterm-256color"})
         live = _Live(cid, app["account"], [*app["args"], *spoerg.live_flags(app["args"])], app["cwd"], env, sid)
@@ -956,8 +967,8 @@ async def _tend() -> None:
         if live.offset == 0 and (chat or {}).get("app_new") != sid:  # 0 betyder kun "hent det hele" efter /clear
             live.offset = None
         live.moved(await asyncio.to_thread(fetch_new, cid, path, live.offset))
-        if cid in _live or cid not in {c["id"] for c in await asyncio.to_thread(_recent)}:
-            continue  # der er lige skrevet i den
+        if cid in _live or cid not in {c["id"] for c in await asyncio.to_thread(_recent)} or accounts.gone(app["account"]):
+            continue  # der er lige skrevet i den, eller kontoen er lige fjernet
         many = choice("", "", "large")[1]
         live.args = [_find_bin("claude"), *(many if a == _OLD_ULTRACODE else a for a in live.args[1:])]
         _live[cid] = live

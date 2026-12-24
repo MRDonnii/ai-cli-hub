@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from app import handover
+from app import accounts, handover
 
 HOME = Path(os.environ.get("HOME", "/home/aihub"))
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
@@ -89,22 +89,21 @@ def _discover_services() -> list[dict[str, Any]]:
             raw_name = env_data.get("RC_NAME", env_file.stem)
             rc_name = f"{raw_name} · AI CLI Hub" if "AI CLI Hub" not in raw_name else raw_name
             sid = env_file.stem
-            unset = "CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN"
-            if rc_account == "secondary":
-                account_env = f"unset {unset}; export CLAUDE_CONFIG_DIR={shlex.quote(str(HOME / '.claude-secondary'))}; "
-            else:
-                account_env = f"unset CLAUDE_CONFIG_DIR {unset}; "
-            cmd = (
-                f"{account_env}cd {shlex.quote(rc_dir)} && exec claude remote-control"
+            hub_account = "claude-secondary" if rc_account == "secondary" else "claude-primary"
+            if (accounts.get(hub_account) or {}).get("removed"):
+                continue
+            cmd = accounts.shell(hub_account, (
+                f"cd {shlex.quote(rc_dir)} && exec claude remote-control"
                 f" --name {shlex.quote(rc_name)} --remote-control-session-name-prefix {shlex.quote(raw_name)}"
                 # Uden valget her spørger Claude i git-mapper, og så kommer agenten aldrig på.
                 " --spawn same-dir"
-            )
+            ))
             services.append({
                 "id": f"claude-{sid}",
                 "kind": "claude-rc",
                 "name": rc_name,
                 "account": rc_account,
+                "hub_account": hub_account,
                 "cwd": rc_dir,
                 "cmd": cmd,
             })
@@ -314,6 +313,7 @@ def list_rc_services() -> list[dict[str, Any]]:
             "kind": svc["kind"],
             "name": svc["name"],
             "account": svc["account"],
+            "hub_account": svc.get("hub_account") or "agy",
             "cwd": svc["cwd"],
             "running": is_up,
             "installed": _is_installed(svc),

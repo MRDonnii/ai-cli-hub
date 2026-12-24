@@ -10,12 +10,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
-from app import plain_text
+from app import accounts, plain_text
 
 HOME = Path(os.environ.get("HOME", "/home/aihub"))
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
 CLAUDE_RC_DIR = HOME / ".config" / "claude-rc"
-CLAUDE_DIRS = (HOME / ".claude", HOME / ".claude-secondary")
 AGY_DIR = HOME / ".gemini" / "antigravity-cli"
 AGY_PROJECTS_DIR = HOME / ".gemini" / "config" / "projects"
 TITLES_FILE = DATA_DIR / "claude_titles.json"
@@ -82,7 +81,7 @@ def claude_titles() -> dict[str, str]:
         titles: dict[str, str] = dict(state.get("titles") or {})
         known: dict[str, str] = dict(state.get("known") or {})
         before = json.dumps([links, titles], sort_keys=True)
-        for base in CLAUDE_DIRS:
+        for base in accounts.homes("claude"):
             for f in (base / "sessions").glob("*.json"):
                 try:
                     mt = f.stat().st_mtime
@@ -194,7 +193,7 @@ def source_projects() -> list[dict[str, Any]]:
             continue
         name = re.sub(r"\s*\([^()]*\)\s*$", "", env.get("RC_NAME", f.stem).split("·")[0]).strip()
         found.append({"key": f"claude:{f.stem}", "name": name, "roots": [env.get("RC_DIR", "")]})
-    for base, tag in ((HOME / ".codex", "gpt"), (HOME / ".codex-secondary", "gpt2")):
+    for base, tag in accounts.codex_tags():
         dbs = sorted(base.glob("state_*.sqlite"), key=lambda p: p.stat().st_mtime, reverse=True)
         if not dbs:
             continue

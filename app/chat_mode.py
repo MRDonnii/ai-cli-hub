@@ -12,9 +12,11 @@ import time
 from pathlib import Path
 from typing import Any
 
+from app import accounts
+
 HOME = Path(os.environ.get("HOME", "/home/aihub"))
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
-GEMINI_HOME = DATA_DIR / "gemini-chat"
+GEMINI_HOME = DATA_DIR / "gemini-chat"  # de andre konti får deres id bagpå
 
 NAMES = {"claude": "Claude", "codex": "ChatGPT", "agy": "Gemini", "ollama": "en model, der kører på brugerens egen maskine"}
 _IMAGE_RE = re.compile(r"\.(png|jpe?g|webp|gif)$", re.I)
@@ -36,7 +38,7 @@ _GEMINI_SETTINGS = {
 
 
 def _family(provider: str) -> str:
-    return provider.split("-", 1)[0]
+    return accounts.family(provider)
 
 
 def system_prompt(provider: str) -> str:
@@ -83,17 +85,18 @@ def inline_files(attachments: list[dict[str, Any]]) -> str:
     return "\n\n".join(parts)
 
 
-def _gemini_home() -> Path:
+def _gemini_home(account: str) -> Path:
     """Egen profil til Gemini-chat, for tilladelserne i agent-profilen flettes ellers ind og giver fuld adgang."""
-    conf = GEMINI_HOME / ".gemini" / "antigravity-cli"
+    top = GEMINI_HOME if account == "agy" else GEMINI_HOME.with_name(f"{GEMINI_HOME.name}-{account}")
+    conf = top / ".gemini" / "antigravity-cli"
     conf.mkdir(parents=True, exist_ok=True)
     (conf / "settings.json").write_text(json.dumps(_GEMINI_SETTINGS), encoding="utf-8")
     token = conf / "antigravity-oauth-token"
-    source = HOME / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
+    source = accounts.login_file(account)
     if source.exists() and not (token.is_symlink() and token.readlink() == source):
         token.unlink(missing_ok=True)
         token.symlink_to(source)
-    return GEMINI_HOME
+    return top
 
 
 def build_command(
@@ -150,7 +153,7 @@ def build_command(
         return [*cmd, "--", f"{files}\n\n{prompt}" if files else prompt]
 
     if family == "agy":
-        env["HOME"] = str(_gemini_home())
+        env["HOME"] = str(_gemini_home(provider))
         if not session_id:
             prompt = f"[INSTRUKS]\n{system_prompt(provider)}\n[SLUT PÅ INSTRUKS]\n\n{prompt}"
         cmd = [binary, "-p", prompt, "--output-format", "stream-json", "--no-server", "--disable-slash-commands", "--sandbox"]

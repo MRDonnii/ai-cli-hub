@@ -22,7 +22,7 @@ from typing import Any, Iterable
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from app import flow, media
+from app import accounts, flow, media
 from app.auth import get_current_user
 
 HOME = media.HOME
@@ -454,7 +454,7 @@ class Recorder:
         """Finder resten af historien i agentens egen samtalefil. Den bliver tit først skrevet lidt efter."""
         if not self.waiting or not self.session:
             return
-        if self.provider == "agy":
+        if accounts.is_agy(self.provider):
             calls = gemini_calls(gemini_log(self.session))
             for key, edits in [w for w in self.waiting if w[0] in calls]:
                 hit = gemini_edit(*calls[key]) or {}
@@ -535,9 +535,11 @@ def _tail(path: Path | None, *needles: bytes, size: int = 30_000_000) -> list[di
 
 
 def gemini_log(session: str) -> Path | None:
-    logs = HOME / ".gemini/antigravity-cli/brain" / session / ".system_generated/logs"
+    if not re.fullmatch(r"[\w-]+", session):
+        return None
+    logs = [h / "antigravity-cli/brain" / session / ".system_generated/logs" for h in accounts.homes("agy")]
     # Den ene udgave skærer lange tekster over.
-    return next((p for n in ("transcript_full.jsonl", "transcript.jsonl") if (p := logs / n).exists()), None) if re.fullmatch(r"[\w-]+", session) else None
+    return next((p for d in logs for n in ("transcript_full.jsonl", "transcript.jsonl") if (p := d / n).exists()), None)
 
 
 def gemini_calls(path: Path | None) -> dict[str, tuple[str, Any, str]]:
@@ -552,7 +554,7 @@ def gemini_calls(path: Path | None) -> dict[str, tuple[str, Any, str]]:
 def codex_log(provider: str, session: str) -> Path | None:
     from app import ollama_manager
 
-    home = {"codex-2": HOME / ".codex-secondary", "ollama": ollama_manager.CODEX_HOME}.get(provider, HOME / ".codex")
+    home = ollama_manager.CODEX_HOME if provider == "ollama" else accounts.home(provider)
     return next((home / "sessions").glob(f"*/*/*/*{session}.jsonl"), None) if re.fullmatch(r"[\w-]+", session) else None
 
 
@@ -629,11 +631,11 @@ def _sources(chat: dict[str, Any]) -> list[tuple[str, Path]]:
     for uid in chat.get("owned_uids") or ():
         provider, _, sid = str(uid).partition(":")
         if provider.startswith("claude") and re.fullmatch(r"[\w-]+", sid):
-            home = HOME / (".claude-secondary" if provider == "claude-secondary" else ".claude")
+            home = accounts.home(provider)
             out += [(provider, p) for p in (home / "projects").glob(f"*/{sid}.jsonl")]
         elif provider.startswith("codex") and (log := codex_log(provider, sid)):
             out.append((provider, log))
-        elif provider == "agy" and (log := gemini_log(sid)):
+        elif accounts.is_agy(provider) and (log := gemini_log(sid)):
             out.append((provider, log))
     return list(dict.fromkeys(out))
 
@@ -650,7 +652,7 @@ def told_by_log(provider: str, path: Path, ids: set[str]) -> list[Edit]:
         for item in codex_changes(path):
             if item.get("id") in ids:
                 out += codex_edits(item.get("changes"))
-    elif provider == "agy":
+    elif accounts.is_agy(provider):
         calls = gemini_calls(gemini_log(path.parts[-4]) or path)
         out += [e for i in sorted(ids & calls.keys(), key=int) if (e := gemini_edit(*calls[i]))]
     return out

@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
+from app import accounts
 from app.auth import get_current_user
 
 HOME = Path(os.environ.get("HOME", "/home/aihub"))
@@ -128,8 +129,8 @@ def generated(provider: str, session_id: str | None, since: float) -> list[dict[
         return []
     if provider.startswith("codex"):
         dirs = [p / "generated_images" / session_id for p in HOME.glob(".codex*")]
-    elif provider == "agy":
-        dirs = [p / "brain" / session_id for p in HOME.glob(".gemini/*")]
+    elif accounts.is_agy(provider):
+        dirs = [p / "brain" / session_id for p in [*HOME.glob(".gemini/*"), *HOME.glob(".agy-konto-*/*")]]
     else:
         return []
     found: list[dict[str, Any]] = []
@@ -241,5 +242,7 @@ HINT = (
     "Er der en fil, brugeren skal hente, så link direkte til selve filen og ikke kun til siden om den, ét link pr. linje: [Mac med Apple-chip](https://…/app.dmg). Det bliver til en knap. "
     "Tjek først, at linket virker. "
     "Brugeren følger med i, hvem der arbejder på hvad. Giv derfor hver hjælper, hvert hold og hver kommando en kort beskrivelse på brugerens sprog i almindelige ord, "
-    "som siger, hvad der bliver lavet, f.eks. »Retter knappen til at hente filer«. Nævn ikke denne oplysning."
+    "som siger, hvad der bliver lavet, f.eks. »Retter knappen til at hente filer«. "
+    "Skal du prøve et program, en server eller en side, så brug kommandoen proeverum, som kører det inde i hubben, også med browser og skærmbilleder (proeverum help). "
+    "Skal det være på en rigtig Windows eller Linux, eller kræver det Docker, så brug testmaskine. Start aldrig selv containere på serveren til prøver. Nævn ikke denne oplysning."
 )

@@ -388,7 +388,7 @@
     manual: ['Spørger først', 'Du siger ja til hver ting'],
   };
   const EFFORTS = { low: 'Lav', medium: 'Mellem', high: 'Høj', xhigh: 'Ekstra', max: 'Maks', ultra: 'Ultra', persistent: 'Vedholdende' };
-  const agentName = (p) => String(p.chat_name || p.name).replace(/^[^\p{L}]+/u, '').replace(/^Auto.*/, 'Auto').replace(/ \(Konto (\d)\)/, ' $1');
+  const agentName = (p) => String(p.chat_name || p.name).replace(/^[^\p{L}]+/u, '').replace(/^Auto.*/, 'Auto').replace(/ \(Konto (\d+)\)/, ' $1');
   // "Smart (vælg bedste):" bliver til navn og forklaring, og "gpt-6-mini" til "GPT-6 Mini"
   function modelName(text = '') {
     const [, name, note = ''] = text.trim().match(/^(.*?)(?:\s*\((.*)\))?:?$/);
@@ -748,7 +748,7 @@
     }
     function paintPick() {
       const chat = root.classList.contains('chat-surface'), at = document.activeElement?.dataset?.v, scroll = pick.querySelector('.sh-list')?.scrollTop;
-      const agents = st.catalog.providers.filter((p, _, all) => p.connected || p.id === selects.provider.value || !all.some((x) => x.connected));
+      const agents = st.catalog.providers.filter((p) => !p.hidden).filter((p, _, all) => p.connected || p.id === selects.provider.value || !all.some((x) => x.connected));
       pick.replaceChildren(
         favourites(),
         chat ? el('p', 'sh-hint', 'Almindelig samtale uden adgang til filer og servere') : '',

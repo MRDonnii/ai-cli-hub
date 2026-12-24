@@ -1276,7 +1276,7 @@ Testmaskinerne skal kun være tændt, mens de bliver brugt:
 - Du behøver ikke at starte den først. Er den slukket, tænder den af sig selv, når du bruger en af kommandoerne. Det kan tage et par minutter.
 - Sluk den altid med `testmaskine stop <navn>`, når du er færdig, også hvis noget gik galt. Lad den kun være tændt, hvis den allerede var tændt, da du begyndte, eller brugeren selv vil se på den.
 - @@SLUK@@ En maskine kan have sin egen tid. `testmaskine list` viser tiden for hver. Det, du sætter i gang i baggrunden på den, tæller ikke med. Kør lange ting direkte: `testmaskine exec <navn> "<kommando>" <sekunder>` venter så længe, du skriver (ellers 600).
-- Det samme gælder andre testmiljøer, du selv starter, f.eks. containere og servere: start dem først, når de skal bruges, og luk dem, når du er færdig.
+- Et program eller en webside prøves hurtigere med `proeverum`. Skal prøven have sin egen container, så kør Docker inde i Linux-testmaskinen. Lav aldrig en container på serveren til en prøve.
 
 Regler:
 - Spørg brugeren, før du bruger `save` eller `reset`: `save` overskriver den gemte tilstand, og `reset` sletter alt nyt på maskinen.

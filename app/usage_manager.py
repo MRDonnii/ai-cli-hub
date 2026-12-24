@@ -13,7 +13,7 @@ from typing import Any
 
 import httpx
 
-from app import account_names
+from app import account_names, accounts
 
 HOME = Path(os.environ.get("HOME", "/home/aihub"))
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
@@ -266,19 +266,19 @@ async def _fetch_codex_account(
         return base
 
 
-def _fetch_agy_usage_sync() -> dict[str, Any]:
+def _fetch_agy_usage_sync(account: str = "agy", name: str = "Antigravity CLI (agy)") -> dict[str, Any]:
     base: dict[str, Any] = {
-        "id": "agy",
+        "id": account,
         "vendor": "Google",
-        "name": "Antigravity CLI (agy)",
+        "name": name,
         "plan": "Antigravity",
-        "color": "#60a5fa",
-        "chat_provider": "agy",
+        "color": accounts.color(account),
+        "chat_provider": account,
         "status": "unknown",
         "error": None,
         "windows": [],
     }
-    token_file = HOME / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
+    token_file = accounts.login_file(account)
     if not token_file.exists():
         base["status"] = "logged_out"
         base["error"] = "Ikke logget ind"
@@ -286,7 +286,7 @@ def _fetch_agy_usage_sync() -> dict[str, Any]:
 
     agy_bin = _find_bin("agy")
     try:
-        proc = subprocess.run([agy_bin, "usage"], capture_output=True, text=True, timeout=12)
+        proc = subprocess.run([agy_bin, *accounts.args(account), "usage"], capture_output=True, text=True, timeout=12, env=accounts.environ(account, os.environ.copy()))
         if proc.returncode != 0:
             login = re.search(r"\b(log ?in|logged|sign ?in|unauth\w*|credentials?|401|403)\b", f"{proc.stderr} {proc.stdout}", re.I)
             base["status"] = "expired" if login else "error"
@@ -377,6 +377,16 @@ def forget() -> None:
     _USAGE_CACHE = None
 
 
+def _fetch_account(acc: dict[str, Any]) -> Any:
+    pid, fam = acc["id"], acc["family"]
+    name = account_names.full(accounts.FAMILIES[fam]["long"], pid)
+    if fam == "claude":
+        return _fetch_claude_account(pid, name, accounts.login_file(pid), accounts.color(pid), pid)
+    if fam == "codex":
+        return _fetch_codex_account("codex-1" if pid == "codex" else pid, name, accounts.login_file(pid), accounts.color(pid), pid)
+    return asyncio.to_thread(_fetch_agy_usage_sync, pid, name)
+
+
 async def get_usage_overview(force_refresh: bool = False) -> dict[str, Any]:
     global _USAGE_CACHE
     now = time.time()
@@ -384,11 +394,7 @@ async def get_usage_overview(force_refresh: bool = False) -> dict[str, Any]:
         return _USAGE_CACHE[1]
 
     results = await asyncio.gather(
-        _fetch_claude_account("claude-primary", account_names.full("Claude Code", "claude-primary"), HOME / ".claude" / ".credentials.json", "#d97757", "claude-primary"),
-        _fetch_claude_account("claude-secondary", account_names.full("Claude Code", "claude-secondary"), HOME / ".claude-secondary" / ".credentials.json", "#c084fc", "claude-secondary"),
-        _fetch_codex_account("codex-1", account_names.full("Codex / GPT", "codex"), HOME / ".codex" / "auth.json", "#10a37f", "codex"),
-        _fetch_codex_account("codex-2", account_names.full("Codex / GPT", "codex-2"), HOME / ".codex-secondary" / "auth.json", "#14b8a6", "codex-2"),
-        asyncio.to_thread(_fetch_agy_usage_sync),
+        *(_fetch_account(a) for a in accounts.listed()),
     )
     subs = _keep_last(list(results), now)
     payload = {

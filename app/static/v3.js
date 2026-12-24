@@ -274,7 +274,7 @@
     const today = new Date(), soon = new Date(Date.now() + 86400000);
     const date = ui.field('Dato', { type: 'date', value: v.date || isoDay(soon), min: isoDay(today) });
     const time = ui.field('Tidspunkt', { type: 'time', value: `${ui.two(v.hour ?? 7)}:${ui.two(v.minute ?? 30)}` }, ' ');
-    const who = ui.select('Agent', ui.agents(), v.provider || window.__agentFor('claude-primary'));
+    const who = ui.select('Agent', ui.agents(), v.provider ? window.__standIn(v.provider) : window.__agentFor('claude-primary'));
     const cwd = ui.select('Mappe', [...$('ql-project').options].map((o) => [o.value, o.textContent.replace(/^\[[^\]]*\]\s*/, '')]), v.cwd || '/home/aihub/projects');
     const had = v.surface === 'chat' ? 'chat' : v.mode || 'auto';
     const may = ui.select('Agenten må', Object.entries(MAY).filter(([k]) => k !== 'manual' || had === k).map(([k, [text]]) => [k, text]), had);

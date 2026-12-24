@@ -728,6 +728,7 @@ def sync_agent_skill() -> None:
         "Regler:\n"
         "- Se på status og logs først (`docker ps`, `docker logs --tail 200 <navn>`, `docker inspect <navn>`).\n"
         "- Spørg brugeren, før du sletter noget, stopper en tjeneste eller genstarter en hel maskine.\n"
+        "- Lav aldrig en container på en server for at prøve noget. Brug `proeverum` eller `testmaskine`.\n"
         "- Tag en kopi af en konfigurationsfil, før du ændrer den.\n"
         f"- Genstart aldrig containeren `{SELF_CONTAINER}` uden aftale. Den kører alle agenterne, også dig.\n"
         "- Skriv aldrig adgangskoder eller nøgler fra maskinerne i svar eller filer."

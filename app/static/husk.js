@@ -57,8 +57,9 @@
   const titleOf = (c) => (c.title && c.title !== 'Ny opgave' ? c.title : 'Ny samtale');
   const FAMILY = [['claude', 'Claude'], ['codex', 'ChatGPT'], ['agy', 'Gemini'], ['ollama', 'Ollama']];
   const agentName = (pid) => {
-    const name = FAMILY.find(([f]) => (pid || '').startsWith(f))?.[1] || pid;
-    return /(secondary|secondary|-2)$/.test(pid || '') ? `${name} 2` : name;
+    const name = FAMILY.find(([f]) => (pid || '').startsWith(f))?.[1];
+    const known = name && pid !== 'ollama' && S.catalog?.providers?.some((p) => p.id === pid);
+    return known ? window.__ui.agentName(pid) : name || pid;
   };
   function openChat(id) {
     if (phone.matches && window.__mobile) return window.__mobile.openChat(id);
@@ -463,7 +464,7 @@
   function windowsOf(pid, model) {
     const sub = usage?.subscriptions?.find((s) => s.chat_provider === pid && s.status === 'ok');
     const family = /claude|gpt/i.test(model) ? 'Claude' : 'Gemini';
-    return (sub?.windows || []).filter((w) => window.__ui.counts(w) && (pid !== 'agy' || w.label.includes(family)) && !(Date.parse(w.resets_at) < Date.now()));
+    return (sub?.windows || []).filter((w) => window.__ui.counts(w) && (!/^agy/.test(pid) || w.label.includes(family)) && !(Date.parse(w.resets_at) < Date.now()));
   }
   function when(iso) {
     const t = new Date(iso);

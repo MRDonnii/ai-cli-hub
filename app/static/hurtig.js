@@ -73,7 +73,7 @@
   }
 
   // Hvem svarer, og hvor det skal hen
-  const plain = (p) => String(p.chat_name || p.name).replace(/^[^\p{L}]+/u, '').replace(/^Auto.*/, 'Vælg selv').replace(/ \(Konto (\d)\)/, ' $1');
+  const plain = (p) => String(p.chat_name || p.name).replace(/^[^\p{L}]+/u, '').replace(/^Auto.*/, 'Vælg selv').replace(/ \(Konto (\d+)\)/, ' $1');
   const option = (value, label) => new Option(label, value);
   function fillWhere() {
     const now = where.value || read().where || 'chat', box = document.createElement('optgroup');

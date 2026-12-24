@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from app import account_names
+from app import account_names, accounts
 
 HOME = Path(os.environ.get("HOME", "/home/aihub"))
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
@@ -19,43 +19,23 @@ META_FILE = DATA_DIR / "sessions.json"
 PREFIX = "aihub-"
 _META = threading.Lock()  # oplysningerne læses, ændres og skrives af flere tråde
 
-CLI_PRESETS: dict[str, dict[str, str]] = {
-    "claude-primary": {
-        "label": "Claude",
-        "cmd": "unset CLAUDE_CONFIG_DIR CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN; exec claude",
-        "color": "#d97757",
-    },
-    "claude-secondary": {
-        "label": "Claude (Secondary)",
-        "cmd": f"unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN; export CLAUDE_CONFIG_DIR={HOME}/.claude-secondary; exec claude",
-        "color": "#c084fc",
-    },
-    "codex": {
-        "label": "Codex (GPT)",
-        "cmd": "exec codex",
-        "color": "#10a37f",
-    },
-    "codex-2": {
-        "label": "Codex (Secondary)",
-        "cmd": f"export CODEX_HOME={HOME}/.codex-secondary; exec codex",
-        "color": "#14b8a6",
-    },
-    "agy": {
-        "label": "Antigravity (agy)",
-        "cmd": "exec agy",
-        "color": "#60a5fa",
-    },
-    "bash": {
-        "label": "Bash Shell",
-        "cmd": "exec bash -l",
-        "color": "#94a3b8",
-    },
-}
+BASH = {"label": "Bash Shell", "cmd": "exec bash -l", "color": "#94a3b8"}
+
+
+def _preset(account_id: str) -> dict[str, str]:
+    fam = accounts.family(account_id)
+    label = {"claude": "Claude", "codex": "Codex (GPT)", "agy": "Antigravity (agy)"}[fam]
+    return {"label": account_names.full(label, account_id), "cmd": accounts.shell(account_id, f"exec {fam}"), "color": accounts.color(account_id)}
 
 
 def presets() -> dict[str, dict[str, str]]:
     """Listen over programmer med de navne, brugeren selv har givet sine konti."""
-    return {k: {**p, "label": account_names.full("Claude", k)} if k.startswith("claude-") else p for k, p in CLI_PRESETS.items()}
+    return {**{a["id"]: _preset(a["id"]) for a in accounts.everyone() if accounts.shown(a)}, "bash": BASH}
+
+
+def preset_of(preset_id: str) -> dict[str, str]:
+    """Også for en terminal, hvis konto er fjernet siden."""
+    return _preset(preset_id) if accounts.get(preset_id) else BASH
 
 
 def _load_meta() -> dict[str, dict[str, Any]]:
@@ -109,7 +89,7 @@ def list_sessions() -> list[dict[str, Any]]:
     for sid, info in active.items():
         m = cleaned.get(sid, {})
         preset_id = m.get("preset", "bash")
-        preset = presets().get(preset_id, CLI_PRESETS["bash"])
+        preset = preset_of(preset_id)
         sessions.append({
             "id": sid,
             "tmux_name": info["tmux_name"],
@@ -141,7 +121,7 @@ def create_session(
 
     sid = secrets.token_hex(4)
     tmux_name = f"{PREFIX}{sid}"
-    preset_info = presets().get(preset, CLI_PRESETS["bash"])
+    preset_info = preset_of(preset)
     shell_cmd = custom_cmd if custom_cmd else preset_info["cmd"]
     # Hold shell åben hvis CLI afslutter, så brugeren ser evt. fejl/resultat
     wrapped = "bash -lc " + shlex.quote(f'{shell_cmd}; echo; echo "[Session afsluttet — tryk Enter for shell eller luk fanen]"; exec bash -l')

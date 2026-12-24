@@ -65,7 +65,7 @@
     const gap = Math.round((new Date(d).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 864e5);
     return gap === 0 ? clock(d) : `${d.toLocaleDateString('da-DK', gap > 0 && gap < 7 ? { weekday: 'short' } : { day: 'numeric', month: 'short' })} ${clock(d)}`;
   }
-  const agent = (name) => String(name || '').replace(/Claude Code/, 'Claude').replace(/Codex\s*(\/ GPT)?/, 'ChatGPT').replace(/Antigravity( CLI)?( \(agy\))?/, 'Gemini').replace(/\s*\(Primær\)/, '').replace(/\(Konto 2\)/, '(konto 2)').trim();
+  const agent = (name) => String(name || '').replace(/Claude Code/, 'Claude').replace(/Codex\s*(\/ GPT)?/, 'ChatGPT').replace(/Antigravity( CLI)?( \(agy\))?/, 'Gemini').replace(/\s*\(Primær\)/, '').replace(/\(Konto (\d+)\)/, '(konto $1)').trim();
   function limitName(label, owner) {
     const words = String(label).split(' · '), end = words.pop();
     const time = /^5/.test(end) ? 'Fem timer' : /^(7|Uge)/i.test(end) ? 'Ugen' : end;

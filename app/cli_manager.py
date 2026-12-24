@@ -12,7 +12,7 @@ from typing import Any
 
 import httpx
 
-from app import account_names
+from app import account_names, accounts
 from app.self_update import _parse_version
 
 HOME = Path(os.environ.get("HOME", "/home/aihub"))
@@ -221,14 +221,29 @@ def _file_info(path: Path) -> tuple[bool, int | None]:
     return False, None
 
 
+def _account_row(acc: dict[str, Any]) -> dict[str, Any]:
+    pid, info = acc["id"], accounts.FAMILIES[acc["family"]]
+    ok, at = _file_info(accounts.login_file(pid))
+    command = {"claude": "claude auth login", "codex": "codex login", "agy": "agy login"}[acc["family"]]
+    return {
+        "id": "codex-1" if pid == "codex" else pid,
+        "cli": acc["family"],
+        "name": account_names.full(info["long"], pid),
+        "own_name": account_names.own(pid),
+        "who": accounts.who(pid),
+        "color": accounts.color(pid),
+        "subtitle": f"~/{acc['home']}",
+        "logged_in": ok and not acc.get("removed"),
+        "listed": accounts.shown(acc),
+        "removed": bool(acc.get("removed")),
+        "updated_at": at,
+        "detail": "Login fundet" if ok else "Mangler login",
+        "login_cmd": accounts.shell(pid, command),
+    }
+
+
 def get_accounts_status(github: bool = True) -> list[dict[str, Any]]:
     """github=False springer GitHub over, som spørger på nettet og er langsom."""
-    claude_jt_ok, claude_jt_ts = _file_info(HOME / ".claude" / ".credentials.json")
-    claude_secondary_ok, claude_secondary_ts = _file_info(HOME / ".claude-secondary" / ".credentials.json")
-    codex_1_ok, codex_1_ts = _file_info(HOME / ".codex" / "auth.json")
-    codex_2_ok, codex_2_ts = _file_info(HOME / ".codex-secondary" / "auth.json")
-    agy_ok, agy_ts = _file_info(HOME / ".gemini" / "antigravity-cli" / "antigravity-oauth-token")
-
     gh_ok = False
     gh_detail = "Ikke logget ind"
     gh_bin = _find_bin("gh") if github else None
@@ -244,60 +259,7 @@ def get_accounts_status(github: bool = True) -> list[dict[str, Any]]:
                 gh_detail = "Logget ind"
 
     return [
-        {
-            "id": "claude-primary",
-            "cli": "claude",
-            "name": account_names.full("Claude Code", "claude-primary"),
-            "own_name": account_names.own("claude-primary"),
-            "subtitle": "~/.claude",
-            "logged_in": claude_jt_ok,
-            "updated_at": claude_jt_ts,
-            "detail": "Credentials fundet" if claude_jt_ok else "Mangler login",
-            "login_cmd": "unset CLAUDE_CONFIG_DIR CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN; claude auth login",
-        },
-        {
-            "id": "claude-secondary",
-            "cli": "claude",
-            "name": account_names.full("Claude Code", "claude-secondary"),
-            "own_name": account_names.own("claude-secondary"),
-            "subtitle": "~/.claude-secondary",
-            "logged_in": claude_secondary_ok,
-            "updated_at": claude_secondary_ts,
-            "detail": "Credentials fundet" if claude_secondary_ok else "Mangler login",
-            "login_cmd": f"unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN; CLAUDE_CONFIG_DIR={HOME}/.claude-secondary claude auth login",
-        },
-        {
-            "id": "codex-1",
-            "cli": "codex",
-            "name": account_names.full("Codex / GPT", "codex"),
-            "own_name": account_names.own("codex"),
-            "subtitle": "~/.codex",
-            "logged_in": codex_1_ok,
-            "updated_at": codex_1_ts,
-            "detail": "auth.json fundet" if codex_1_ok else "Mangler login",
-            "login_cmd": "codex login",
-        },
-        {
-            "id": "codex-2",
-            "cli": "codex",
-            "name": account_names.full("Codex / GPT", "codex-2"),
-            "own_name": account_names.own("codex-2"),
-            "subtitle": "~/.codex-secondary",
-            "logged_in": codex_2_ok,
-            "updated_at": codex_2_ts,
-            "detail": "auth.json fundet" if codex_2_ok else "Mangler login",
-            "login_cmd": f"CODEX_HOME={HOME}/.codex-secondary codex login",
-        },
-        {
-            "id": "agy",
-            "cli": "agy",
-            "name": "Antigravity CLI (agy)",
-            "subtitle": "~/.gemini/antigravity-cli",
-            "logged_in": agy_ok,
-            "updated_at": agy_ts,
-            "detail": "OAuth-token fundet" if agy_ok else "Mangler login",
-            "login_cmd": "agy login",
-        },
+        *(_account_row(a) for a in accounts.everyone()),
         {
             "id": "gh",
             "cli": "gh",

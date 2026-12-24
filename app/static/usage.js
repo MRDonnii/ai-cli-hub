@@ -33,12 +33,12 @@
     const top = all.find((s) => live(s));
     ui.setValue('usage', top ? `${Math.round(Math.max(...top.windows.map((w) => w.used_percent)))} % brugt` : '');
     // Oversigten: den bjælke, der er tættest på at være fuld, for hver konto
-    ui.draw($('dash-usage'), all, () => group('Forbrug', all.map((s) => {
+    ui.draw($('dash-usage'), all, () => group('Forbrug', !all.length ? [row({ title: 'Ingen konti endnu', value: 'Log ind', run: () => window.__needLogin() })] : all.map((s) => {
       const w = live(s) && s.windows.reduce((a, b) => (b.used_percent > a.used_percent ? b : a));
       return row({ title: ui.shortAgent(s.name), value: w ? `${Math.round(w.used_percent)} % brugt` : s.status === 'error' ? 'Ingen tal lige nu' : 'Log ind', bar: w && ui.bar(w.used_percent), run: () => (w || s.status === 'error' ? ui.open('usage') : window.__loginAccount(s.id)) });
     })));
     const ls = d.local_stats;
-    ui.draw(box, [all, best, ls, new Date().toDateString()], () => (all.length && all.every((s) => s.status === 'logged_out') ? ui.empty('meter', 'Her kan du se, hvor meget du har brugt hos hver agent, og hvor meget der er tilbage.', ui.button('Log ind', () => window.__needLogin(), { cls: 'lead' })) : [
+    ui.draw(box, [all, best, ls, new Date().toDateString()], () => (all.every((s) => s.status === 'logged_out') ? ui.empty('meter', 'Her kan du se, hvor meget du har brugt hos hver agent, og hvor meget der er tilbage.', ui.button('Log ind', () => window.__needLogin(), { cls: 'lead' })) : [
       best && el('div', 'use-best', el('p', 'u-lead', `Der er bedst plads hos ${ui.shortAgent(best.name)} lige nu.`),
         el('div', 'u-btns', ui.button('Start en samtale', () => window.__startChatWithProvider(best.chat_provider), { cls: 'lead' }))),
       !best && all.length && (shown.length ? el('p', 'u-lead', 'Der er ikke meget plads tilbage nogen steder.') : ui.note('Log ind på en konto, så kan du se, hvor meget plads der er.', 'soft')),

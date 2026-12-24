@@ -67,7 +67,7 @@ from app.chat_manager import (
     update_chat_settings,
     upsert_chat_project,
 )
-from app import account_names, app_projects, branch, changes, claude_live, downloads, gallery, handover, listen, machines_api, media, ollama_manager, pictures, prefs, push, putaway, raad, search, since, speech, spoerg, tailscale_manager, vms, waiting, welcome, working, guests
+from app import account_names, accounts, app_projects, branch, changes, chat_manager, claude_live, downloads, gallery, guests, handover, listen, machines_api, media, ollama_manager, pictures, prefs, push, putaway, raad, rooms_api, search, since, speech, spoerg, tailscale_manager, vms, waiting, welcome, working
 from app.companion_manager import (
     capture_companion_screenshot,
     close_logged_out,
@@ -168,6 +168,7 @@ async def start_background(first: bool = True) -> None:
     """Alt det, kun den aktive udgave må gøre. `first`: containeren er lige startet."""
     # Agenternes start kan vare flere sekunder, så resten venter ikke på den.
     agents = asyncio.create_task(asyncio.to_thread(boot_autostart_services))
+    accounts.remember()
     start_scheduler()
     start_history_sync_loop()
     app.state.guest_task = asyncio.create_task(guests.sweep())
@@ -177,6 +178,7 @@ async def start_background(first: bool = True) -> None:
     app.state.trim_logs_task = asyncio.create_task(_trim_logs_loop())
     await machines_api.startup(first)
     app.state.vm_task = asyncio.create_task(machines_api.turn_off_unused())
+    app.state.room_task = asyncio.create_task(rooms_api.watch())
     # Pre-warm tunge caches i baggrundstråd så første sidevisning er lynhurtig (<20ms)
     warm = [asyncio.create_task(asyncio.to_thread(get_model_catalog, False)), asyncio.create_task(get_usage_overview(force_refresh=False)),
             asyncio.create_task(asyncio.to_thread(prewarm_whisper_model)), asyncio.create_task(asyncio.to_thread(search.refresh))]
@@ -251,7 +253,7 @@ async def static_bundle_css():
 @app.get("/static/bundle.js")
 async def static_bundle_js():
     parts = []
-    for name in ("ui.js", "app.js", "story.js", "highlight.js", "code.js", "chat.js", "usage.js", "history.js", "v3.js", "v31.js", "v4.js", "machines.js", "tailscale.js", "ollama.js", "settings.js", "media.js", "guests.js"):
+    for name in ("ui.js", "app.js", "story.js", "highlight.js", "code.js", "chat.js", "usage.js", "history.js", "v3.js", "v31.js", "v4.js", "machines.js", "rooms.js", "tailscale.js", "ollama.js", "settings.js", "media.js", "guests.js"):
         f = STATIC_DIR / name
         if f.is_file():
             parts.append(f"\n;/* === {name} === */\n" + f.read_text(encoding="utf-8"))
@@ -656,7 +658,10 @@ async def api_hub_update_status(_user: str = Depends(get_current_user)):
 
 @app.get("/api/accounts")
 def api_accounts(_user: str = Depends(get_current_user)):
-    return {"accounts": get_accounts_status()}
+    if accounts.remember():  # der er logget ind fra en terminal
+        _accounts_changed()
+    # Pladser, ingen har brugt, vises ikke. De fjernede er med, så de kan hentes tilbage.
+    return {"accounts": [a for a in get_accounts_status() if a.get("listed", True) or a.get("removed")]}
 
 
 class AccountNameBody(BaseModel):
@@ -667,8 +672,74 @@ class AccountNameBody(BaseModel):
 def api_account_name(account_id: str, body: AccountNameBody, _user: str = Depends(get_current_user)):
     if not account_names.known(account_id):
         raise HTTPException(status_code=404, detail="Ukendt konto")
-    account_names.rename(account_id, body.name)
+    _name_account(account_id, body.name)
+    return {"ok": True}
+
+
+def _name_account(account_id: str, name: str) -> None:
+    name = account_names.clean(name)
+    if account_names.taken(account_id, name):
+        raise HTTPException(status_code=409, detail="Du har allerede en konto med det navn. Vælg et andet.")
+    account_names.rename(account_id, name)
+    _accounts_changed()
+
+
+def _accounts_changed() -> None:
     forget_usage()
+    chat_manager.rebuild_catalog()
+
+
+class NewAccountBody(BaseModel):
+    provider: str = Field(max_length=30)
+
+
+@app.post("/api/accounts")
+def api_account_add(body: NewAccountBody, _user: str = Depends(get_current_user)):
+    """Gør en plads klar. Kontoen kommer først på listerne, når der er logget ind på den."""
+    try:
+        made = accounts.add(body.provider)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"id": "codex-1" if made == "codex" else made}
+
+
+def _in_use(pid: str) -> str:
+    """Hvorfor kontoen ikke kan fjernes lige nu. Tom, når den kan."""
+    if any(r.get("provider") == pid for r in chat_manager.get_active_runs_summary()):
+        return "Kontoen er i gang med at svare. Vent, til den er færdig, eller stop svaret først."
+    if names := [f"»{t['name']}«" for t in get_schedules()["tasks"] if t.get("enabled") and accounts.key(t.get("provider")) == pid]:
+        return f"Kontoen bruges af {'den planlagte opgave' if len(names) == 1 else 'de planlagte opgaver'} {', '.join(names[:3])}{' og flere' if len(names) > 3 else ''}. Vælg en anden konto under Planlagt, eller slå {'den' if len(names) == 1 else 'dem'} fra først."
+    if any(r["running"] and r["hub_account"] == pid for r in list_rc_services()):
+        return "Der kører agenter til Claude-appen med kontoen. Stop dem først under Remote Control."
+    return ""
+
+
+@app.delete("/api/accounts/{account_id}")
+async def api_account_remove(account_id: str, _user: str = Depends(get_current_user)):
+    pid = accounts.key(account_id)
+    acc = accounts.get(pid)
+    if not acc or acc.get("removed"):
+        raise HTTPException(status_code=404, detail="Kontoen er allerede fjernet.")
+    why = await asyncio.to_thread(_in_use, pid)
+    if not why and await claude_live.leave(pid):
+        why = "Kontoen arbejder stadig i baggrunden. Vent, til den er færdig, eller stop den først."
+    if why:
+        raise HTTPException(status_code=409, detail=why)
+    for s in list_sessions():
+        if s.get("kind") == "login" and accounts.key(s.get("account")) == pid:
+            kill_session(s["id"])
+    await asyncio.to_thread(accounts.remove, pid)
+    await asyncio.to_thread(_accounts_changed)
+    return {"ok": True}
+
+
+@app.post("/api/accounts/{account_id}/restore")
+def api_account_restore(account_id: str, _user: str = Depends(get_current_user)):
+    try:
+        accounts.restore(account_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Kontoen er ikke fjernet.")
+    _accounts_changed()
     return {"ok": True}
 
 
@@ -1379,6 +1450,7 @@ async def api_companion_open(cid: str, body: CompanionOpenBody, _user: str = Dep
 
 
 app.include_router(machines_api.router)
+app.include_router(rooms_api.router)
 app.include_router(media.router)
 app.include_router(gallery.router)
 app.include_router(changes.router)

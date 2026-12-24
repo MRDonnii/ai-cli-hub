@@ -25,14 +25,15 @@
     const id = provider(), m = $('chat-model');
     if (id !== 'auto') return { id, model: `${m.value} ${m.selectedOptions[0]?.textContent || ''}` };
     const last = messages().findLast((x) => x.role === 'assistant' && x.provider && !x.aside);
-    return last ? { id: last.provider, model: last.model || '' } : { id, model: '' };
+    // Er den konto fjernet, er der ingen tal at vise for den.
+    return last && !st.catalog.providers.find((p) => p.id === last.provider)?.hidden ? { id: last.provider, model: last.model || '' } : { id, model: '' };
   }
 
   // De grænser, der gælder den valgte model. En grænse for en anden model skal ikke farve måleren.
   function counting(s) {
     if (!live(s)) return [];
     const by = agent(), model = s.chat_provider === by.id ? by.model : '';
-    return current(s).filter((w) => ui.counts(w, model) && (s.chat_provider !== 'agy' || w.label.includes(/claude|gpt/i.test(model) ? 'Claude' : 'Gemini')));
+    return current(s).filter((w) => ui.counts(w, model) && (!/^agy/.test(s.chat_provider) || w.label.includes(/claude|gpt/i.test(model) ? 'Claude' : 'Gemini')));
   }
 
   // --- Denne samtale ---

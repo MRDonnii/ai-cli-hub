@@ -2,7 +2,7 @@
 (() => {
   const ui = window.__ui;
   const { $, api, el, row, group } = ui;
-  const SOURCES = [['all', 'Alle'], ['claude-primary', 'Claude'], ['claude-secondary', 'Claude (konto 2)'], ['codex', 'ChatGPT'], ['codex-2', 'ChatGPT (konto 2)'], ['agy', 'Gemini']];
+  const sources = () => ['all', ...Object.keys(counts).filter((id) => id !== 'all' && (counts[id] || id === source))].map((id) => [id, id === 'all' ? 'Alle' : ui.agentName(id)]);
   let source = 'all', find = '', counts = {}, items = [], asked = 0;
 
   const chips = el('div', 'u-chips'), listBox = el('div', '');
@@ -36,7 +36,7 @@
     return gap < 2 ? ui.clock(d) : gap < 7 ? d.toLocaleDateString('da-DK', { weekday: 'long' }) : d.toLocaleDateString('da-DK', { day: 'numeric', month: 'short' });
   }
   function paint() {
-    ui.draw(chips, [source, counts], () => SOURCES.filter(([id]) => id === 'all' || id === source || counts[id]).map(([id, name]) => {
+    ui.draw(chips, [source, counts, sources()], () => sources().map(([id, name]) => {
       const b = el('button', '', name);
       b.type = 'button';
       b.setAttribute('aria-pressed', String(id === source));

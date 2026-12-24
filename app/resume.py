@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from app import chat_manager as chats
-from app import branch, claude_live, handover, push
+from app import accounts, branch, claude_live, handover, push
 
 MAX_TRIES = 2  # i træk for samme spørgsmål. Er det selve arbejdet, der vælter hubben, skal det ikke blive ved
 MAX_AGE = 12 * 3600
@@ -68,16 +68,15 @@ def refused(text: str) -> bool:
 
 
 def session_saved(provider: str, sid: str) -> bool:
-    if provider in claude_live.ACCOUNTS:
+    if accounts.is_claude(provider):
         path = claude_live._transcript(claude_live._config(chats._claude_env(provider, dict(os.environ))), sid)
         try:  # filen kan være begyndt, uden at der står noget af samtalen i den
             with path.open("rb") if path else open(os.devnull, "rb") as f:
                 return any(b'"type":"user"' in line or b'"type":"assistant"' in line for line in f)
         except OSError:
             return False
-    if provider in ("codex", "codex-2"):
-        home = chats.HOME / (".codex" if provider == "codex" else ".codex-secondary")
-        return any(home.glob(f"sessions/**/*{sid}*"))
+    if accounts.is_codex(provider):
+        return any(accounts.home(provider).glob(f"sessions/**/*{sid}*"))
     return True
 
 

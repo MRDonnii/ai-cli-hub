@@ -16,7 +16,7 @@ from typing import Any, AsyncGenerator, Callable
 
 from app import media
 from app import changes as file_changes
-from app import account_names, branch, claude_live, flow, handover, ollama_manager, plain_text, push, speech, spoerg
+from app import account_names, accounts, branch, claude_live, flow, handover, ollama_manager, plain_text, push, speech, spoerg
 from app.context_use import ContextUse
 from app.helpers import Helpers
 from app.ollama_chat import OllamaError
@@ -287,31 +287,16 @@ def _find_bin(name: str) -> str:
 _EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
 
 
-_LOGIN_FILES = {
-    "claude-primary": HOME / ".claude" / ".credentials.json",
-    "claude-secondary": HOME / ".claude-secondary" / ".credentials.json",
-    "codex": HOME / ".codex" / "auth.json",
-    "codex-2": HOME / ".codex-secondary" / "auth.json",
-    "agy": HOME / ".gemini" / "antigravity-cli" / "antigravity-oauth-token",
-}
-
-
 def provider_connected(pid: str) -> bool:
     if pid == "ollama":
         return ollama_manager.connected()
-    try:
-        return _LOGIN_FILES[pid].stat().st_size > 10
-    except (KeyError, OSError):
-        return False
+    return accounts.logged_in(pid)
 
 
 def _claude_env(account: str, env: dict[str, str]) -> dict[str, str]:
-    for k in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CONFIG_DIR"):
-        env.pop(k, None)
+    accounts.environ(account, env)
     # Uden dette stopper Claude selv sine agenter i baggrunden 10 minutter efter svaret, når den ikke holdes åben.
     env["CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"] = str(12 * 3600 * 1000)
-    if account == "claude-secondary":
-        env["CLAUDE_CONFIG_DIR"] = str(HOME / ".claude-secondary")
     return env
 
 
@@ -478,9 +463,9 @@ def _group_agy_raw_models(raw_pairs: list[tuple[str, str]]) -> list[dict[str, An
     return result
 
 
-def _ask_agy_models() -> list[dict[str, Any]]:
+def _ask_agy_models(account: str = "agy") -> list[dict[str, Any]]:
     raw_pairs: list[tuple[str, str]] = []
-    proc = subprocess.run([_find_bin("agy"), "models"], capture_output=True, text=True, timeout=20)
+    proc = subprocess.run([_find_bin("agy"), *accounts.args(account), "models"], capture_output=True, text=True, timeout=20, env=accounts.environ(account, os.environ.copy()))
     if proc.returncode == 0:
         for line in proc.stdout.splitlines():
             line = line.strip()
@@ -544,10 +529,10 @@ def _pick_closest_agy_effort(variants: dict[str, str], requested: str) -> str:
     return next(iter(variants.keys()))
 
 
-def _resolve_agy_cli_target(model_id: str | None, effort: str | None) -> tuple[str, str, str, str | None]:
+def _resolve_agy_cli_target(model_id: str | None, effort: str | None, account: str = "agy") -> tuple[str, str, str, str | None]:
     """Omsætter (base_model, effort) eller legacy variant-ID til præcist agy --model uden --effort-konflikt."""
     catalog = get_model_catalog(force_refresh=False)
-    agy_prov = next((p for p in catalog.get("providers", []) if p.get("id") == "agy"), None)
+    agy_prov = next((p for p in catalog.get("providers", []) if p.get("id") == account), None)
     agy_models = {m["id"]: m for m in (agy_prov.get("models") if agy_prov else [])}
 
     raw_model = (model_id or "").strip() or (agy_prov.get("default_model") if agy_prov else "gemini-4-neon")
@@ -594,9 +579,8 @@ def _refresh_catalog() -> None:
     global _MODELS_CACHE
     with _MODELS_LOCK:
         found = _found_models()
-        jobs: dict[str, Any] = {a: partial(_ask_claude_models, a) for a in ("claude-primary", "claude-secondary") if provider_connected(a)}
-        if provider_connected("agy"):
-            jobs["agy"] = _ask_agy_models
+        jobs: dict[str, Any] = {a: partial(_ask_claude_models, a) for a in accounts.ids("claude") if provider_connected(a)}
+        jobs |= {a: partial(_ask_agy_models, a) for a in accounts.ids("agy") if provider_connected(a)}
         if provider_connected("ollama"):
             jobs["ollama"] = ollama_manager.refresh_models  # gemmer selv sin liste
         with ThreadPoolExecutor(max_workers=4) as pool:
@@ -669,13 +653,28 @@ def fit_ultracode(pid: str, model: str, surface: str, ultracode: Any) -> str:
     return claude_live.size_of(ultracode) if can else ""
 
 
-def _build_catalog(found: dict[str, Any]) -> dict[str, Any]:
-    known = [_claude_entry(*m) for m in _CLAUDE_KNOWN]
-    claude_models = {a: found.get(a) or found.get("claude-primary") or known for a in ("claude-primary", "claude-secondary")}
-    codex_models = _discover_codex_models(HOME / ".codex")
-    codex2_models = _discover_codex_models(HOME / ".codex-secondary")
-    agy_models = found.get("agy") or _known_agy_models()
+def _account_entry(acc: dict[str, Any], found: dict[str, Any]) -> dict[str, Any]:
+    """En konto på listen over dem, der kan svare. Kender hubben ikke dens egne modeller endnu, vises den førstes."""
+    pid, fam = acc["id"], acc["family"]
+    first = accounts.ids(fam)[0]
+    if fam == "claude":
+        models = found.get(pid) or found.get(first) or [_claude_entry(*m) for m in _CLAUDE_KNOWN]
+        default, name, efforts = _first(models, "sonnet"), "Claude", ["low", "medium", "high", "max"]
+    elif fam == "codex":
+        own = accounts.home(pid)
+        models = _discover_codex_models(own if (own / "models_cache.json").exists() else accounts.home(first))
+        default, name, efforts = models[0]["id"] if models else "gpt-6.3-astra", "Codex / GPT", ["low", "medium", "high", "xhigh"]
+    else:
+        models = found.get(pid) or found.get(first) or _known_agy_models()
+        default, name, efforts = models[0]["id"] if models else "gemini-4-neon", "Antigravity (agy)", ["low", "medium", "high", "xhigh"]
+    return {
+        "id": pid, "name": account_names.full(name, pid), "vendor": accounts.FAMILIES[fam]["vendor"], "color": accounts.color(pid), "family": fam, "family_name": accounts.FAMILIES[fam]["name"],
+        "chat_name": account_names.full(accounts.FAMILIES[fam]["name"], pid), "default_model": default, "efforts": efforts, "default_effort": "medium", "models": models,
+        "number": accounts.number(pid), "hidden": not accounts.shown(acc),  # de skjulte er kun med, så gamle samtaler har et navn
+    }
 
+
+def _build_catalog(found: dict[str, Any]) -> dict[str, Any]:
     catalog = {
         "providers": [
             {
@@ -692,66 +691,17 @@ def _build_catalog(found: dict[str, Any]) -> dict[str, Any]:
                     {"id": "best", "label": "Stærkest (arkitektur & dyb fejlfinding)"},
                 ],
             },
-            {
-                "id": "claude-primary",
-                "name": account_names.full("Claude", "claude-primary"),
-                "vendor": "Anthropic",
-                "color": "#d97757",
-                "default_model": _first(claude_models["claude-primary"], "sonnet"),
-                "efforts": ["low", "medium", "high", "max"],
-                "default_effort": "medium",
-                "models": claude_models["claude-primary"],
-            },
-            {
-                "id": "claude-secondary",
-                "name": account_names.full("Claude", "claude-secondary"),
-                "vendor": "Anthropic",
-                "color": "#c084fc",
-                "default_model": _first(claude_models["claude-secondary"], "sonnet"),
-                "efforts": ["low", "medium", "high", "max"],
-                "default_effort": "medium",
-                "models": claude_models["claude-secondary"],
-            },
-            {
-                "id": "codex",
-                "name": account_names.full("Codex / GPT", "codex"),
-                "vendor": "OpenAI",
-                "color": "#10a37f",
-                "default_model": codex_models[0]["id"] if codex_models else "gpt-6.3-astra",
-                "efforts": ["low", "medium", "high", "xhigh"],
-                "default_effort": "medium",
-                "models": codex_models,
-            },
-            {
-                "id": "codex-2",
-                "name": account_names.full("Codex / GPT", "codex-2"),
-                "vendor": "OpenAI",
-                "color": "#14b8a6",
-                "default_model": codex2_models[0]["id"] if codex2_models else "gpt-6.3-astra",
-                "efforts": ["low", "medium", "high", "xhigh"],
-                "default_effort": "medium",
-                "models": codex2_models,
-            },
-            {
-                "id": "agy",
-                "name": "Antigravity (agy)",
-                "vendor": "Google",
-                "color": "#60a5fa",
-                "default_model": agy_models[0]["id"] if agy_models else "gemini-4-neon",
-                "efforts": ["low", "medium", "high", "xhigh"],
-                "default_effort": "medium",
-                "models": agy_models,
-            },
         ]
     }
+    catalog["providers"] += [_account_entry(a, found) for a in accounts.everyone()]
     for prov in catalog["providers"]:
         if prov["id"].startswith("claude"):  # Ultracode (Claude sætter selv flere agenter i gang) slås til oven på indsatsen
             for entry in prov["models"]:
                 entry["ultracode"] = "xhigh" in (entry.get("efforts") or [])
         prov["connected"] = prov["id"] == "auto" or provider_connected(prov["id"])
-        prov["chat_name"] = {"claude-primary": "Claude", "claude-secondary": account_names.full("Claude", "claude-secondary"), "codex": "ChatGPT", "codex-2": account_names.full("ChatGPT", "codex-2"), "agy": "Gemini"}.get(prov["id"], prov["name"])
+        prov.setdefault("chat_name", prov["name"])
         # Antigravity har også agent-modeller og Claude. De hører ikke til i Gemini-chatten.
-        prov["chat_models"] = [m["id"] for m in prov["models"] if prov["id"] != "agy" or (m["id"].startswith("gemini") and "orchestrator" not in m["id"])]
+        prov["chat_models"] = [m["id"] for m in prov["models"] if not accounts.is_agy(prov["id"]) or (m["id"].startswith("gemini") and "orchestrator" not in m["id"])]
     local = ollama_manager.catalog_entry()
     if local:
         catalog["providers"].append({**local, "connected": True})
@@ -1127,7 +1077,7 @@ def answered_by(chat: dict[str, Any]) -> str:
 
 def list_open_in_app() -> list[dict[str, Any]]:
     """Samtaler startet i hubben, som også står i Claude-appen."""
-    return [c for c in list_chats(archived=True) if c["app_mine"] and c["by"] in claude_live.ACCOUNTS]
+    return [c for c in list_chats(archived=True) if c["app_mine"] and accounts.is_claude(c["by"]) and not accounts.gone(c["by"])]
 
 
 def delete_chat(chat_id: str, still: Callable[[dict[str, Any]], bool] | None = None) -> bool:
@@ -1172,7 +1122,7 @@ def export_chat_markdown(chat_id: str) -> tuple[str, str]:
             lines += [f"*{day}*", ""]
             before = day
         provider = str(m.get("provider") or "")
-        who = "Dig" if m.get("role") == "user" else next((n for k, n in names.items() if provider.startswith(k)), "Svar")
+        who = "Dig" if m.get("role") == "user" else names.get(accounts.family(provider)) or accounts.FAMILIES.get(accounts.family(provider), {}).get("name", "Svar")
         lines += [f"## {who}", ""]
         files = [str(a.get("name") or a.get("saved_name") or "fil") for a in m.get("attachments") or []]
         if files:
@@ -1452,7 +1402,11 @@ async def stream_chat_turn(
         yield f"data: {json.dumps({'type': 'error', 'code': 'busy', 'message': 'Der kører allerede et svar i denne chat'})}\n\n"
         return
 
-    active_provider = provider or chat.get("provider", "claude-primary")
+    active_provider = accounts.usable(provider or chat.get("provider", "claude-primary"))
+    if accounts.gone(active_provider):
+        why = "Kontoen er fjernet fra hubben. Vælg en anden til at svare, eller hent kontoen tilbage under Konti." if accounts.get(active_provider) else "Hubben kender ikke den konto, samtalen bruger. Vælg en anden til at svare, eller tilføj kontoen igen under Konti."
+        yield f"data: {json.dumps({'type': 'error', 'code': 'refused', 'message': why})}\n\n"
+        return
     active_surface = surface if surface in ("agent", "chat") else chat.get("surface", "agent")
     branch.follow(chat, pick)
     alt: dict[str, Any] | None = None  # et ekstra svar på et spørgsmål, der allerede er svaret på
@@ -1495,7 +1449,11 @@ async def stream_chat_turn(
         quick = active_model == "fast" or not is_heavy
         # Kun det, der er logget ind på. Den med mest fri kvote vinder.
         families = [("codex", ""), ("agy", "carbon"), ("claude-primary", "haiku")] if quick else [("claude-primary", "opus"), ("codex", ""), ("agy", "neon")]
-        ranked = sorted([f for f in families if provider_connected(f[0])] or families, key=lambda x: _free(*x), reverse=True)
+        everyone = [(pid, part) for first, part in families for pid in accounts.ids(accounts.family(first)) if provider_connected(pid)]
+        if not everyone:
+            yield f"data: {json.dumps({'type': 'error', 'code': 'refused', 'message': 'Der er ingen konto til at svare. Log ind på en under Konti.'})}\n\n"
+            return
+        ranked = sorted(everyone, key=lambda x: _free(*x), reverse=True)
         active_provider, family = ranked[0]
         entry = _provider(active_provider)
         active_model = _first(entry["models"], family) if family else entry["default_model"]
@@ -1503,8 +1461,8 @@ async def stream_chat_turn(
 
     agy_cli_model: str | None = None
     agy_cli_effort: str | None = None
-    if active_provider == "agy":
-        active_model, active_effort, agy_cli_model, agy_cli_effort = _resolve_agy_cli_target(active_model, active_effort)
+    if accounts.is_agy(active_provider):
+        active_model, active_effort, agy_cli_model, agy_cli_effort = _resolve_agy_cli_target(active_model, active_effort, active_provider)
     else:
         active_effort = _fit_effort(active_provider, active_model, active_effort)
     if chosen["provider"] != "auto":  # Auto bliver ved med at være Auto, så den næste besked også får den bedste
@@ -1519,7 +1477,7 @@ async def stream_chat_turn(
                 break
 
     fenced = chat.get("guest_level") == "own"  # startet af en gæst, der kun må bruge almindelig chat
-    if fenced and (active_surface != "chat" or active_provider.split("-", 1)[0] not in ("claude", "codex")):
+    if fenced and (active_surface != "chat" or accounts.family(active_provider) not in ("claude", "codex")):
         # Gemini og lokale modeller kan selv hente sider på ejerens netværk.
         yield f"data: {json.dumps({'type': 'error', 'code': 'refused', 'message': 'I en gæstesamtale kan du bruge Claude og ChatGPT'})}\n\n"
         return
@@ -1553,14 +1511,14 @@ async def stream_chat_turn(
 
         final_prompt = no_mentions(final_prompt)
     # Claude og ChatGPT får hubbens egne oplysninger ved siden af beskeden, så de ikke står i samtalen i apperne.
-    beside = active_provider in claude_live.ACCOUNTS or (active_provider in ("codex", "codex-2") and not is_chat)
+    beside = accounts.is_claude(active_provider) or (accounts.is_codex(active_provider) and not is_chat)
     aloud = speech.SPOKEN if spoken else ""
-    if aloud and not (beside and active_provider.startswith("codex")):  # Claude kører videre mellem beskederne, så dér følger den med beskeden
+    if aloud and not (beside and accounts.is_codex(active_provider)):  # Claude kører videre mellem beskederne, så dér følger den med beskeden
         final_prompt += plain_text.note(aloud)
         aloud = ""
-    is_claude = active_provider in claude_live.ACCOUNTS
+    is_claude = accounts.is_claude(active_provider)
     # Claude har selv et værktøj til at spørge med, når den kan svares, mens den arbejder. De andre skriver spørgsmålet i svaret.
-    has_tool = is_claude and not is_chat and claude_live.enabled() and not chat.get("no_app")
+    has_tool = accounts.is_claude(active_provider) and not is_chat and claude_live.enabled() and not chat.get("no_app")
     hint = "" if has_tool or chat.get("sync_hidden") or merging or (alt and alt["aside"]) or (spoken and not is_claude) else spoerg.HINT
     hints = "\n\n".join(t for t in (media.HINT, hint, UNDER_WAY if has_tool and not merging and not (alt and alt["aside"]) else "") if t)
     about = "\n\n".join(t for t in (hints, proj_instr, aloud) if t)
@@ -1636,7 +1594,7 @@ async def stream_chat_turn(
     env["TERM"] = "xterm-256color"
     cmd: list[str] = []
 
-    if active_provider in ("claude-primary", "claude-secondary"):
+    if accounts.is_claude(active_provider):
         _claude_env(active_provider, env)
         cmd = [] if is_chat else [
             _find_bin("claude"),
@@ -1660,13 +1618,11 @@ async def stream_chat_turn(
         cmd = ollama_manager.chat_command()
         env["PYTHONPATH"] = str(Path(__file__).resolve().parent.parent)
 
-    elif active_provider in ("codex", "codex-2", "ollama"):
-        if active_provider == "codex-2":
-            env["CODEX_HOME"] = str(HOME / ".codex-secondary")
-        elif active_provider == "ollama":
+    elif accounts.is_codex(active_provider) or active_provider == "ollama":
+        if active_provider == "ollama":
             env["CODEX_HOME"] = str(ollama_manager.CODEX_HOME)
         else:
-            env.pop("CODEX_HOME", None)
+            accounts.environ(active_provider, env)
         codex_bin = _find_bin("codex")
         mode_flags = (
             ["--dangerously-bypass-approvals-and-sandbox"]
@@ -1706,7 +1662,8 @@ async def stream_chat_turn(
                 cmd.extend(["-i", a["path"]])
         cmd.extend(["--", final_prompt])  # ellers tager -i beskeden som endnu et billede
 
-    elif active_provider == "agy":
+    elif accounts.is_agy(active_provider):
+        accounts.environ(active_provider, env)
         cmd = [
             _find_bin("agy"),
             "-p",
@@ -1739,13 +1696,13 @@ async def stream_chat_turn(
         try:
             cmd = build_command(
                 active_provider,
-                _find_bin({"claude": "claude", "codex": "codex", "agy": "agy"}[active_provider.split("-", 1)[0]]),
+                _find_bin(accounts.family(active_provider)),
                 env,
                 final_prompt,
                 Path(run_cwd),
                 existing_session_id if not switched_provider else None,
-                agy_cli_model if active_provider == "agy" else active_model,
-                agy_cli_effort if active_provider == "agy" else active_effort,
+                agy_cli_model if accounts.is_agy(active_provider) else active_model,
+                agy_cli_effort if accounts.is_agy(active_provider) else active_effort,
                 atts,
             )
             if fenced:  # en gæst må ikke kunne få serveren til at hente sider på ejerens eget netværk
@@ -1757,7 +1714,7 @@ async def stream_chat_turn(
     else:
         run_cwd = active_cwd
 
-    in_app = active_provider in claude_live.ACCOUNTS and claude_live.enabled() and not chat.get("no_app") and not aside
+    in_app = accounts.is_claude(active_provider) and claude_live.enabled() and not chat.get("no_app") and not aside
     # Linux tager højst 128 KB i ét argument. Længere beskeder går en anden vej ind.
     if in_app:
         pass  # beskeden sendes for sig
@@ -1765,12 +1722,14 @@ async def stream_chat_turn(
         pass
     elif len(cmd) > 1 and cmd[-2] == "--" and len(cmd[-1].encode()) > _MAX_ARG:
         stdin_data = cmd[-1].encode()
-        cmd = cmd[:-2] if active_provider.startswith("claude") else [*cmd[:-1], "-"]
-    elif active_provider == "agy" and len(cmd[2].encode()) > _MAX_ARG:
+        cmd = cmd[:-2] if accounts.is_claude(active_provider) else [*cmd[:-1], "-"]
+    elif accounts.is_agy(active_provider) and len(cmd[2].encode()) > _MAX_ARG:
         note = UPLOADS_DIR / chat_id / f"besked-{user_msg['id']}.txt"
         note.parent.mkdir(parents=True, exist_ok=True)
         note.write_text(cmd[2], encoding="utf-8")
         cmd[2] = f"Brugerens besked er for lang til at stå her. Læs hele filen {note}, og svar på den, som om den stod her."
+    if not is_chat and accounts.args(active_provider) and cmd:
+        cmd[1:1] = accounts.args(active_provider)
 
     t0 = time.time()
     used_model = agy_cli_model or active_model
@@ -2014,7 +1973,7 @@ async def stream_chat_turn(
                 if in_app:
                     proc.live.begins(how)
             # Holdes samtalen åben, følger claude_live selv hjælperne, for de kan arbejde videre efter svaret.
-            helpers = None if in_app or not active_provider.startswith("claude") else Helpers()
+            helpers = None if in_app or not accounts.is_claude(active_provider) else Helpers()
             if helpers:
                 RUN_HELPERS[chat_id] = helpers
 
@@ -2062,7 +2021,7 @@ async def stream_chat_turn(
                     helpers.see(ev)
 
                 # --- CLAUDE STREAM-JSON PARSER ---
-                if active_provider in ("claude-primary", "claude-secondary"):
+                if accounts.is_claude(active_provider):
                     context.claude(ev)
                     etype = ev.get("type")
                     if etype == "hub_said":
@@ -2178,7 +2137,7 @@ async def stream_chat_turn(
                             full_text += "\n\n*Svaret stoppede her, fordi modellen ikke kan huske mere. Vælg en længere hukommelse under Konti og login.*"
 
                 # --- CODEX EXEC --JSON PARSER ---
-                elif active_provider in ("codex", "codex-2", "ollama"):
+                elif accounts.is_codex(active_provider) or active_provider == "ollama":
                     etype = ev.get("type")
                     if etype == "thread.started":
                         new_session_id = ev.get("thread_id") or new_session_id
@@ -2217,7 +2176,7 @@ async def stream_chat_turn(
                         usage_info = ev.get("usage") or {}
 
                 # --- ANTIGRAVITY (AGY) STREAM-JSON PARSER ---
-                elif active_provider == "agy":
+                elif accounts.is_agy(active_provider):
                     ename = ev.get("event")
                     if ename == "init":
                         new_session_id = ev.get("conversation_id") or new_session_id
@@ -2269,12 +2228,12 @@ async def stream_chat_turn(
             if stdin_task:
                 await stdin_task
             rc = proc.returncode or 0
-            if new_session_id and (active_provider in ("codex", "codex-2") or (active_provider == "ollama" and not is_chat)):
+            if new_session_id and (accounts.is_codex(active_provider) or (active_provider == "ollama" and not is_chat)):
                 await asyncio.to_thread(context.codex, active_provider, new_session_id)
             # Stoppet af systemet (f.eks. fordi hukommelsen slap op), eller Claude gik selv ned. Brugerens eget stop når aldrig hertil.
             if lost:
                 chat.get(sessions_key, {}).pop(active_provider, None)
-            died = lost or began and not answered and (rc < 0 or (rc > 0 and active_provider in claude_live.ACCOUNTS and getattr(proc, "died", True)))
+            died = lost or began and not answered and (rc < 0 or (rc > 0 and accounts.is_claude(active_provider) and getattr(proc, "died", True)))
             again = carry.plan(how, "crash", answer_id) if died and not carry.refused("".join(stderr_lines)) else None
             if again:
                 _add(CUT_OFF)
