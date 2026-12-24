@@ -1,5 +1,6 @@
 #[cfg(target_os = "macos")]
 mod bundle;
+mod control;
 mod links;
 mod panel;
 mod quick;
@@ -15,6 +16,9 @@ use tauri::{AppHandle, Manager, RunEvent, Url, WebviewWindow, WindowEvent};
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 struct HubConfig {
     server_url: String,
+    /// Agents on this hub may ask to control the computer
+    #[serde(default)]
+    control: bool,
 }
 
 fn config_path(app: &AppHandle) -> Option<PathBuf> {
@@ -51,7 +55,11 @@ fn set_server_url(app: AppHandle, url: String) -> Result<(), String> {
         return Err("URL skal starte med http:// eller https://".to_string());
     }
     let parsed = Url::parse(&clean).map_err(|e| format!("Ugyldig URL: {e}"))?;
-    save_config(&app, &HubConfig { server_url: clean })?;
+    let before = load_config(&app);
+    // The yes to being asked was for the old hub
+    let control = before.control && before.server_url == clean;
+    save_config(&app, &HubConfig { server_url: clean, control })?;
+    control::settings_changed(&app);
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.navigate(parsed);
     }
@@ -116,7 +124,8 @@ pub fn run() {
             // Native menu med Skift Server (Cmd+,) og Genindlæs (Cmd+R)
             let change_srv = MenuItem::with_id(handle, "change_server", "Skift server-URL…", true, Some("CmdOrCtrl+,"))?;
             let reload_pg = MenuItem::with_id(handle, "reload_page", "Genindlæs", true, Some("CmdOrCtrl+R"))?;
-            let server_menu = Submenu::with_items(handle, "Server", true, &[&change_srv, &reload_pg])?;
+            let agents = MenuItem::with_id(handle, "control", control::TITLE, true, None::<&str>)?;
+            let server_menu = Submenu::with_items(handle, "Server", true, &[&change_srv, &reload_pg, &PredefinedMenuItem::separator(handle)?, &agents])?;
 
             let edit_menu = Submenu::with_items(
                 handle,
@@ -209,6 +218,7 @@ pub fn run() {
             if let Err(e) = quick::start(handle) {
                 eprintln!("Ikonet kunne ikke laves: {e}");
             }
+            control::start(handle);
             update::start(handle);
             Ok(())
         })

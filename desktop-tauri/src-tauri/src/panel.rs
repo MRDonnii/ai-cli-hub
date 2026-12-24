@@ -388,6 +388,10 @@ fn act(app: &AppHandle, action: &str) {
             hide(app);
             open_updates(app);
         }
+        "control" => {
+            hide(app);
+            crate::control::open(app);
+        }
         "quit" => {
             quick::menu(app, "quick_quit");
         }

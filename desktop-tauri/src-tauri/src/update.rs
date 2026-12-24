@@ -83,7 +83,7 @@ pub fn plugin() -> TauriPlugin<Wry, tauri_plugin_updater::Config> {
 
 /// Tells the page which app it is shown in, and lets it ask for a check. Nothing else.
 pub fn page_script(app: &AppHandle) -> String {
-    let info = json!({ "version": app.package_info().version.to_string(), "platform": PLATFORM, "links": true });
+    let info = json!({ "version": app.package_info().version.to_string(), "platform": PLATFORM, "links": true, "control": true });
     format!(
         "Object.defineProperty(window, '__AIHUB_APP', {{ value: Object.freeze({{ ...{info}, check() {{ location.href = 'https://{HOST}/check'; }} }}) }});"
     )
@@ -118,6 +118,8 @@ pub fn allow_navigation(app: &AppHandle, url: &Url) -> bool {
         "/later" => show(&app, None),
         "/file-show" | "/file-ok" => crate::links::answer(&app, action == "/file-show"),
         "/download" => download(&app),
+        // Only opens the app's own window. Whether agents may ask is decided there.
+        "/control" => crate::control::open(&app),
         _ => {}
     });
     false
@@ -143,7 +145,7 @@ pub fn app_state(app: &AppHandle) -> Value {
             s.last.clone().unwrap_or(("idle", None))
         }
     };
-    json!({ "version": app.package_info().version.to_string(), "platform": PLATFORM, "state": name, "new_version": version })
+    json!({ "version": app.package_info().version.to_string(), "platform": PLATFORM, "state": name, "new_version": version, "control": crate::control::word(app) })
 }
 
 /// A check whose answer only the panel shows, as long as it is open.

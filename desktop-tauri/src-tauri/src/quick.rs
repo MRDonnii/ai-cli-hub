@@ -18,7 +18,7 @@ use tauri::LogicalPosition;
 use tauri::PhysicalPosition;
 use tauri::{AppHandle, LogicalSize, Manager, Url, WebviewUrl, WebviewWindow, WindowEvent};
 
-use crate::{panel, update};
+use crate::{control, panel, update};
 
 pub const TRAY: &str = "main";
 const LABEL: &str = "quick";
@@ -57,7 +57,8 @@ pub fn start(app: &AppHandle) -> tauri::Result<()> {
     let ask = MenuItem::with_id(app, "quick_ask", "Nyt spørgsmål", true, None::<&str>)?;
     let open = MenuItem::with_id(app, "quick_main", "Åbn AI CLI Hub", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quick_quit", "Afslut", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&ask, &open, &PredefinedMenuItem::separator(app)?, &quit])?;
+    let control = MenuItem::with_id(app, "control", control::TITLE, true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&ask, &open, &control, &PredefinedMenuItem::separator(app)?, &quit])?;
     let mut tray = TrayIconBuilder::with_id(TRAY)
         .tooltip("AI CLI Hub")
         .menu(&menu)
@@ -125,6 +126,7 @@ pub fn menu(app: &AppHandle, id: &str) -> bool {
     match id {
         "quick_ask" => show(app),
         "quick_main" => show_main(app),
+        "control" => control::open(app),
         "quick_quit" => {
             state(app).quitting = true;
             app.exit(0);
@@ -371,7 +373,7 @@ fn take_picture(app: &AppHandle) -> Option<String> {
     let _ = std::process::Command::new("/usr/sbin/screencapture").args(["-i", "-x"]).arg(&file).status();
     let picture = std::fs::read(&file).ok();
     let _ = std::fs::remove_file(&file);
-    Some(format!("image('{}')", base64(&picture?)))
+    Some(format!("image('{}')", crate::control::base64(&picture?)))
 }
 
 /// Windows' own tool puts the picture on the clipboard. The bar comes back when it is there, or when one gives up.
@@ -408,27 +410,4 @@ fn take_picture(app: &AppHandle) -> Option<String> {
 #[cfg(not(any(target_os = "macos", windows)))]
 fn take_picture(_app: &AppHandle) -> Option<String> {
     None
-}
-
-#[cfg(any(target_os = "macos", test))]
-fn base64(bytes: &[u8]) -> String {
-    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for part in bytes.chunks(3) {
-        let n = part.iter().fold(0u32, |n, b| n << 8 | u32::from(*b)) << (8 * (3 - part.len()));
-        for i in 0..4 {
-            out.push(if i <= part.len() { LETTERS[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
-        }
-    }
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn base64_matches_the_standard() {
-        for (from, to) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("\u{f8}l", "w7hs")] {
-            assert_eq!(super::base64(from.as_bytes()), to);
-        }
-    }
 }
