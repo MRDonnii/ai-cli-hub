@@ -125,19 +125,33 @@ def _parse_claude_resets(u: dict[str, Any]) -> dict[str, Any]:
         grants = ce.get("grants") if isinstance(ce.get("grants"), list) else []
         available = 0
         applicable = 0
+        expiries: list[tuple[float, str]] = []
         for g in grants:
             if not isinstance(g, dict):
                 continue
             left = _safe_count(
-                g.get("resets_left_total", g.get("resets_left", g.get("remaining", g.get("available_count"))))
+                g.get("resets_left", g.get("resets_left_total", g.get("remaining", g.get("available_count"))))
             )
             if left == 0 and g.get("usable_now"):
                 left = 1
+            if left <= 0:
+                continue
             available += left
-            if g.get("usable_now") or (ce.get("at_limit") and not g.get("cooldown_until")):
+            if g.get("usable_now") or (ce.get("at_limit") and not g.get("paused") and not g.get("cooldown_until")):
                 applicable += left
+            for ek in ("ends_at", "expires_at", "expire_at", "expiry_at", "valid_until"):
+                parsed = _parse_expiry_value(g.get(ek))
+                if parsed:
+                    expiries.append(parsed)
+                    break
         if available > 0 or ce.get("eligible"):
-            expiry = _extract_resets_expiry(ce)
+            expiry = None
+            if expiries:
+                now = time.time()
+                upcoming = [x for x in expiries if x[0] > now]
+                expiry = min(upcoming or expiries, key=lambda x: x[0])[1]
+            if not expiry:
+                expiry = _extract_resets_expiry(ce)
             if not expiry:
                 for k in ("weekly_resets_at", "cooldown_until"):
                     parsed = _parse_expiry_value(ce.get(k))
@@ -299,7 +313,7 @@ async def _fetch_claude_account(
                 headers={
                     "Authorization": f"Bearer {tok}",
                     "anthropic-beta": "oauth-2025-04-20",
-                    "User-Agent": "claude-code/2.1.358",
+                    "User-Agent": "claude-cli/2.1.358 (external, cli)",
                     "x-app": "cli",
                 },
             )
