@@ -20,10 +20,15 @@ pub struct Tty {
     gate: Mutex<()>,
 }
 
+/// The pretended ports in the tests are pseudo terminals, and on macOS they cannot be given a speed. 0 leaves it out.
+fn speed(how: &Setup) -> u32 {
+    if cfg!(all(test, target_os = "macos")) { 0 } else { how.baud }
+}
+
 impl Tty {
     pub fn open(path: &str, how: &Setup) -> Result<Tty> {
         // Exclusive, so no other program gets half of what is said
-        let port = serialport::new(path, how.baud).data_bits(how.bits).parity(how.parity).stop_bits(how.stop).timeout(Duration::from_millis(500)).open_native()?;
+        let port = serialport::new(path, speed(how)).data_bits(how.bits).parity(how.parity).stop_bits(how.stop).timeout(Duration::from_millis(500)).open_native()?;
         let fd = port.as_raw_fd();
         // SAFETY: a descriptor that is open, and no pointers.
         let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
@@ -103,7 +108,9 @@ impl Line for Tty {
         port.set_data_bits(how.bits)?;
         port.set_parity(how.parity)?;
         port.set_stop_bits(how.stop)?;
-        port.set_baud_rate(how.baud)?;
+        if speed(how) > 0 {
+            port.set_baud_rate(how.baud)?;
+        }
         Ok(())
     }
 

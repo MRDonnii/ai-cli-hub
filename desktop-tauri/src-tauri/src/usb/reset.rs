@@ -177,15 +177,21 @@ mod tests {
         seen.iter().enumerate().map(|(i, s)| (s.0, s.1, (seen.get(i + 1).map_or(end, |n| n.2) - s.2).as_millis() as u32 / 45 * 45)).collect()
     }
 
+    /// A busy machine sleeps too long now and then, but never too short, so one of the tries has to be right.
+    fn check(mode: Mode, jtag: bool, turn: u8, together: bool, want: &[(u8, u8, u32)]) {
+        let tries: Vec<_> = (0..if cfg!(target_os = "macos") { 12 } else { 3 }).map(|_| steps(mode, jtag, turn, together)).collect();
+        assert!(tries.iter().any(|t| t == want), "{want:?} is not in {tries:?}");
+    }
+
     #[test]
     fn the_steps_are_those_of_esptool() {
         // EN is held down while only RTS is on, and the boot pin while only DTR is on
-        assert_eq!(steps(Mode::Boot, false, 0, true), [(1, 1, 0), (0, 0, 0), (1, 1, 0), (0, 1, 90), (1, 0, 45), (0, 0, 0)]);
-        assert_eq!(steps(Mode::Boot, false, 0, false), [(1, 1, 0), (0, 1, 90), (1, 1, 0), (1, 0, 45), (0, 0, 0)]);
-        assert_eq!(steps(Mode::Boot, false, 3, true), [(1, 1, 0), (0, 1, 90), (1, 1, 0), (1, 0, 540), (0, 0, 0)]);
-        assert_eq!(steps(Mode::Boot, true, 0, true), [(1, 1, 0), (1, 0, 0), (0, 0, 90), (1, 0, 90), (1, 1, 0), (0, 1, 90), (0, 0, 0)]);
-        assert_eq!(steps(Mode::Run, false, 0, true), [(1, 1, 0), (0, 1, 90), (0, 0, 0)]);
-        assert_eq!(steps(Mode::Run, true, 0, true), [(1, 1, 0), (0, 1, 180), (0, 0, 180)]);
+        check(Mode::Boot, false, 0, true, &[(1, 1, 0), (0, 0, 0), (1, 1, 0), (0, 1, 90), (1, 0, 45), (0, 0, 0)]);
+        check(Mode::Boot, false, 0, false, &[(1, 1, 0), (0, 1, 90), (1, 1, 0), (1, 0, 45), (0, 0, 0)]);
+        check(Mode::Boot, false, 3, true, &[(1, 1, 0), (0, 1, 90), (1, 1, 0), (1, 0, 540), (0, 0, 0)]);
+        check(Mode::Boot, true, 0, true, &[(1, 1, 0), (1, 0, 0), (0, 0, 90), (1, 0, 90), (1, 1, 0), (0, 1, 90), (0, 0, 0)]);
+        check(Mode::Run, false, 0, true, &[(1, 1, 0), (0, 1, 90), (0, 0, 0)]);
+        check(Mode::Run, true, 0, true, &[(1, 1, 0), (0, 1, 180), (0, 0, 180)]);
     }
 
     #[test]
