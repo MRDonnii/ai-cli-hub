@@ -244,6 +244,25 @@ fn nothing_is_told_and_nothing_is_allowed_before_a_yes() {
 }
 
 #[test]
+fn no_answer_is_not_a_no() {
+    let hub = Hub::new(Times::default());
+    assert_eq!(hub.code(A, "ask", json!({ "wait_s": 1 })), "timeout");
+    assert_eq!(hub.code(A, "ask", json!({ "wait_s": 1 })), "timeout");
+}
+
+#[test]
+fn a_quiet_port_that_the_hub_asks_about_is_in_use() {
+    let hub = Hub::new(Times { idle: Duration::from_millis(700), ..Times::default() });
+    let _far = hub.fake.plug("1-1", 0x1001, "AA");
+    hub.yes(A, 0);
+    for _ in 0..6 {
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(hub.code(A, "state", json!({})), "ok");
+    }
+    hub.until("the end of it", || hub.core.view().uses.is_empty().then_some(()));
+}
+
+#[test]
 fn a_port_goes_both_ways_without_waiting() {
     let hub = Hub::new(Times::default());
     let mut far = hub.fake.plug("1-1", 0x1001, "AA");

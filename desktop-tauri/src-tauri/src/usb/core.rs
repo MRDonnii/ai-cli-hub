@@ -315,7 +315,9 @@ impl Core {
                 });
             }
             "state" => {
+                // The hub also asks this while a program holds the port, which is use, however quiet it is
                 let done = self.with(&chat, &grant, |u| {
+                    u.last = Instant::now();
                     let mut state = json!({ "device": u.device.told(u.key), "present": u.absent.is_none() });
                     if let Some(port) = &u.port {
                         state["handle"] = json!(port.handle);
@@ -393,7 +395,7 @@ impl Core {
                         (Ok(json!({ "device": told })), old)
                     }
                 },
-                Err(RecvTimeoutError::Timeout) => (Err(("denied", "Brugeren svarede ikke på computeren".into())), None),
+                Err(RecvTimeoutError::Timeout) => (Err(("timeout", "Brugeren svarede ikke på computeren".into())), None),
                 Err(RecvTimeoutError::Disconnected) => (Err(("denied", "Spørgsmålet blev trukket tilbage".into())), None),
             }
         };
