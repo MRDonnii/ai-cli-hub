@@ -1,7 +1,8 @@
 """Planlagt brug af en gemt nulstilling, så den ikke går til spilde, mens ejeren sover.
 
-Ejeren lægger selv planen, én pr. konto, og den gælder én bestemt nulstilling. ChatGPT's eget program kan bruge den.
-Hos de andre kan det kun gøres på udbyderens side, så dér er planen en påmindelse på telefonen med et link.
+Ejeren lægger selv planen, én pr. konto, og den gælder én bestemt nulstilling. ChatGPT's eget program kan bruge den, og hos
+Claude gør claude_reset.py det. Kan hubben ikke se, hvilken det er, er planen en påmindelse på telefonen med et link.
+»Brug nu« er en plan, der gælder med det samme, så den har de samme sikringer.
 
 Højst én gang: tilstanden gemmes før kaldet, og nøglen regnes ud af nulstillingen selv. Et nyt forsøg på den samme
 nulstilling har derfor altid den samme nøgle, også efter en genstart, eller hvis planen er rettet eller lagt om."""
@@ -21,7 +22,7 @@ from typing import Any, Iterator
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
-from app import account_names, accounts, app_projects, auth, filer, guests, handover, push, sprog, usage_manager
+from app import account_names, accounts, app_projects, auth, claude_reset, filer, guests, handover, push, sprog, usage_manager
 
 FILE = Path(os.environ.get("AI_HUB_DATA_DIR", "/data")) / "reset_plans.json"
 BEFORE = 15 * 60  # så længe før udløb foreslås det
@@ -74,9 +75,8 @@ def _in_call(p: dict[str, Any]) -> bool:
     return p["state"] == "trying" and bool(p.get("calling")) and p["next"] > _now()
 
 
-def _uses(account: str) -> bool:
-    """Kan hubben selv bruge nulstillingen?"""
-    return accounts.is_codex(account)
+def _name(account: str) -> str:
+    return accounts.FAMILIES[accounts.family(account)]["name"]
 
 
 def _link(account: str) -> str:
@@ -93,7 +93,7 @@ def decorate(payload: dict[str, Any]) -> dict[str, Any]:
     for s in payload.get("subscriptions") or []:
         account = accounts.key(s.get("chat_provider"))
         if account and (link := _link(account)) and isinstance(s.get("resets"), dict):
-            extra: dict[str, Any] = {"plan_uses": _uses(account)}
+            extra: dict[str, Any] = {"plan_uses": accounts.is_codex(account) or bool(s["resets"].get("own"))}
             if (p := plans.get(account)) and (p["state"] in OPEN or _now() - (p.get("done") or 0) < SHOWN):
                 extra["plan"] = {k: p.get(k) for k in ("at", "uses", "early", "state", "why", "done", "expires", "doubt")} | {"link": link}
             s = {**s, "resets": {**s["resets"], **extra}}
@@ -107,8 +107,10 @@ def _codex(account: str, method: str, params: dict[str, Any], timeout: float) ->
     return app_projects._codex_call(accounts.home(account), method, params, timeout)
 
 
-async def _credits(account: str) -> dict[str, Any]:
-    """Hvad ChatGPT har liggende lige nu. rows er None, når kun antallet er kendt."""
+async def _credits(account: str, fresh: bool = False) -> dict[str, Any]:
+    """Hvad udbyderen har liggende lige nu. rows er None, når de enkelte ikke er kendt."""
+    if accounts.is_claude(account):
+        return await claude_reset.read(account, fresh)
     found = (await asyncio.to_thread(_codex, account, "account/rateLimits/read", {}, READ_S)).get("rateLimitResetCredits")
     if not isinstance(found, dict):
         raise RuntimeError("Antallet mangler")
@@ -117,19 +119,21 @@ async def _credits(account: str) -> dict[str, Any]:
 
 async def _found(account: str) -> dict[str, Any]:
     """Den nulstilling, en ny plan skal gælde: den, der udløber først."""
-    if _uses(account):
+    claude = accounts.is_claude(account)
+    if claude or accounts.is_codex(account):
         try:
             left = await _credits(account)
         except Exception as exc:
             print(f"[AI-CLI-Hub] Gemte nulstillinger kunne ikke læses: {exc!r}", flush=True)
-            raise HTTPException(status_code=503, detail="ChatGPT svarede ikke. Prøv igen om lidt.") from None
+            raise HTTPException(status_code=503, detail=f"{_name(account)} svarede ikke. Prøv igen om lidt.") from None
         ready = [c for c in left["rows"] or [] if c.get("status") == "available" and (not c.get("expiresAt") or c["expiresAt"] > _now())]
         if ready:
-            first = min(ready, key=lambda c: c.get("expiresAt") or math.inf)
-            return {"uses": True, "credit": first["id"], "expires": first.get("expiresAt")}
-        if left["rows"] is not None or not left["count"]:
-            raise HTTPException(status_code=409, detail="Der er ingen gemt nulstilling lige nu.")
-        return {"uses": False, "credit": "", "expires": None}  # uden et id kunne det blive en anden, så den bruger hubben ikke selv
+            first = min(ready, key=lambda c: (not c.get("usable", True), c.get("expiresAt") or math.inf))
+            return {"uses": True, "credit": first["id"], "expires": first.get("expiresAt"), "left": first.get("left"), "label": first.get("label", "")}
+        if not claude:
+            if left["rows"] is not None or not left["count"]:
+                raise HTTPException(status_code=409, detail="Der er ingen gemt nulstilling lige nu.")
+            return {"uses": False, "credit": "", "expires": None}  # uden et id kunne det blive en anden, så den bruger hubben ikke selv
     r = await _resets(account)
     if not r:
         raise HTTPException(status_code=503, detail="Tallene kunne ikke hentes. Prøv igen om lidt.")
@@ -146,7 +150,8 @@ async def _numbers(account: str, fresh: bool = False) -> dict[str, Any]:
 
 async def _resets(account: str) -> dict[str, Any]:
     s = await _numbers(account)
-    return s.get("resets") or {} if s.get("status") == "ok" and not s.get("stale_since") else {}
+    r = s.get("resets") or {}
+    return r if s.get("status") == "ok" and not s.get("stale_since") and not r.get("stale_since") else {}
 
 
 async def _at_limit(account: str, fresh: bool = False) -> bool:
@@ -164,7 +169,7 @@ def _when(at: float) -> str:
 
 
 async def _tell(account: str, p: dict[str, Any], da: str, en: str) -> bool:
-    name = account_names.full(accounts.FAMILIES[accounts.family(account)]["name"], account)
+    name = account_names.full(_name(account), account)
     until = p.get("expires")
     end = sprog.pick(f"Den udløber {_when(until)}. ", f"It expires {_when(until)}. ") if until and until > _now() else ""
     link = _link(account)
@@ -250,6 +255,8 @@ async def _remind(account: str, p: dict[str, Any]) -> None:
 def _there(left: dict[str, Any], p: dict[str, Any]) -> str:
     """Ligger planens nulstilling der stadig? "yes", "no" eller "wait"."""
     mine = next((c for c in left["rows"] or [] if c.get("id") == p["credit"]), None)
+    if mine and "left" in mine:  # hos Claude kan den samme bruges flere gange
+        return "no" if not mine["left"] or (p["doubt"] and mine["left"] < p["count"]) else "yes"
     if mine:
         return {"redeemed": "no", "redeeming": "wait"}.get(mine.get("status"), "yes")
     if left["rows"] is not None and len(left["rows"]) >= left["count"]:
@@ -259,11 +266,16 @@ def _there(left: dict[str, Any], p: dict[str, Any]) -> str:
 
 
 async def _use(account: str, p: dict[str, Any]) -> None:
-    pid = p["id"]
+    pid, claude = p["id"], accounts.is_claude(account)
     try:
-        left = await _credits(account)
+        left = await _credits(account, p["doubt"])
+        if claude and left["rows"] is None:
+            raise RuntimeError("Nulstillingerne mangler i svaret")
     except Exception as exc:
-        return await _again(account, p, "silent", exc)
+        # Tallene kan være spærret en tid, selv om nulstillingen virker. Er intet sendt endnu, kan det ikke blive to gange
+        if not claude or p["doubt"] or not p["count"] or p["tries"] < 3 or _now() < p["at"]:
+            return await _again(account, p, "silent", exc)
+        left = {"count": p["count"], "rows": [{"id": p["credit"], "left": p["count"], "usable": True}]}
     there = _there(left, p)
     if there == "wait":
         return await _again(account, p, "silent")
@@ -276,26 +288,30 @@ async def _use(account: str, p: dict[str, Any]) -> None:
             _change(account, pid, next=_now(), calling=False, tries=p["tries"] - 1)
             return
         if _now() < p["at"]:  # før tid: kun hvis grænsen også er nået lige nu, for tallene kan være gamle, eller et tidligere forsøg kan have trukket ud
-            hit = False
+            hit = left.get("full", False)
             with contextlib.suppress(Exception):
-                hit = await asyncio.wait_for(_at_limit(account, True), READ_S)
+                hit = hit if claude else await asyncio.wait_for(_at_limit(account, True), READ_S)
             if not hit:
                 _change(account, pid, state="waiting", why="", next=0, tries=0, calling=False)
                 return
-        p = _change(account, pid, doubt=True, count=left["count"])
+        mine = next((c for c in left["rows"] or [] if c.get("id") == p["credit"]), {})
+        if not mine.get("usable", True):  # Claude siger på forhånd, at den ikke kan bruges lige nu
+            return await _again(account, p, "nothing")
+        p = _change(account, pid, doubt=True, count=mine["left"] if claude else left["count"])
         if not p:
             return
         try:
-            answer = (await asyncio.to_thread(_codex, account, "account/rateLimitResetCredit/consume", {"idempotencyKey": p["key"], "creditId": p["credit"]}, USE_S)).get("outcome")
+            answer = await claude_reset.use(account, p["credit"], p["key"], p["count"]) if claude else (await asyncio.to_thread(_codex, account, "account/rateLimitResetCredit/consume", {"idempotencyKey": p["key"], "creditId": p["credit"]}, USE_S)).get("outcome")
         except Exception as exc:
             return await _again(account, p, "silent", exc)
         if answer == "nothingToReset":
-            p = _change(account, pid, doubt=False)
+            # Intet blev brugt. Claude får en ny nøgle næste gang, så det gamle nej ikke bare gentages
+            p = _change(account, pid, doubt=False, **({"key": _key(account, p["key"])} if claude else {}))
             return await _again(account, p, "nothing") if p else None
         if answer == "noCredit":
             _change(account, pid, state="failed", why="none", done=int(_now()), calling=False)
-            return await _tell(account, p, "ChatGPT siger, at der ikke er en nulstilling at bruge. Se selv efter her: {link}",
-                               "ChatGPT says there is no reset to use. Check for yourself here: {link}")
+            return await _tell(account, p, f"{_name(account)} siger, at der ikke er en nulstilling at bruge. Se selv efter her: {{link}}",
+                               f"{_name(account)} says there is no reset to use. Check for yourself here: {{link}}")
         if answer not in ("reset", "alreadyRedeemed"):
             return await _again(account, p, "silent", answer)
     if _change(account, pid, state="used", why="", done=int(_now()), calling=False):
@@ -318,7 +334,7 @@ async def _again(account: str, p: dict[str, Any], why: str, exc: Any = None) -> 
     """Et forsøg gik ikke. Prøv igen om lidt, eller giv op og sig det."""
     if exc:
         print(f"[AI-CLI-Hub] Nulstillingen kunne ikke bruges ({p['tries']}. forsøg): {exc!r}", flush=True)
-    now, at = _now(), _next_try(p)
+    now, at = _now(), None if p.get("now") and why == "nothing" else _next_try(p)  # den, der selv trykker, får svaret med det samme
     if now < p["at"] and (not p["doubt"] or not at):  # det var før tid, fordi grænsen var nået. Planen gælder stadig
         _change(account, p["id"], state="waiting", why="", next=now + LIMIT_AGAIN, tries=0, calling=False)
         return
@@ -336,10 +352,12 @@ async def _again(account: str, p: dict[str, Any], why: str, exc: Any = None) -> 
 # --- Kald fra siden ---
 
 class PlanBody(BaseModel):
-    at: int
+    at: int = 0
+    now: bool = False  # brug den med det samme
     early: bool = False
     uses: bool  # det, ejeren fik at vide og sagde ja til
     credit: str = ""
+    left: int | None = None  # hvor mange der var, da der blev sagt ja
     confirm: bool = False
 
 
@@ -358,11 +376,11 @@ def _account(account: str) -> str:
 
 
 @router.get("/api/reset-plan/{account}")
-async def api_plan(account: str, _user: str = Depends(_owner)):
+async def api_plan(account: str, now: bool = False, _user: str = Depends(_owner)):
     """Det, arket skal bruge: hvilken nulstilling det gælder, og et forslag til tidspunkt."""
-    found, now = await _found(_account(account)), _now()
+    at_once, found, now = now, await _found(_account(account)), _now()
     end = found["expires"]
-    if end and end - now < MARGIN + 180:
+    if not at_once and end and end - now < MARGIN + 180:
         raise HTTPException(status_code=409, detail="Nulstillingen udløber om få minutter, så den kan ikke nå at blive planlagt. Brug den selv nu.")
     # Er der ikke et kvarter igen, foreslås midt i den tid, der er
     suggest = end and (end - BEFORE if end - BEFORE >= now + 60 else (now + end - MARGIN) / 2)
@@ -378,22 +396,38 @@ async def api_plan_save(account: str, body: PlanBody, _user: str = Depends(_owne
     found = await _found(account)
     if found["uses"] != body.uses or (found["uses"] and found["credit"] != body.credit):
         raise HTTPException(status_code=409, detail="Nulstillingen har ændret sig, siden du åbnede. Luk, og prøv igen.")
-    if body.at <= _now():
+    if found.get("left") and body.left != found["left"]:  # ellers kunne det samme ja bruge en til
+        raise HTTPException(status_code=409, detail="Nulstillingen har ændret sig, siden du åbnede. Luk, og prøv igen.")
+    at = int(_now()) if body.now else body.at
+    if body.now and not found["uses"]:
+        raise HTTPException(status_code=409, detail="Nulstillingen har ændret sig, siden du åbnede. Luk, og prøv igen.")
+    if not body.now and at <= _now():
         raise HTTPException(status_code=400, detail="Tidspunktet er allerede passeret. Vælg et senere.")
-    if found["expires"] and body.at > found["expires"] - MARGIN:
+    if not body.now and found["expires"] and at > found["expires"] - MARGIN:
         raise HTTPException(status_code=400, detail="Vælg et tidspunkt mindst 2 minutter før, den udløber.")
+    left = found.pop("left", None) or 0
+    found.pop("label", None)
     with _edit() as plans:
         old = _plans(plans).get(account) or {}
         if old and _in_call(old):
             raise HTTPException(status_code=409, detail="Nulstillingen er ved at blive brugt lige nu.")
         # Mangler der svar på et forsøg med den samme nulstilling, skal den nye plan også vide det
         same = found["uses"] and old.get("credit") == found["credit"]
+        doubt = bool(same and old.get("doubt") and old["state"] != "used")
+        went = doubt and left and old.get("count", 0) > left
+        if went:  # det gamle forsøg gik igennem uden at svare. Ejeren skal selv sige ja til en til
+            plans[account] = {**old, "state": "used", "why": "", "done": int(_now()), "calling": False}
+    if went:
+        raise HTTPException(status_code=409, detail=f"Den forrige nulstilling gik igennem. Der er {left} tilbage.")
+    with _edit() as plans:
         plans[account] = {
-            "id": secrets.token_hex(4), "at": body.at, **found, "early": body.early and found["uses"],
-            "key": _key(account, found["credit"]) if found["uses"] else "", "state": "waiting", "why": "", "next": 0, "tries": 0,
-            "calling": False, "told": False, "doubt": bool(same and old.get("doubt")), "count": old.get("count", 0) if same else 0, "done": None,
+            "id": secrets.token_hex(4), "at": at, "now": body.now, **found, "early": body.early and found["uses"] and not body.now,
+            "key": old["key"] if doubt or (same and left and old.get("count") == left and old["key"]) else _key(account, f"{found['credit']}/{left}" if left else found["credit"]) if found["uses"] else "", "state": "waiting", "why": "", "next": 0, "tries": 0,
+            "calling": False, "told": False, "doubt": doubt, "count": old.get("count", 0) if same else left, "done": None,
         }
     _looked.pop(account, None)
+    if body.now:
+        await tick()  # så den ikke venter på planlæggeren
     return {"ok": True}
 
 

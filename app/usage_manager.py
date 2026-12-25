@@ -165,6 +165,7 @@ def _parse_claude_resets(u: dict[str, Any]) -> dict[str, Any]:
                 "supported": True,
                 "can_trigger": False,
                 "manage_url": _CLAUDE_USAGE_URL,
+                **({"own": True} if available and any(isinstance(g, dict) and g.get("id") for g in grants) else {}),  # hubben kan selv bruge den
             }
 
     if jt and jt.get("eligible") and jt.get("available"):
@@ -244,6 +245,108 @@ def most_used(sub: dict[str, Any], model: str = "") -> float:
     return max((w["used_percent"] for w in windows if not w.get("model") or (model and model.lower() in w["model"].lower())), default=0.0)
 
 
+# --- Claude: tal, der holder, også når der er lukket for opslag ---
+# Anthropic afviser opslag i op til en time, hvis der spørges for tit. Claude melder selv forbruget ved hvert svar, så det bruges imens.
+
+LAST_FILE = DATA_DIR / "usage_last.json"  # så en ny udgave af hubben ikke begynder uden tal
+_HEARD: dict[str, dict[str, Any]] = {}  # det, Claude sidst selv meldte: {"at", "windows"}
+_BLOCKED: dict[str, float] = {}  # må først spørge igen efter
+CLAUDE_SEEN: dict[str, tuple[float, dict[str, Any]]] = {}  # sidste hele svar, også til claude_reset.py
+_HEARD_FRESH = 300
+_RESETS: dict[str, int] = {}  # tæller nulstillinger, så et opslag fra før en af dem ikke tæller
+_loaded = False
+
+
+def _load() -> None:
+    global _loaded
+    if _loaded:
+        return
+    _loaded = True
+    try:
+        data = json.loads(LAST_FILE.read_text(encoding="utf-8"))
+        for acc, (at, sub) in data["good"].items():
+            _LAST_GOOD.setdefault(acc, (float(at), sub))
+        for acc, h in data["heard"].items():
+            _HEARD.setdefault(acc, {"at": float(h["at"]), "windows": dict(h["windows"])})
+        for acc, until in data["blocked"].items():
+            _BLOCKED.setdefault(acc, float(until))
+        for acc, (at, seen) in data["seen"].items():
+            CLAUDE_SEEN.setdefault(acc, (float(at), dict(seen)))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass  # kun en hjælp. Uden den hentes tallene bare forfra
+
+
+def _save() -> None:
+    try:
+        tmp = LAST_FILE.with_name(f"{LAST_FILE.name}.{os.getpid()}")
+        seen = {a: (at, {k: d.get(k) for k in ("cedar_ember", "five_hour", "seven_day")}) for a, (at, d) in CLAUDE_SEEN.items()}
+        tmp.write_text(json.dumps({"good": _LAST_GOOD, "heard": _HEARD, "blocked": _BLOCKED, "seen": seen}, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(LAST_FILE)
+    except (OSError, TypeError, ValueError):
+        pass
+
+
+def blocked_until(account: str) -> float:
+    """0, når der gerne må spørges."""
+    _load()
+    until = _BLOCKED.get(account, 0)
+    return until if until > time.time() else 0
+
+
+async def ask_claude(account: str, token: str) -> httpx.Response | None:
+    """Kontoens forbrug og nulstillinger. None, så længe Anthropic har lukket for opslag."""
+    if blocked_until(account):
+        return None
+    before = _RESETS.get(account, 0)
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        resp = await client.get(
+            "https://api.anthropic.com/api/oauth/usage?cedar_ember=1&at_wall=1",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "anthropic-beta": "oauth-2025-04-20",
+                "User-Agent": "claude-cli/2.1.358 (external, cli)",
+                "x-app": "cli",
+            },
+        )
+    if resp.status_code == 429:
+        wait = resp.headers.get("Retry-After") or ""
+        _BLOCKED[account] = time.time() + (min(3600, max(30, int(wait))) if wait.isdigit() else 120)
+        _save()
+    elif resp.status_code == 200 and isinstance(resp.json(), dict):
+        if _RESETS.get(account, 0) != before:
+            return None  # tallene er fra før nulstillingen
+        CLAUDE_SEEN[account] = (time.time(), resp.json())
+    return resp
+
+
+def claude_heard(account: str, info: dict[str, Any]) -> None:
+    """Claude melder forbruget midt i et svar (rate_limit_event)."""
+    found = {}
+    for key, w in (info.get("unifiedWindows") or {}).items() if isinstance(info.get("unifiedWindows"), dict) else ():
+        used = w.get("utilization") if isinstance(w, dict) else None
+        if key in ("five_hour", "seven_day") and isinstance(used, (int, float)) and not isinstance(used, bool):
+            at = w.get("resetsAt")
+            found[key] = {"used": round(min(100.0, max(0.0, used * 100)), 1), "resets_at": _fmt_iso_from_epoch(at if isinstance(at, (int, float)) else None)}
+    if found:
+        _load()
+        _HEARD[account] = {"at": time.time(), "windows": found}
+        _save()
+
+
+def _with_heard(s: dict[str, Any], at: float) -> tuple[dict[str, Any], float]:
+    """Lægger det, Claude selv har meldt, oven på ældre tal."""
+    heard = _HEARD.get(s["id"])
+    if not heard or heard["at"] <= at:
+        return s, at
+    windows, new = [], dict(heard["windows"])
+    for w in s.get("windows") or []:
+        h = new.pop(w.get("id"), None)
+        windows.append({**w, "used_percent": h["used"], "remaining_percent": round(100 - h["used"], 1), "resets_at": h["resets_at"]} if h else w)
+    labels = {"five_hour": "5-timers kvote", "seven_day": "7-dages kvote"}
+    first = [{"id": k, "label": labels[k], "used_percent": new[k]["used"], "remaining_percent": round(100 - new[k]["used"], 1), "resets_at": new[k]["resets_at"]} for k in labels if k in new]
+    return {**s, "windows": first + windows}, heard["at"]
+
+
 def _keep_last(subs: list[dict[str, Any]], now: float) -> list[dict[str, Any]]:
     """Svarer udbyderen ikke lige nu, vises de sidst kendte tal i stedet for en fejl."""
     out = []
@@ -251,9 +354,20 @@ def _keep_last(subs: list[dict[str, Any]], now: float) -> list[dict[str, Any]]:
         if s["status"] == "ok":
             _LAST_GOOD[s["id"]] = (now, s)
         elif s["status"] != "error":
-            _LAST_GOOD.pop(s["id"], None)
-        elif (last := _LAST_GOOD.get(s["id"])) and now - last[0] < _KEEP_GOOD:
-            s = {**s, "status": "ok", "error": None, "plan": last[1]["plan"], "windows": last[1]["windows"], "resets": last[1].get("resets", s.get("resets")), "stale_since": int(last[0])}
+            for known in (_LAST_GOOD, _HEARD, _BLOCKED, CLAUDE_SEEN):  # det næste login kan være en anden konto
+                known.pop(s["id"], None)
+        else:
+            whole, old = _LAST_GOOD.get(s["id"]) or (0.0, s)
+            old, at = _with_heard(old, whole)
+            until = _BLOCKED.get(s["id"], 0)
+            if at and (now - at < _KEEP_GOOD or now < until):
+                s = {**s, "status": "ok", "error": None, "plan": old["plan"], "windows": old["windows"], "resets": old.get("resets", s.get("resets"))}
+                if whole and now - whole >= _HEARD_FRESH and s["resets"]:  # antallet er ældre end tallene kan være
+                    s["resets"] = {**s["resets"], "stale_since": int(whole)}
+                    if s["resets"].get("own"):  # om den kan bruges lige nu, afgør udbyderen
+                        s["resets"]["applicable"] = s["resets"]["available"]
+                if s["id"] not in _HEARD or now - at >= _HEARD_FRESH:
+                    s |= {"stale_since": int(at), **({"retry_at": int(until)} if until > now else {})}
         out.append(s)
     return out
 
@@ -307,16 +421,11 @@ async def _fetch_claude_account(
         return base
 
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.get(
-                "https://api.anthropic.com/api/oauth/usage?cedar_ember=1&at_wall=1",
-                headers={
-                    "Authorization": f"Bearer {tok}",
-                    "anthropic-beta": "oauth-2025-04-20",
-                    "User-Agent": "claude-cli/2.1.358 (external, cli)",
-                    "x-app": "cli",
-                },
-            )
+        resp = await ask_claude(chat_provider, tok)
+        if resp is None:
+            base["status"] = "error"
+            base["error"] = _NO_ANSWER
+            return base
         if resp.status_code in (401, 403):
             base["status"] = "expired"
             base["error"] = "Login er udløbet. Log ind igen for at se forbruget."
@@ -557,6 +666,21 @@ def forget() -> None:
     _USAGE_CACHE = None
 
 
+def was_reset(account: str, cleared: list[str]) -> None:
+    """Retter de sidst kendte tal efter en nulstilling, så de gamle ikke vises, hvis nye ikke kan hentes lige med det samme."""
+    forget()
+    _load()
+    CLAUDE_SEEN.pop(account, None)
+    _RESETS[account] = _RESETS.get(account, 0) + 1
+    if not (last := _LAST_GOOD.get(account)):
+        return
+    s, r = last[1], last[1].get("resets") or {}
+    windows = [{**w, "used_percent": 0.0, "remaining_percent": 100.0, **({"resets_at": None} if w["id"] == "five_hour" else {})} if w.get("id") in cleared else w for w in s["windows"]]
+    _HEARD.pop(account, None)  # meldt før nulstillingen
+    _LAST_GOOD[account] = (time.time(), {**s, "windows": windows, "resets": {**r, **{k: max(0, _safe_count(r.get(k)) - 1) for k in ("available", "applicable")}}})
+    _save()
+
+
 def _fetch_account(acc: dict[str, Any]) -> Any:
     pid, fam = acc["id"], acc["family"]
     name = account_names.full(accounts.FAMILIES[fam]["long"], pid)
@@ -573,10 +697,14 @@ async def get_usage_overview(force_refresh: bool = False) -> dict[str, Any]:
     if not force_refresh and _USAGE_CACHE and (now - _USAGE_CACHE[0] < _USAGE_TTL):
         return _USAGE_CACHE[1]
 
+    before = dict(_RESETS)
     results = await asyncio.gather(
         *(_fetch_account(a) for a in accounts.listed()),
     )
+    results = [{**s, "status": "error"} if s["status"] == "ok" and _RESETS.get(s["id"], 0) != before.get(s["id"], 0) else s for s in results]
+    _load()
     subs = _keep_last(list(results), now)
+    _save()
     payload = {
         "updated_at": int(now),
         "subscriptions": subs,

@@ -15,9 +15,9 @@ from functools import partial
 from pathlib import Path
 from typing import Any, AsyncGenerator, Callable
 
-from app import media
+from app import media, usage_manager
 from app import changes as file_changes
-from app import account_names, accounts, afvist, branch, claude_live, compact_advice, filer, flow, handover, ollama_manager, plain_text, programs, push, ram_guard, smart, speech, spoerg, sprog
+from app import account_names, accounts, afvist, branch, claude_live, compact_advice, filer, flow, handover, ollama_manager, plain_text, programs, push, ram_guard, smart, speech, spoerg, sprog, usage_manager
 from app.context_use import ContextUse
 from app.helpers import Helpers
 from app.ollama_chat import OllamaError
@@ -2511,6 +2511,7 @@ async def stream_chat_turn(
                         _broadcast({"type": "meta", "model": used_model, "session_id": new_session_id})
                     elif etype == "rate_limit_event":
                         info = ev.get("rate_limit_info") or {}
+                        usage_manager.claude_heard(active_provider, info)
                         back_at = int(info.get("resetsAt") or 0) if info.get("status") == "rejected" else back_at
                     elif etype == "conversation_reset":
                         done_that = done_that or command == "clear"

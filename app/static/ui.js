@@ -367,40 +367,58 @@ window.__ui = (() => {
   // Nogle grænser gælder kun én model. Dem skal en anden model ikke have skyld for.
   const plain = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   const counts = (w, model = '') => !w.model || plain(model).includes(plain(w.model));
-  const stale = (s) => (s.stale_since ? note(`Nye tal kunne ikke hentes lige nu. Disse er hentet ${when(new Date(s.stale_since * 1000))}.`, 'soft') : null);
+  const stale = (s) => (s.stale_since ? note(`Nye tal kunne ikke hentes lige nu. Disse er hentet ${when(new Date(s.stale_since * 1000))}.${s.retry_at ? ` ${shortAgent(s.name)} giver først nye tal ${when(new Date(s.retry_at * 1000))}.` : ''}`, 'soft') : null);
   const quota = (w) => el('div', 'u-quota', el('span', '', quotaLabel(w.label)), el('b', '', `${Math.round(w.used_percent)} % brugt`), bar(w.used_percent), el('small', '', reset(w.resets_at)));
   function resetExpiry(iso) {
     const d = new Date(iso || NaN);
     return Number.isNaN(d.getTime()) ? '' : d <= Date.now() ? 'Udløbet' : `Udløber ${when(d)}`;
   }
-  function confirmReset(s) {
-    const r = s?.resets || {};
+  async function confirmReset(s, before) {
+    const r = s?.resets || {}, found = r.plan_uses ? await api(`${planPath(s)}?now=1`).catch((e) => { if (e.status === 503) return null; throw e; }) : null, own = Boolean(found?.uses);
+    before?.();
     const url = /^https:\/\//.test(r.manage_url || '') ? r.manage_url : '';
     const expiry = resetExpiry(r.expires_at);
     const extra = [
-      note(!r.can_trigger && url
+      note(!own && url
         ? 'Hubben kan ikke udløse nulstillingen direkte herfra. I stedet åbner udbyderens egen side, hvor du selv kan bekræfte den.'
         : 'Nulstillingen bruges kun på den valgte konto.', 'soft'),
     ];
+    if (found?.label) extra.push(note(`Gælder: ${found.label}`, 'soft'));
     if (expiry) extra.push(note(expiry, 'soft'));
+    if (own) extra.push(note('Når den er brugt, kan det ikke fortrydes. Der bliver aldrig købt noget.', 'soft'));
     ask({
       title: 'Brug nulstilling?',
       text: 'Er du sikker på, at du vil bruge en gemt nulstilling? Den sætter forbrugsgrænsen tilbage til fuld én gang og køber ikke noget.',
-      yes: !r.can_trigger && url ? 'Åbn udbyderens side' : 'Brug nulstilling',
+      yes: !own && url ? 'Åbn udbyderens side' : 'Brug nulstilling',
       more: extra,
-      submit: () => {
-        if (!r.can_trigger && url) {
+      submit: async () => {
+        if (own) {
+          await api(planPath(s), { now: true, uses: true, credit: found.credit, left: found.left, confirm: true });
+          toast('Nulstillingen bruges nu');
+          followReset(s);
+        } else if (url) {
           const w = window.open(url, '_blank', 'noopener,noreferrer');
           if (!w) toast('Browseren blokerede det nye vindue. Tillad pop-ups for at åbne siden.', true);
         }
       },
     });
   }
-  // --- Planlagt nulstilling (reset_plan.py). Kun ChatGPT kan bruges herfra. Hos de andre er planen en påmindelse med et link ---
+  // Følger et tryk på »Brug nulstilling«, til der er et svar. Prøver hubben igen senere, står det på kortet.
+  async function followReset(s) {
+    for (let i = 0; i < 24; i++) {
+      await new Promise((r) => setTimeout(r, i < 5 ? 1500 : 4000));
+      const p = await planChanged().then((d) => d.subscriptions.find((x) => x.chat_provider === s.chat_provider)?.resets?.plan, () => ({ state: 'waiting' }));
+      if (!p) return;
+      if (p.state === 'used') { toast('Nulstillingen er brugt. Der er plads igen.'); return; }
+      if (!/^(waiting|trying)$/.test(p.state) || p.why) { const [a, b] = planText(p, shortAgent(s.name)); toast(b || a, true); return; }
+    }
+  }
+  // --- Planlagt nulstilling (reset_plan.py). Kan hubben ikke selv bruge den, er planen en påmindelse med et link ---
   async function planChanged() {
     const d = await api('/api/usage');
     window.__forbrug?.usage(d);
     window.dispatchEvent(new CustomEvent('aihub-usage', { detail: d }));
+    return d;
   }
   const planPath = (s) => `/api/reset-plan/${encodeURIComponent(s.chat_provider)}`;
   async function planReset(s, before) {
@@ -413,7 +431,7 @@ window.__ui = (() => {
     const time = field('Tidspunkt', { type: 'time', value: `${two(start.getHours())}:${two(start.getMinutes())}` });
     const early = check('Brug den før, hvis grænsen rammes', live && old.early);
     const save = async (at) => {
-      await api(planPath(s), { at: Math.floor(at / 1000), early: uses && early.checked, uses, credit: found.credit, confirm: true });
+      await api(planPath(s), { at: Math.floor(at / 1000), early: uses && early.checked, uses, credit: found.credit, left: found.left, confirm: true });
       toast(uses ? `Planlagt. Den bruges ${when(at)}` : `Du får en påmindelse ${when(at)}`);
       planChanged().catch(() => {});
     };
@@ -424,6 +442,7 @@ window.__ui = (() => {
       fields: [
         note(uses ? 'Hubben bruger nulstillingen for dig på det tidspunkt, også når du sover.' : `Hubben kan ikke selv bruge den hos ${shortAgent(s.name)}. Du får en besked på telefonen med et link, og så trykker du selv.`),
         el('div', 'u-two', date.box, time.box),
+        found.label && note(`Gælder: ${found.label}`, 'soft'),
         end ? note(`Udløber ${when(end)}`, 'soft') : note('Hubben kan ikke se, hvornår den udløber. Vælg selv en tid.', 'soft'),
         uses && early.box,
         uses && note(end ? 'Er hubben slukket på det tidspunkt, bruges den bagefter, hvis den ikke er udløbet.' : 'Er hubben slukket på det tidspunkt, bruges den højst en time for sent.', 'soft'),
@@ -450,7 +469,7 @@ window.__ui = (() => {
     title: 'Fjern planen?', text: s.resets.plan.uses && (s.resets.plan.doubt || s.resets.plan.state === 'trying') ? 'Hubben er i gang med at bruge nulstillingen, så den er måske allerede brugt. Fjerner du planen, prøver hubben ikke igen.' : 'Så sker der ikke noget på det tidspunkt. Du beholder nulstillingen.', yes: 'Fjern', danger: true,
     submit: async () => { await api(planPath(s), null, 'DELETE'); planChanged().catch(() => {}); },
   });
-  function planText(p) {
+  function planText(p, name) {
     const at = when(new Date(p.at * 1000)), done = p.done ? when(new Date(p.done * 1000)) : '';
     if (p.state === 'waiting') return [p.uses ? `Bruges ${at}` : `Påmindelse ${at}`, p.early ? 'Eller før, hvis grænsen rammes.' : ''];
     if (p.state === 'trying') return p.uses ? ['Prøver at bruge den', p.why === 'nothing' ? 'Der er ikke noget at nulstille lige nu. Hubben prøver igen om lidt.' : p.why ? 'Det gik ikke i første omgang. Hubben prøver igen om lidt.' : ''] : ['Sender påmindelsen', p.why ? 'Den kom ikke frem i første omgang. Hubben prøver igen om lidt.' : ''];
@@ -462,7 +481,7 @@ window.__ui = (() => {
       doubt: 'Hubben fik ikke svar, så den ved ikke, om nulstillingen blev brugt.',
     }[p.why] || (!p.uses ? 'Påmindelsen kunne ikke sendes i tide.' : p.expires ? 'Det lykkedes ikke, før nulstillingen udløb.' : 'Det lykkedes ikke at bruge nulstillingen.')];
     if (p.state === 'failed' && p.why === 'unsent') return ['Påmindelsen kom ikke frem', 'Ingen telefon tog imod den. Brug nulstillingen selv, før den udløber.'];
-    return ['Det lykkedes ikke', { nothing: 'Der var ikke noget at nulstille på det tidspunkt.', none: 'ChatGPT siger, at der ikke er en nulstilling at bruge.' }[p.why] || 'ChatGPT svarede ikke. Brug den selv, eller planlæg den igen.'];
+    return ['Det lykkedes ikke', { nothing: 'Der var ikke noget at nulstille på det tidspunkt.', none: `${name} siger, at der ikke er en nulstilling at bruge.` }[p.why] || `${name} svarede ikke. Brug den selv, eller planlæg den igen.`];
   }
 
   function resets(s, { onBeforeAsk } = {}) {
@@ -477,16 +496,17 @@ window.__ui = (() => {
     const expiry = avail > 0 && expires ? resetExpiry(expires) : '';
     const countText = webOnly ? 'Tjek på udbyderens side' : avail > 0 && app === 0 ? `${avail} gemt` : `${avail} klar til brug`;
     const hint = webOnly ? 'Antallet vises kun på udbyderens egen side lige nu.' : avail === 0 ? 'Du har ingen gemte nulstillinger lige nu.' : app === 0 ? 'Ingen kan bruges endnu — kræver at en grænse har under 80 % tilbage.' : '';
-    const btn = button(webOnly ? 'Åbn nulstillinger' : 'Brug nulstilling', () => { onBeforeAsk?.(); confirmReset(s); }, { name: shortAgent(s.name) });
-    btn.disabled = !canUse;
+    const btn = button(webOnly ? 'Åbn nulstillinger' : 'Brug nulstilling', () => confirmReset(s, onBeforeAsk), { name: shortAgent(s.name) });
+    btn.disabled = !canUse || plan?.state === 'trying';
     const name = { name: shortAgent(s.name) };
     const make = (label) => button(label, () => planReset(s, onBeforeAsk), name);
-    const [planned, more] = plan ? planText(plan) : [];
+    const [planned, more] = plan ? planText(plan, shortAgent(s.name)) : [];
     const visit = plan && /^(reminded|failed)$/.test(plan.state) && /^https:/.test(plan.link) && avail + webOnly > 0;
     return el('div', 'u-reset',
       el('div', 'u-reset-top', el('span', '', 'Gemte nulstillinger'), el('b', '', countText)),
       expiry && el('small', '', expiry),
       hint && el('small', '', hint),
+      r.stale_since && !s.stale_since && el('small', '', `Antallet er fra ${when(new Date(r.stale_since * 1000))}.`),
       plan && el('div', `u-plan${open || /^(used|reminded)$/.test(plan.state) ? '' : ' bad'}`, icon(plan.uses ? 'clock' : 'bell'), el('span', '', el('b', '', planned), more && el('small', '', more))),
       el('div', 'u-reset-foot', visit ? button('Åbn siden', () => { window.open(plan.link, '_blank', 'noopener,noreferrer'); }, name) : btn,
         open ? [make('Ret'), button('Fjern', () => { onBeforeAsk?.(); dropPlan(s); }, name)] : (avail > 0 || webOnly) && r.plan_uses !== undefined && make(r.plan_uses ? 'Planlæg' : 'Planlæg påmindelse')));
