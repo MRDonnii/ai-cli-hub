@@ -2763,6 +2763,10 @@
 "Store opgaver (flere dele)": "Large multi-part tasks",
 "God til: ": "Good for: ",
 "Hvorfor vælge den: ": "Why choose it: ",
+"Assistent": "Assistant",
+"Assistenten kunne ikke tjekke lige nu": "The assistant could not check right now",
+"Jeg holder øje med hængere, fejl, opgaver i kø og planlagte kørsler uden at bruge tokens.": "I watch for stalls, failures, queued tasks and scheduled runs without using any tokens.",
+"Alt er roligt. Der er intet, der kræver dig.": "All calm. Nothing needs you.",
 "Vælg": "Select"
 },
 "moenstre": {
