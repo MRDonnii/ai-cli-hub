@@ -210,11 +210,12 @@
 .sh-seg { display:flex; flex-wrap:wrap; gap:2px; padding:3px; border-radius:12px; background:var(--hover); }
 .sh-seg button { flex:1 0 auto; min-height:30px; padding:0 6px; border-radius:9px; color:var(--muted); font-size:13px; text-align:center; white-space:nowrap; }
 .sh-seg [aria-checked="true"] { background:color-mix(in srgb, var(--text) 13%, transparent); color:var(--text); }
-.sh-list { display:flex; flex-direction:column; gap:1px; max-height:var(--models, 160px); overflow-y:auto; overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:var(--border) transparent; }
+.sh-list { display:flex; flex-direction:column; gap:1px; max-height:var(--models, 220px); overflow-y:auto; overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:var(--border) transparent; }
 .sh-list.more { mask-image:linear-gradient(#000 calc(100% - 30px), transparent); -webkit-mask-image:linear-gradient(#000 calc(100% - 30px), transparent); }
 .sh-pick .sh-more { width:100%; padding:0 8px; color:var(--muted); font-size:13px; }
-.sh-list button { flex:none; padding:0 34px 0 8px; }
+.sh-list button { flex:none; padding:5px 34px 5px 8px; }
 .sh-list button span { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.sh-list button .sh-model-sub { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11.5px; line-height:1.3; color:var(--faint); margin-top:1px; }
 .sh-list [aria-checked="true"]::after { content:""; position:absolute; right:11px; top:50%; width:5px; height:10px; margin-top:-7px; border:solid var(--text); border-width:0 1.8px 1.8px 0; transform:rotate(42deg); }
 
 .sh-place { max-width:760px; min-height:28px; margin:6px auto 0; padding:0 8px; display:flex; align-items:center; gap:2px; }

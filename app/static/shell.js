@@ -759,8 +759,9 @@
       const list = el('div', cls);
       list.setAttribute('role', 'radiogroup');
       list.setAttribute('aria-label', label);
-      for (const [value, name, note] of options) {
+      for (const [value, name, note, desc] of options) {
         const b = btn('', name, null, () => { choose(select, value); paintPick(); });
+        if (desc) b.append(el('small', 'sh-model-sub', desc));
         if (note) b.title = note;
         b.dataset.v = `${label}:${value}`;
         b.setAttribute('role', 'radio');
@@ -798,7 +799,12 @@
     // Kun de nyeste modeller, til man beder om resten
     let allFor = null, opensDown = false;
     function modelGroup() {
-      const all = [...selects.model.options].map((o) => [o.value, ...modelName(o.textContent)]), agent = selects.provider.value;
+      const agent = selects.provider.value;
+      const all = [...selects.model.options].map((o) => {
+        const [nm, note] = modelName(o.textContent);
+        const desc = window.__modeller?.brief?.(agent, o.value) || note || '';
+        return [o.value, nm, note, desc];
+      });
       const short = window.__shortModels(agent, all.map((m) => m[0]), selects.model.value), open = allFor === agent;
       const box = group('sh-list', 'Model', selects.model, open ? all : all.filter((m) => short.includes(m[0])));
       if (!box) return box;

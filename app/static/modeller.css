@@ -3,7 +3,9 @@
 .mg-wrap > * { flex:none; }
 .mg-intro { margin:0; color:var(--muted); font-size:14px; line-height:1.45; }
 .mg-filters { display:flex; flex-wrap:wrap; gap:6px; }
-.mg-chip { min-height:32px; padding:4px 12px; border:1px solid var(--border); border-radius:999px; background:var(--panel); color:var(--muted); font:inherit; font-size:13px; cursor:pointer; transition:background-color .15s, color .15s, border-color .15s; }
+.mg-prov-filters { padding-bottom:2px; }
+.mg-chip { min-height:32px; padding:4px 12px; display:inline-flex; align-items:center; gap:6px; border:1px solid var(--border); border-radius:999px; background:var(--panel); color:var(--muted); font:inherit; font-size:13px; cursor:pointer; transition:background-color .15s, color .15s, border-color .15s; }
+.mg-tab-dot { width:8px; height:8px; border-radius:50%; flex:none; }
 .mg-chip:hover { color:var(--text); border-color:var(--border-2); }
 .mg-chip[aria-pressed="true"] { background:var(--active); color:var(--text); border-color:var(--border-2); font-weight:500; }
 

@@ -761,8 +761,8 @@
   function closeAll(instant) { [...overlays].reverse().forEach((o) => o.close(instant)); }
 
   // Rækker i ark
-  function row({ icon, text: words, sub, check, dot, live, danger, quiet, color, run }) {
-    const b = el('button', `mb-row${danger ? ' danger' : ''}${quiet ? ' quiet' : ''}`, icon && svg(icon), el('span', 'mb-row-t', words), live ? star() : dot ? el('i', 'mb-dot') : null, sub && el('span', 'mb-row-s', sub), check !== undefined && el('span', `mb-check${check ? ' on' : ''}`, svg('check')));
+  function row({ icon, text: words, desc, sub, check, dot, live, danger, quiet, color, run }) {
+    const b = el('button', `mb-row${danger ? ' danger' : ''}${quiet ? ' quiet' : ''}`, icon && svg(icon), el('span', 'mb-row-t', words, desc && el('small', '', desc)), live ? star() : dot ? el('i', 'mb-dot') : null, sub && el('span', 'mb-row-s', sub), check !== undefined && el('span', `mb-check${check ? ' on' : ''}`, svg('check')));
     b.type = 'button';
     if (check !== undefined) b.setAttribute('aria-pressed', String(check));
     if (color) { b.firstChild.classList.add('mb-tile'); b.firstChild.style.setProperty('--c', color); }
@@ -959,7 +959,12 @@
             window.__husk?.picks(again),
             kinds,
             el('div', 'mb-group', el('h3', '', 'Hvem svarer'), agents),
-            group('Model', ...models.map((o) => row({ text: o.textContent.replace(/^Claude (?=.)/, '').trim(), check: o.value === $('chat-model').value, run: () => { setSelect('chat-model', o.value); again(); } })),
+            group('Model', ...models.map((o) => row({
+              text: o.textContent.replace(/^Claude (?=.)/, '').trim(),
+              desc: window.__modeller?.brief?.($('chat-provider').value, o.value) || '',
+              check: o.value === $('chat-model').value,
+              run: () => { setSelect('chat-model', o.value); again(); },
+            })),
               short.length < options.length && row({ text: allModels ? 'Vis færre modeller' : 'Vis flere modeller', quiet: true, run: () => { allModels = !allModels; again(); } }),
               window.__modeller && row({ icon: 'usage', text: 'Sammenlign modeller & tokenforbrug', quiet: true, run: () => { me.close(); window.__modeller.open(); } })),
             effortSlider(),
