@@ -801,11 +801,18 @@
       const all = [...selects.model.options].map((o) => [o.value, ...modelName(o.textContent)]), agent = selects.provider.value;
       const short = window.__shortModels(agent, all.map((m) => m[0]), selects.model.value), open = allFor === agent;
       const box = group('sh-list', 'Model', selects.model, open ? all : all.filter((m) => short.includes(m[0])));
-      if (!box || short.length === all.length) return box;
-      const more = btn('sh-more', open ? 'Vis færre modeller' : 'Vis flere modeller', null, () => { allFor = open ? null : agent; paintPick(); });
-      more.dataset.v = 'more';
-      more.setAttribute('aria-expanded', String(open));
-      box.append(more);
+      if (!box) return box;
+      if (short.length !== all.length) {
+        const more = btn('sh-more', open ? 'Vis færre modeller' : 'Vis flere modeller', null, () => { allFor = open ? null : agent; paintPick(); });
+        more.dataset.v = 'more';
+        more.setAttribute('aria-expanded', String(open));
+        box.append(more);
+      }
+      if (window.__modeller) {
+        const guide = btn('sh-guide-btn', 'Sammenlign modeller & tokenforbrug', 'usage', () => { closeMenus(); window.__modeller.open(); });
+        guide.dataset.v = 'guide';
+        box.append(guide);
+      }
       return box;
     }
     // Kortet holder sig under toplinjen og inden for vinduet. Er listen for lang til pladsen, ruller den.

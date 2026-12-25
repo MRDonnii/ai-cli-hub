@@ -45,12 +45,13 @@
       });
     })));
     const ls = d.local_stats;
-    ui.draw(box, [all, best, ls, new Date().toDateString()], () => (all.every((s) => s.status === 'logged_out') ? ui.empty('meter', 'Her kan du se, hvor meget du har brugt hos hver agent, og hvor meget der er tilbage.', ui.button('Log ind', () => window.__needLogin(), { cls: 'lead' })) : [
+    ui.draw(box, [all, best, ls, new Date().toDateString(), Boolean(window.__modeller), (window.__chatState?.catalog?.providers || []).length], () => (all.every((s) => s.status === 'logged_out') ? ui.empty('meter', 'Her kan du se, hvor meget du har brugt hos hver agent, og hvor meget der er tilbage.', ui.button('Log ind', () => window.__needLogin(), { cls: 'lead' })) : [
       best && el('div', 'use-best', el('p', 'u-lead', `Der er bedst plads hos ${ui.shortAgent(best.name)} lige nu.`),
         el('div', 'u-btns', ui.button('Start en samtale', () => window.__startChatWithProvider(best.chat_provider), { cls: 'lead' }))),
       !best && all.length && (shown.length ? el('p', 'u-lead', 'Der er ikke meget plads tilbage nogen steder.') : ui.note('Log ind på en konto, så kan du se, hvor meget plads der er.', 'soft')),
       shown.length && el('div', 'use-grid', ...shown.map(account)),
       rest.length && group(rest.some((s) => s.status === 'ok') ? 'Konti uden tal' : 'Ikke logget ind', rest.map(silent)),
+      window.__modeller?.section(d),
       ls && group('Brugt her i hubben', [
         row({ title: 'Samtaler', value: ls.total_chats.toLocaleString('da-DK') }),
         row({ title: 'Beskeder', value: ls.total_messages.toLocaleString('da-DK') }),

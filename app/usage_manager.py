@@ -636,28 +636,86 @@ def _fetch_agy_usage_sync(account: str = "agy", name: str = "Antigravity CLI (ag
         return base
 
 
+def _model_bucket(provider: str, model: str) -> str:
+    """Samler varianter af samme model (fx claude-sonnet-5-6 og claude-sonnet-5-5) under én nøgle til statistik."""
+    fam = accounts.family(provider) if provider else "ukendt"
+    m = re.sub(r"\[.*\]$", "", (model or "").strip().lower())
+    if not m or m == "<synthetic>":
+        return ""
+    if fam == "claude":
+        for k in ("opus", "sonnet", "haiku", "fable"):
+            if k in m:
+                return f"claude:{k}"
+        return f"claude:{m}"
+    if fam == "agy":
+        if "orchestrator" in m and ("opus" in m or "claude" in m):
+            return "agy:orchestrator-opus"
+        if "orchestrator" in m and "neon" in m:
+            return "agy:orchestrator-neon"
+        if "orchestrator" in m:
+            return "agy:orchestrator-carbon"
+        if "claude-opus" in m or ("opus" in m and "claude" in m):
+            return "agy:claude-opus"
+        if "claude-sonnet" in m or ("sonnet" in m and "claude" in m):
+            return "agy:claude-sonnet"
+        for k in ("neon", "carbon", "helium", "hydrogen", "argon"):
+            if k in m:
+                return f"agy:{k}"
+        return f"agy:{m}"
+    if fam == "codex":
+        for k in ("astra", "sol", "terra", "luna", "mini", "nano"):
+            if k in m:
+                return f"codex:{k}"
+        return "codex:default"
+    if fam == "ollama":
+        return f"ollama:{m.split(':')[0]}"
+    return f"{fam}:{m}"
+
+
 def _local_chat_stats() -> dict[str, Any]:
     chats_dir = DATA_DIR / "chats"
     total_chats = 0
     total_msgs = 0
     by_provider: dict[str, dict[str, int]] = {}
+    by_model: dict[str, dict[str, int]] = {}
     if chats_dir.exists():
         for f in chats_dir.glob("*.json"):
             try:
                 c = json.loads(f.read_text(encoding="utf-8"))
                 total_chats += 1
+                before: dict[str, int] = {}
                 for m in c.get("messages", []):
                     total_msgs += 1
                     if m.get("role") == "assistant":
                         p = m.get("provider") or "ukendt"
-                        st = by_provider.setdefault(p, {"turns": 0, "input_tokens": 0, "output_tokens": 0})
-                        st["turns"] += 1
                         u = m.get("usage") or {}
+                        in_t = int(u.get("input_tokens") or 0) + int(u.get("cache_read_input_tokens") or 0) + int(u.get("cache_creation_input_tokens") or 0)
+                        out_t = int(u.get("output_tokens") or 0)
+                        think_t = int(u.get("thinking_tokens") or 0)
+                        raw_total = int(u.get("total_tokens") or 0) or (in_t + out_t + think_t)
+                        if p.startswith("codex") or u.get("total_tokens") or (p == "ollama" and m.get("surface") != "chat"):
+                            skey = f"{p}:{m.get('sid') or ''}"
+                            prev = before.get(skey, 0)
+                            delta = raw_total - prev if raw_total >= prev else raw_total
+                            before[skey] = raw_total
+                        else:
+                            delta = raw_total
+                        st = by_provider.setdefault(p, {"turns": 0, "input_tokens": 0, "output_tokens": 0, "total_tokens": 0})
+                        st["turns"] += 1
                         st["input_tokens"] += int(u.get("input_tokens") or 0)
-                        st["output_tokens"] += int(u.get("output_tokens") or 0)
+                        st["output_tokens"] += out_t
+                        st["total_tokens"] += max(0, delta)
+                        bkey = _model_bucket(p, str(m.get("model") or ""))
+                        if bkey:
+                            bm = by_model.setdefault(bkey, {"turns": 0, "total_tokens": 0, "output_tokens": 0, "avg_tokens": 0})
+                            bm["turns"] += 1
+                            bm["total_tokens"] += max(0, delta)
+                            bm["output_tokens"] += out_t
             except Exception:
                 continue
-    return {"total_chats": total_chats, "total_messages": total_msgs, "by_provider": by_provider}
+    for bm in by_model.values():
+        bm["avg_tokens"] = round(bm["total_tokens"] / bm["turns"]) if bm["turns"] else 0
+    return {"total_chats": total_chats, "total_messages": total_msgs, "by_provider": by_provider, "by_model": by_model}
 
 
 def _pick_recommendation(subs: list[dict[str, Any]]) -> dict[str, Any] | None:

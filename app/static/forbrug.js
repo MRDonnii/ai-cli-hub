@@ -110,7 +110,7 @@
     const fresh = ui.button('Hent igen', () => window.__refreshUsage(true).catch(() => {}), { icon: 'refresh' });
     fresh.dataset.bliv = ''; // overblikket bliver åbent
     fresh.classList.add('fb-again');
-    return el('div', 'fb-foot', failed && usage && ui.note('Nye tal kunne ikke hentes. Prøv igen om lidt.', 'soft'), ui.button('Se alt forbrug', () => { shut(); ui.open('usage'); }), fresh,
+    return el('div', 'fb-foot', failed && usage && ui.note('Nye tal kunne ikke hentes. Prøv igen om lidt.', 'soft'), ui.button('Se alt forbrug', () => { shut(); ui.open('usage'); }), window.__modeller && ui.button('Modeller & tokens', () => { shut(); window.__modeller.open(); }), fresh,
       usage?.updated_at && el('small', '', `Hentet ${ui.when(new Date(usage.updated_at * 1000))}`));
   }
 

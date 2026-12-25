@@ -2752,7 +2752,18 @@
 "Login er udløbet. Log ind igen under Konti.": "Login expired. Sign in again under Accounts.",
 "Køen er sat på pause.": "The queue is paused.",
 "Skift til Kode": "Switch to Code",
-"Jeg har skiftet samtalen til Kode nu. Fortsæt og udfør det, vi lige aftalte ovenfor.": "I have switched the conversation to Code now. Continue and carry out what we just agreed above."
+"Jeg har skiftet samtalen til Kode nu. Fortsæt og udfør det, vi lige aftalte ovenfor.": "I have switched the conversation to Code now. Continue and carry out what we just agreed above.",
+"Modeller & tokenforbrug": "Models & token usage",
+"Sammenlign modeller & tokenforbrug": "Compare models & token usage",
+"Modeller & tokens": "Models & tokens",
+"Alle modeller": "All models",
+"Lette spørgsmål & småting": "Quick questions & small edits",
+"Hverdagskode & UI": "Everyday coding & UI",
+"Svær arkitektur & fejl": "Hard architecture & bugs",
+"Store opgaver (flere dele)": "Large multi-part tasks",
+"God til: ": "Good for: ",
+"Hvorfor vælge den: ": "Why choose it: ",
+"Vælg": "Select"
 },
 "moenstre": {
 "Flyt til {navn}": "Move to {navn}",
