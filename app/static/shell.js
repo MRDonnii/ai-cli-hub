@@ -47,6 +47,7 @@
     accounts: '<circle cx="8" cy="15" r="4"/><path d="m11 12 8-8M16 7l2.5 2.5"/>',
     updates: '<path d="M12 19V6M6.5 11 12 5.5l5.5 5.5"/>',
     settings: '<path d="M4 8h9M17 8h3M4 16h3M11 16h9"/><circle cx="15" cy="8" r="2"/><circle cx="9" cy="16" r="2"/>',
+    exit: '<path d="M9 4.5H5.5A1.5 1.5 0 0 0 4 6v12a1.5 1.5 0 0 0 1.5 1.5H9M16 16l4-4-4-4M20 12H9"/>',
   };
   PATHS.projects = PATHS.mappe;
 
@@ -110,6 +111,7 @@
       || Boolean($('slash-menu') && !$('slash-menu').classList.contains('hidden'));
     composerWrap.classList.toggle('has-open-menu', open);
   }
+  let hideMorePop = null;
   function menu(trigger, panel) {
     menus.push({ trigger, panel });
     panel.classList.add('sh-menu', 'hidden');
@@ -118,6 +120,7 @@
     trigger.addEventListener('click', () => {
       const open = panel.classList.contains('hidden');
       closeMenus();
+      hideMorePop?.();
       panel.classList.toggle('hidden', !open);
       trigger.setAttribute('aria-expanded', String(open));
       syncWrapMenu();
@@ -171,20 +174,45 @@
       return b;
     };
     folded.prepend(guestRow());
-    const fold = btn('sh-row sh-more-btn', 'Mere', 'mere', () => setFold(!folded.classList.contains('open')));
+    const fold = btn('sh-row sh-more-btn', 'Mere', 'mere', () => {
+      if (sidebar.classList.contains('collapsed') && !phone.matches) {
+        const next = !folded.classList.contains('pop');
+        closeMenus();
+        folded.style.top = next ? `${fold.offsetTop}px` : '';
+        folded.classList.toggle('pop', next);
+        fold.setAttribute('aria-expanded', String(next));
+      } else {
+        setFold(!folded.classList.contains('open'));
+      }
+    });
     fold.append(svg('chevron'));
+    function closeMorePop() {
+      if (!folded.classList.contains('pop')) return;
+      folded.classList.remove('pop');
+      folded.style.top = '';
+      fold.setAttribute('aria-expanded', String(!sidebar.classList.contains('collapsed') && folded.classList.contains('open')));
+    }
+    hideMorePop = closeMorePop;
     function setFold(open) {
+      folded.classList.remove('pop');
       folded.classList.toggle('open', open);
-      fold.setAttribute('aria-expanded', String(open));
+      fold.setAttribute('aria-expanded', String(!sidebar.classList.contains('collapsed') && open));
       store.set('aihub_mere', open ? '1' : '');
     }
     setFold(store.get('aihub_mere') === '1');
+    folded.addEventListener('click', (e) => { if (e.target.closest('button')) closeMorePop(); });
+    document.addEventListener('pointerdown', (e) => { if (!fold.contains(e.target) && !folded.contains(e.target)) closeMorePop(); });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMorePop(); });
+    new MutationObserver(() => closeMorePop()).observe(sidebar, { attributes: true, attributeFilter: ['class'] });
     main.append(window.__kind.bar(), newBtn, row($('cmdk-open-btn'), 'soeg', 'Søg', el('kbd', '', `${KEY} K`)), fold, folded);
-    // Når siden er en smal stribe, vises navnet ved siden af ikonet
-    sidebar.addEventListener('pointerover', (e) => {
+    // Når siden er en smal stribe, vises navnet ved siden af ikonet (men aldrig inde i åbne menuer)
+    const setTip = (e) => {
       const b = e.target.closest?.('.sh-main-nav button, .sh-account');
-      if (b) b.dataset.tip = b.querySelector('span:not(.sh-ic):not(.sh-avatar)')?.textContent || '';
-    });
+      if (!b || b.closest('.sh-menu, .sh-more-box.pop')) return;
+      b.dataset.tip = b.querySelector('span:not(.sh-ic):not(.sh-avatar)')?.textContent || b.getAttribute('aria-label') || $('current-user')?.textContent?.trim() || '';
+    };
+    sidebar.addEventListener('pointerover', setTip);
+    sidebar.addEventListener('focusin', setTip);
 
     // Elementer, som de andre filer bruger, men som ikke længere vises
     const old = el('div', 'hidden', nav('chat'), $('chat-prov-pills'), $('chat-search-input'), $('chat-autosort-btn'), $('chat-new-proj-btn'));
@@ -197,8 +225,7 @@
     new MutationObserver(syncAvatar).observe(userName, { childList: true, characterData: true, subtree: true });
     syncAvatar();
     const accMenu = el('div', '');
-    const logout = $('logout-btn');
-    logout.className = 'sh-row';
+    const logout = row($('logout-btn'), 'exit', $('logout-btn')?.textContent?.trim() || 'Log ud');
     accMenu.append(
       navItem('settings', 'Indstillinger'), guestRow(), navItem('accounts', 'Konti og login'), navItem('updates', 'Opdateringer'),
       el('hr', ''), navItem('dashboard', 'Oversigt'), navItem('projects', 'Mapper'), navItem('remote', 'Remote Control'), btn('sh-row', 'Genveje', 'genveje', showKeys),

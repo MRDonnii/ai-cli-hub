@@ -109,19 +109,25 @@
 @media (min-width:821px) {
   .sh-open-side { display:none; }
   .shell .sidebar { position:relative; overflow:visible; }
-  /* Foldet sammen: en smal stribe, hvor ikonerne står præcis, hvor de stod før */
+  /* Foldet sammen: en smal stribe, hvor ikonerne står snorlige på midterlinjen, og åbne menuer viser fuld tekst */
   .shell .sidebar.collapsed { width:59px; flex-basis:59px; padding-left:0; padding-right:0; }
-  .shell .sidebar.collapsed :is(.nav, .sh-main-nav) { overflow:visible; }
-  .shell .sidebar.collapsed .sidebar-top { padding-left:12px; }
+  .shell .sidebar.collapsed :is(.nav, .sh-main-nav) { overflow:visible; position:relative; }
+  .shell .sidebar.collapsed .sidebar-top { padding-left:12px; padding-right:12px; justify-content:center; }
   .shell .sidebar.collapsed :is(.sh-brand, .chat-thread-list, .sh-main-nav kbd, .sh-more-btn .sh-ic:last-child, .pg-nav-run, #current-user, .sh-account > .sh-ic) { display:none; }
-  .shell .sidebar.collapsed :is(.sh-main-nav button, .sh-account) { position:relative; width:39px; }
-  .shell .sidebar.collapsed .sh-main-nav button > span:not(.sh-ic) { display:none; }
-  .shell .sidebar.collapsed button > .sh-ic { display:inline-flex; }
+  .shell .sidebar.collapsed :is(.sh-main-nav > button, .sh-main-nav > .sh-more-box:not(.pop) > button, .sh-account) { position:relative; width:39px; padding:0; justify-content:center; }
+  .shell .sidebar.collapsed :is(.kind-bar button, .sh-main-nav > button, .sh-main-nav > .sh-more-box:not(.pop) > button) > span:not(.sh-ic) { display:none; }
+  .shell .sidebar.collapsed :is(.kind-bar button, .sh-main-nav > button, .sh-main-nav > .sh-more-box > button) > .sh-ic { display:inline-flex; margin:0; }
+  /* Når sidebaren er kollapset, foldes Mere ikke ud som nøgne ikoner i striben, men åbner som en menu med ikoner og tekst */
+  .shell .sidebar.collapsed .sh-more-box:not(.pop) :is(.nav-item:not(.active), .sh-row) { display:none; }
+  .shell .sidebar.collapsed .sh-more-box.pop { position:absolute; z-index:65; left:calc(100% + 6px); top:118px; width:248px; padding:6px; background:var(--panel); border:1px solid var(--border); border-radius:12px; box-shadow:0 12px 32px var(--shadow-c); }
+  .shell .sidebar.collapsed .sh-more-box.pop :is(.nav-item, .sh-row) { display:flex; width:100%; padding:0 10px; justify-content:flex-start; color:var(--text); animation:none; }
+  .shell .sidebar.collapsed .sh-more-box.pop :is(.nav-item, .sh-row) > span:not(.sh-ic) { display:inline; }
   .shell .sidebar.collapsed .sidebar-footer { margin-top:auto; border-color:transparent; }
-  .shell .sidebar.collapsed .sh-menu { right:auto; width:248px; }
-  .shell .sidebar.collapsed :is(.sh-main-nav button, .sh-account)::after { content:attr(data-tip); position:absolute; z-index:70; left:calc(100% + 10px); top:50%; transform:translate(-4px, -50%); padding:6px 10px; border-radius:8px; background:var(--text); color:var(--bg); font-size:12.5px; white-space:nowrap; opacity:0; pointer-events:none; transition:opacity .12s, transform .12s; }
-  .shell .sidebar.collapsed :is(.sh-main-nav button, .sh-account):is(:hover, :focus-visible)::after { opacity:1; transform:translate(0, -50%); }
-  .shell .sidebar.collapsed .sh-account[aria-expanded="true"]::after { display:none; }
+  .shell .sidebar.collapsed .sh-menu { left:0; right:auto; width:248px; }
+  .shell .sidebar.collapsed .sh-menu :is(.nav-item, .sh-row) { display:flex; width:100%; padding:0 10px; justify-content:flex-start; }
+  .shell .sidebar.collapsed .sh-menu :is(.nav-item, .sh-row) > span:not(.sh-ic) { display:inline; }
+  .shell .sidebar.collapsed :is(.kind-bar button, .sh-main-nav > button, .sh-main-nav > .sh-more-box:not(.pop) > button, .sh-account)[data-tip]:not([data-tip=""], [aria-expanded="true"])::after { content:attr(data-tip); position:absolute; z-index:70; left:calc(100% + 10px); top:50%; transform:translate(-4px, -50%); padding:6px 10px; border-radius:8px; background:var(--text); color:var(--bg); font-size:12.5px; white-space:nowrap; opacity:0; pointer-events:none; transition:opacity .12s, transform .12s; }
+  .shell .sidebar.collapsed :is(.kind-bar button, .sh-main-nav > button, .sh-main-nav > .sh-more-box:not(.pop) > button, .sh-account)[data-tip]:not([data-tip=""], [aria-expanded="true"]):is(:hover, :focus-visible)::after { opacity:1; transform:translate(0, -50%); }
   .sidebar.collapsed.sh-news .sh-side-btn { position:relative; }
   .sidebar.collapsed.sh-news .sh-side-btn::after { content:""; position:absolute; top:5px; right:4px; width:8px; height:8px; border-radius:50%; background:var(--focus); box-shadow:0 0 0 2px var(--bg-2); }
 }

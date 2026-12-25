@@ -130,29 +130,29 @@ code {
   transition: width 0.2s ease, flex-basis 0.2s ease, padding 0.2s ease, border-color 0.2s ease;
   overflow: hidden;
 }
-.sidebar.collapsed {
+html:not(.shell) .sidebar.collapsed {
   width: 64px;
   flex-basis: 64px;
   padding-left: 8px;
   padding-right: 8px;
 }
-.sidebar.collapsed .logo-title,
-.sidebar.collapsed .logo-sub,
-.sidebar.collapsed .nav-section,
-.sidebar.collapsed .nav-item > span:not(.nav-ic),
-.sidebar.collapsed .user-row > span:not(.user-dot),
-.sidebar.collapsed #logout-btn {
+html:not(.shell) .sidebar.collapsed .logo-title,
+html:not(.shell) .sidebar.collapsed .logo-sub,
+html:not(.shell) .sidebar.collapsed .nav-section,
+html:not(.shell) .sidebar.collapsed .nav-item > span:not(.nav-ic),
+html:not(.shell) .sidebar.collapsed .user-row > span:not(.user-dot),
+html:not(.shell) .sidebar.collapsed #logout-btn {
   display: none;
 }
-.sidebar.collapsed .sidebar-top,
-.sidebar.collapsed .sidebar-footer {
+html:not(.shell) .sidebar.collapsed .sidebar-top,
+html:not(.shell) .sidebar.collapsed .sidebar-footer {
   justify-content: center;
 }
-.sidebar.collapsed .nav-item {
+html:not(.shell) .sidebar.collapsed .nav-item {
   justify-content: center;
   padding: 10px 0;
 }
-.sidebar.collapsed .nav-ic {
+html:not(.shell) .sidebar.collapsed .nav-ic {
   font-size: 18px;
 }
 
