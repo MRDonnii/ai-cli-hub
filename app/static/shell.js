@@ -688,6 +688,7 @@
       if (covered) { if (key === 'escape') { $('slash-menu').classList.add('hidden'); syncWrapMenu(); } return; }
       if (chatting && cmd && key === 'enter' && e.target === input) { e.preventDefault(); $(st.activeRuns[st.activeChatId] ? 'chat-send-now-btn' : 'chat-send-btn').click(); return; }
       if (key === 'escape' && chatting && !window.__actions?.editing && !window.__dikt?.on && !e.target.closest?.('.sh-rename, .git-drawer, .sp-box, .ag-panel, [role="dialog"]') && !$('chat-stop-btn').classList.contains('hidden')) { e.preventDefault(); $('chat-stop-btn').click(); return; }
+      if (chatting && e.altKey && !cmd && !e.shiftKey && e.code === 'KeyK' && window.__kortned?.accept()) { e.preventDefault(); return; }
       if (cmd || e.altKey || inField(e.target)) return;
       if (e.key === '?') { e.preventDefault(); showKeys(); return; }
       // Man kan bare begynde at skrive
@@ -700,7 +701,7 @@
     for (const [label, ...combo] of [
       ['Søg i alt', KEY, 'K'], ['Find i samtalen', KEY, 'F'], ['Ny samtale', KEY, 'Skift', 'O'], ['Skjul eller vis siden', KEY, 'B'],
       ['Send', 'Enter'], ['Ny linje', 'Skift', 'Enter'], ['Send med det samme, mens der svares', KEY, 'Enter'], ['Stop svaret', 'Esc'],
-      ['Indsæt et billede', KEY, 'V'], ['Brug en skill', '/'], ['Vis genveje', '?'],
+      ['Indsæt et billede', KEY, 'V'], ['Brug en skill', '/'], ['Kort samtalen ned, når det foreslås', KEY === '⌘' ? '⌥' : 'Alt', 'K'], ['Vis genveje', '?'],
     ]) list.append(el('dt', '', label), el('dd', '', ...combo.map((k) => el('kbd', '', k))));
     const close = btn('sh-icon', 'Luk', null, () => d.close());
     close.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="m6.5 6.5 11 11M17.5 6.5l-11 11"/></svg>';

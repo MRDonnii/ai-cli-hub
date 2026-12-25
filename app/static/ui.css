@@ -97,8 +97,15 @@ a.u-btn, a.u-btn span { text-decoration:none; }
 .u-reset-top > span { color:var(--muted); font-size:14px; }
 .u-reset-top > b { font-size:14px; font-weight:500; font-variant-numeric:tabular-nums; }
 .u-reset > small { color:var(--faint); font-size:13px; text-wrap:pretty; }
-.u-reset-foot { display:flex; align-items:center; gap:8px; margin-top:4px; }
-.u-reset-foot .u-btn { min-height:36px; padding:6px 14px; font-size:14px; }
+.u-reset-foot { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:4px; }
+.u-reset-foot .u-btn { min-height:44px; padding:6px 14px; font-size:14px; }
+.u-plan { display:flex; gap:10px; margin-top:4px; }
+.u-plan > span:last-child { display:flex; flex-direction:column; gap:2px; min-width:0; }
+.u-plan b { font-size:14px; line-height:22px; font-weight:500; font-variant-numeric:tabular-nums; }
+.u-plan small { color:var(--faint); font-size:13px; text-wrap:pretty; }
+.u-plan.bad b { color:var(--warn-text); }
+.u-two { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+.u-two .u-input { min-width:0; }
 
 /* --- Felter --- */
 .u-fields { display:flex; flex-direction:column; gap:16px; }

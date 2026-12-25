@@ -1480,7 +1480,7 @@ def _find(name: str) -> tuple[str, str]:
 
 
 def main(argv: list[str]) -> int:
-    if not argv or argv[0] in ("-h", "--help"):
+    if not argv or argv[0] in ("-h", "--help", "help"):
         print("testmaskine list | install | wait | exec | put | get | open | screenshot | click | type | key | start | stop | save | reset")
         return 0
     cmd, *rest = argv

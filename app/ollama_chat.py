@@ -108,7 +108,7 @@ def main() -> int:
                     say(type="delta", text=msg["content"])
                 if ev.get("done"):
                     read, wrote = ev.get("prompt_eval_count") or 0, ev.get("eval_count") or 0
-                    say(type="result", usage={"input_tokens": read, "output_tokens": wrote, "context": {"used": read + wrote, "size": ask["context"]}},
+                    say(type="result", usage={"input_tokens": read, "output_tokens": wrote, "context": {"used": read + wrote, "size": ask["context"], "first": read, "filled": ask.get("filled", 0)}},
                         cut=ev.get("done_reason") == "length")
                     return 0
         raise OllamaError("Forbindelsen til Ollama blev afbrudt midt i svaret.")

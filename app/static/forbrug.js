@@ -37,7 +37,7 @@
   }
 
   // --- Denne samtale ---
-  // Codex melder det samlede tal for hele samtalen hver gang, de andre melder kun det ene svar.
+  // Codex melder det samlede tal for hele samtalen hver gang, og ældre svar fra Gemini gør også (total_tokens). De andre melder kun det ene svar.
   function talk() {
     const pid = agent().id, kind = document.documentElement.classList.contains('chat-surface') ? 'chat' : 'agent';
     const out = { used: 0, size: 0, tokens: 0 }, before = {};
@@ -46,14 +46,16 @@
       const u = m.usage;
       if (m.role !== 'assistant' || !u) continue;
       const all = ['input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'output_tokens'].reduce((n, k) => n + (Number(u[k]) || 0), 0);
-      if (/^codex/.test(m.provider) || (m.provider === 'ollama' && m.surface !== 'chat')) {
+      if (/^codex/.test(m.provider) || u.total_tokens || (m.provider === 'ollama' && m.surface !== 'chat')) {
         const key = `${m.provider} ${m.sid || ''}`;
         out.tokens += all >= (before[key] || 0) ? all - (before[key] || 0) : all;
         before[key] = all;
       } else out.tokens += all;
     }
     // Hukommelsen er den, samtalen fortsætter med: kun det viste svar tæller, når der er flere at vælge imellem.
-    for (const m of messages()) {
+    // Efter en nedkortning kendes tallet først ved det næste svar.
+    const path = messages(), after = st.activeChat?.compact?.after_id;
+    for (const m of path.slice(path.findLastIndex((x) => x.compact_boundary || (after && x.id === after)) + 1)) {
       const u = m.usage;
       if (m.role !== 'assistant' || !u) continue;
       if (m.aside || m.provider !== pid || (m.surface && m.surface !== kind)) continue;

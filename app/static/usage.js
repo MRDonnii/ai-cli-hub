@@ -66,6 +66,7 @@
   ui.head('usage', () => ({ actions: [ui.round('Hent igen', 'refresh', () => load(true))] }));
   for (const name of ['usage', 'dashboard']) ui.onView(name, quiet);
   window.addEventListener('aihub-login', quiet);
+  window.addEventListener('aihub-usage', (e) => paint(e.detail));
   window.addEventListener('aihub-account', () => load(true).catch(() => {}));
   box.append(ui.loading());
 })();

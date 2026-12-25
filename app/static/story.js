@@ -170,12 +170,14 @@
     out.push(text.slice(from));
     return out;
   }
+  // Hubbens egne faste svar står i samtalen på dansk. De oversættes her, for svar fra agenterne røres aldrig.
+  const HUB = /^Samtalen er (kortet ned( og er \d+ % lettere)?|for kort til at blive kortet ned|ryddet\. Næste besked begynder forfra)\.$/;
   // raw: udbyderens egne ord om fejlen, når hubben har sat sine egne i stedet
   function textHtml(text, raw = '', summary = '', key = '') {
     const [said, ...bad] = warnings(text);
     const more = raw && !text.includes(raw) ? `<details class="oops-raw"><summary>Vis detaljer</summary><pre data-raa>${esc(raw)}</pre></details>` : '';
     const sum = summary ? `<details class="wk" data-k="${esc(key)}"><summary><span class="wk-txt">Vis resumé</span>${CHEV}</summary><div class="md-body">${md(summary)}</div></details>` : '';
-    return `${said.trim() ? `<div class="md-body">${md(said)}</div>` : ''}${sum}${bad.map((t) => `<div class="oops">${WARN}<div class="md-body">${md(t)}${more}</div></div>`).join('')}`;
+    return `${said.trim() ? `<div class="md-body">${md(HUB.test(said.trim()) ? window.__t(said.trim()) : said)}</div>` : ''}${sum}${bad.map((t) => `<div class="oops">${WARN}<div class="md-body">${md(t)}${more}</div></div>`).join('')}`;
   }
   // Det, brugeren skrev, mens der blev arbejdet, står inde i svaret, dér hvor agenten læste det.
   const itemHtml = (p, key, live) => (p.t === 'said' ? `<div class="said">${userHtml(p)}</div>` : p.t === 'work' ? workHtml(p, key, live) : p.quiet ? `<p class="carry-on${p.smart ? ' bigger' : ''}">${esc(window.__t(p.text.replace(/[*\n]/g, '')))}</p>` : textHtml(p.text, p.raw, p.summary, key));

@@ -14,7 +14,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterator
 
-from app import claude_live, filer, handover, push, ram_guard, sprog
+from app import claude_live, filer, handover, push, ram_guard, reset_plan, sprog
 from app.chat_manager import active_here, create_chat, is_running, load_chat, save_changes, stream_chat_turn
 from app.cli_manager import start_cli_update
 
@@ -46,7 +46,7 @@ def _default_data() -> dict[str, Any]:
 
 def busy() -> bool:
     """Også mens en opgave gøres klar, og svaret endnu ikke er begyndt."""
-    return bool(_running)
+    return bool(_running) or reset_plan.busy()
 
 
 def _load() -> dict[str, Any]:
@@ -321,6 +321,10 @@ async def _update_programs(now: datetime) -> None:
 
 async def tick(now: float | None = None) -> None:
     now = time.time() if now is None else now
+    try:
+        await reset_plan.tick()
+    except Exception as exc:  # de andre opgaver skal køre alligevel
+        print(f"[AI-CLI-Hub] Planlagte nulstillinger: {exc!r}", flush=True)
     await _update_programs(datetime.fromtimestamp(now))
     for t in _load()["tasks"]:
         slot = _slot(t, now)

@@ -20,6 +20,7 @@ DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
 KNOWN: dict[str, tuple[str, type]] = {
     "chat_projects.json": ("Dine projekter", list),
     "schedules.json": ("Dine planlagte opgaver", dict),
+    "reset_plans.json": ("Dine planlagte nulstillinger", dict),
     "skills.json": ("Dine skills", list),
     "machines.json": ("Dine maskiner", list),
     "container-looks.json": ("Navne og ikoner på dine containere", dict),

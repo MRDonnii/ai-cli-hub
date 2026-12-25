@@ -405,7 +405,22 @@
   function vmCard(v) {
     if (v.state === 'creating') return vmRow(v);
     const b = ui.button(offText(v.idle), () => editIdle(v), { cls: 'mach-off', icon: 'clock', name: v.title || v.name });
-    return el('div', 'mach-vm', vmRow(v), b);
+    return el('div', 'mach-vm', vmRow(v), b, moveHint(v));
+  }
+
+  // --- Flyt ind i hubben: kun for dem, der stadig ligger for sig selv i Docker. Aldrig uden et tryk ---
+  const canMove = (v) => v.state !== 'creating' && !v.busy && v.stay === '' && !(v.state === 'running' && !v.ready);
+  const askMove = (v) => {
+    const title = v.title || v.name;
+    return ask({ title: `Flyt ${title} ind i hubben?`, yes: 'Flyt', submit: () => act(v, 'move'), text: `Så ligger den ikke længere for sig selv i serverens Docker-liste. Alt på maskinen følger med. ${v.state === 'running' ? 'Den bliver genstartet.' : 'Den bliver tændt for at se, om den virker, og slukket igen.'} Det tager et par minutter.` });
+  };
+  // Vises direkte på kortet og i containerlisten. stay er tom, når den kan flytte, og ellers grunden. Uden stay er der intet at vise.
+  function moveHint(v) {
+    if (typeof v.stay !== 'string') return null;
+    const can = canMove(v);
+    if (!v.stay && !can) return null;
+    return el('div', 'mach-move', v.error && note(v.error, 'bad'), note(v.stay || 'Den ligger stadig for sig selv i Docker.', 'soft'),
+      can && ui.button('Flyt ind i hubben', () => askMove(v), { cls: 'mach-off', icon: 'box', name: v.title || v.name }));
   }
 
   function openVm(id) {
@@ -427,7 +442,7 @@
         ].filter(Boolean), facts),
         made && group('', [row({ icon: 'clock', title: 'Slukker selv', value: v.idle ? `Efter ${idleText(v.idle)}` : 'Aldrig', run: () => editIdle(v) })],
           v.idle ? `Den tænder, når du eller en agent skal bruge den, og slukker selv, når den ikke har været brugt i ${idleText(v.idle)}.` : 'Den tænder, når du eller en agent skal bruge den. Du skal selv slukke den igen.'),
-        made && !v.busy && v.stay === '' && !(on && !v.ready) && group('', [row({ icon: 'box', title: 'Flyt ind i hubben', arrow: false, run: sure({ title: `Flyt ${title} ind i hubben?`, yes: 'Flyt', submit: () => act(v, 'move'), text: `Så ligger den ikke længere for sig selv i serverens Docker-liste. Alt på maskinen følger med. ${on ? 'Den bliver genstartet.' : 'Den bliver tændt for at se, om den virker, og slukket igen.'} Det tager et par minutter.` }) })],
+        canMove(v) && group('', [row({ icon: 'box', title: 'Flyt ind i hubben', arrow: false, run: () => askMove(v) })],
           'Den gamle container fjernes først, når maskinen er set virke inde i hubben. Går det galt, bliver den, hvor den er. Start den ikke selv i Docker imens.'),
         made && v.stay && note(v.stay, 'soft'),
         made && v.inside && note('USB-enheder kan ikke bruges på den. Hubben har med vilje ikke adgang til serverens USB-stik.', 'soft'),
@@ -771,6 +786,9 @@
 
   function openContainers(id) {
     let all = null, find = '';
+    const moving = new Set();
+    // Testmaskinerne hentes allerede af siden bagved, så listen følger bare med
+    const vmOf = (c) => { const v = (S.vms[id] || []).find((x) => x.name === c.name); return v && { ...v, mid: id }; };
     const list = el('div', ''), msg = note('Henter …', 'soft');
     const load = async () => {
       all = (await api(`/api/machines/${enc(id)}/containers`)).containers || [];
@@ -778,11 +796,26 @@
       msg.textContent = `${on} kører, ${all.length - on} er stoppet.`;
       paint();
     };
-    const paint = () => all && ui.draw(list, [find, all], () => {
+    const paint = () => all && ui.draw(list, [find, all, all.map((c) => { const v = vmOf(c); return v && [v.stay, v.busy, v.error, v.state, v.ready]; })], () => {
       const shown = all.filter((c) => !find || `${c.name} ${c.image} ${c.text || ''}`.toLowerCase().includes(find));
-      return shown.length ? ui.list(...shown.map((c) => row({ lead: picture(c), title: window.__raa(c.name), sub: c.text ? `${c.state === 'running' ? '' : 'Stoppet · '}${c.text}` : c.status, wrap: true, key: `c ${c.name}`, run: () => openContainer(id, c, load) }))) : ui.empty('box', find ? 'Ingen containere passer på det, du har skrevet.' : 'Der er ingen containere på maskinen.');
+      const entry = (c) => {
+        const r = row({ lead: picture(c), title: window.__raa(c.name), sub: c.text ? `${c.state === 'running' ? '' : 'Stoppet · '}${c.text}` : c.status, wrap: true, key: `c ${c.name}`, run: () => openContainer(id, c, load) });
+        const v = vmOf(c);
+        const extra = v && (v.busy === 'move' ? el('div', 'mach-move', note(BUSY.move, 'soft')) : moveHint(v));
+        return extra ? el('div', 'mach-vm cont-vm', r, extra) : r;
+      };
+      return shown.length ? ui.list(...shown.map(entry)) : ui.empty('box', find ? 'Ingen containere passer på det, du har skrevet.' : 'Der er ingen containere på maskinen.');
     });
-    ui.sheet({ title: `Containere på ${machine(id).name}`, body: el('div', '', ui.search('Søg i containere', (q) => { find = q; paint(); }), msg, list) });
+    // Når en flytning er slut, er den gamle container væk, så listen hentes igen
+    const follow = () => {
+      for (const c of all || []) {
+        if (vmOf(c)?.busy === 'move') moving.add(c.name);
+        else if (moving.delete(c.name)) load().catch(() => {});
+      }
+      paint();
+    };
+    S.sheets.add(follow);
+    ui.sheet({ title: `Containere på ${machine(id).name}`, body: el('div', '', ui.search('Søg i containere', (q) => { find = q; paint(); }), msg, list), onClose: () => S.sheets.delete(follow) });
     load().catch((e) => { msg.textContent = e.message; });
   }
 

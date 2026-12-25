@@ -80,7 +80,7 @@ from app.chat_manager import (
     update_chat_settings,
     upsert_chat_project,
 )
-from app import account_names, accounts, advisor, app_projects, backup, branch, browser_link, changes, chat_manager, claude_live, downloads, filer, gallery, guests, handover, links, listen, machines_api, media, ollama_manager, pictures, prefs, push, putaway, raad, ram_guard, rooms, rooms_api, search, since, speech, spoerg, sprog, static_cache, styring, tailscale_manager, vms, voice_worker, waiting, welcome, working
+from app import account_names, accounts, advisor, app_projects, backup, branch, browser_link, changes, chat_manager, claude_live, compact_advice, downloads, filer, gallery, guests, handover, links, listen, machines_api, media, ollama_manager, pictures, prefs, push, putaway, raad, ram_guard, reset_plan, rooms, rooms_api, search, since, speech, spoerg, sprog, static_cache, styring, tailscale_manager, vms, voice_worker, waiting, welcome, working
 from app.companion_manager import (
     close_logged_out,
     handle_companion_message,
@@ -549,6 +549,7 @@ app.include_router(since.router)
 app.include_router(putaway.router)
 app.include_router(working.router)
 app.include_router(spoerg.router)
+app.include_router(reset_plan.router)
 app.include_router(guests.router)
 app.add_middleware(guests.GuestGate)
 app.add_middleware(OwnPageOnly)  # gælder alt, også gæster
@@ -1109,7 +1110,7 @@ def api_chats_queue_move(chat_id: str, message_id: str, body: MoveBody, _user: s
 
 
 @app.get("/api/chats/{chat_id}")
-async def api_chats_get(chat_id: str, have: str = "", following: bool = False, _user: str = Depends(get_current_user)):
+async def api_chats_get(chat_id: str, request: Request, have: str = "", following: bool = False, _user: str = Depends(get_current_user)):
     try:
         chat = await asyncio.to_thread(load_chat, chat_id)
     except ValueError as exc:
@@ -1168,7 +1169,19 @@ async def api_chats_get(chat_id: str, have: str = "", following: bool = False, _
         chat.get("deleted") or 0, chat.get("archived") or 0,
     ))
     # Har siden allerede samtalen, sendes den ikke igen. Der spørges hvert halvandet sekund.
-    return {"chat": None if have and have == sig else chat, "sig": sig, "active_run": active, "asks": spoerg.view(chat_id)}
+    asks = spoerg.view(chat_id)
+    quiet = active or asks or guests.current(request) or chat_id in claude_live.at_work()
+    return {"chat": None if have and have == sig else chat, "sig": sig, "active_run": active, "asks": asks, "tip": None if quiet else compact_advice.for_chat(chat, time.time())}
+
+
+@app.post("/api/chats/{chat_id}/compact-no")
+def api_chats_compact_no(chat_id: str, _user: str = Depends(get_current_user)):
+    """»Ikke nu«. Gemmes på samtalen, så der heller ikke spørges på de andre enheder."""
+    with chat_manager.CHAT_LOCK:
+        no = compact_advice.refused(load_chat(chat_id) or {}, time.time())
+        if no:
+            chat_manager.save_changes(chat_id, {"compact_no": no})
+    return {"ok": True}
 
 
 @app.patch("/api/chats/{chat_id}")
@@ -1337,7 +1350,7 @@ async def api_skills_sync(_user: str = Depends(get_current_user)):
 
 @app.get("/api/usage")
 async def api_usage(refresh: bool = False, _user: str = Depends(get_current_user)):
-    return await get_usage_overview(force_refresh=refresh)
+    return reset_plan.decorate(await get_usage_overview(force_refresh=refresh))
 
 
 # --- Unified Conversation History (Claude, Codex, Antigravity) ---

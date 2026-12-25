@@ -293,6 +293,10 @@ def fold(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 if not left:
                     break
             continue
+        if m["role"] in ("shortened", "usage"):
+            if out and (m["role"] == "shortened" or out[-1]["role"] == "assistant"):
+                out[-1] = {**out[-1], **({"usage": m["usage"]} if m["role"] == "usage" else {"compact_boundary": True})}
+            continue
         if m["role"] != "work":
             out.append(m)
             continue

@@ -88,3 +88,14 @@ def note(*parts: str) -> str:
     """Oplysninger til modellen, som hverken appen eller hubben viser som en del af beskeden."""
     body = "\n\n".join(p for p in parts if p)
     return f"\n\n<system-reminder>\n{body}\n</system-reminder>" if body else ""
+
+
+def since(compact: dict[str, Any] | None, msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Beskederne efter seneste nedkortning eller rydning. Er selve linjen væk, fordi samtalen er hentet på ny fra appen, tæller tiden."""
+    after = (compact or {}).get("after_id")
+    if not after:
+        return msgs
+    at = next((i for i, m in enumerate(msgs) if m.get("id") == after), None)
+    if at is not None:
+        return msgs[at + 1:]
+    return [m for m in msgs if compact.get("at") and (m.get("created_at") or 0) > compact["at"]]

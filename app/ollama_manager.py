@@ -289,7 +289,7 @@ def chat_request(chat: dict[str, Any], prompt: str, model: str, effort: str, att
     files = inline_files(attachments)
     if files:
         prompt = f"{files}\n\n{prompt}"
-    room = int(size * 0.7) * 3  # tegn; resten er til svaret
+    room = most = int(size * 0.7) * 3  # tegn; resten er til svaret
     if len(prompt) + len(system) > room:
         raise OllamaError(f"Beskeden er for lang til modellen. Der er plads til omkring {room // 1000}.000 tegn. Vælg en længere hukommelse under Konti og login.")
     room -= len(prompt) + len(system)
@@ -302,10 +302,7 @@ def chat_request(chat: dict[str, Any], prompt: str, model: str, effort: str, att
     msgs = list(chat.get("messages") or [])
     compact = chat.get("compact") if isinstance(chat.get("compact"), dict) else None
     if compact:
-        after_id = str(compact.get("after_id") or "")
-        if after_id:
-            idx = next((i for i, m in enumerate(msgs) if m.get("id") == after_id), None)
-            msgs = msgs[idx + 1:] if idx is not None else []
+        msgs = plain_text.since(compact, msgs)
         summary = str(compact.get("summary") or "").strip()
         if summary:
             note = f"\n\n[OPSUMMERING AF TIDLIGERE SAMTALE — fortsæt herfra]\n{summary}"
@@ -334,6 +331,7 @@ def chat_request(chat: dict[str, Any], prompt: str, model: str, effort: str, att
         "model": model,
         "think": None if not info.get("thinking") else (effort or "low") if info.get("family") == "gptoss" else effort not in ("", "low"),
         "context": size,
+        "filled": 100 - max(0, room) * 100 // most,  # når det når 100, falder de ældste beskeder ud
         "messages": [{"role": "system", "content": system}, *past, {"role": "user", "content": prompt, "image_paths": images(attachments)}],
     }).encode()
 

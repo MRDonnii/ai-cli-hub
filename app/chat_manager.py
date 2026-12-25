@@ -17,7 +17,7 @@ from typing import Any, AsyncGenerator, Callable
 
 from app import media
 from app import changes as file_changes
-from app import account_names, accounts, afvist, branch, claude_live, filer, flow, handover, ollama_manager, plain_text, programs, push, ram_guard, smart, speech, spoerg, sprog
+from app import account_names, accounts, afvist, branch, claude_live, compact_advice, filer, flow, handover, ollama_manager, plain_text, programs, push, ram_guard, smart, speech, spoerg, sprog
 from app.context_use import ContextUse
 from app.helpers import Helpers
 from app.ollama_chat import OllamaError
@@ -853,7 +853,8 @@ def _save_draft(chat_id: str, carry_on: bool = False) -> None:
             msg.update(parts=flow.stopped(msg["parts"], CUT_OFF), content=f"{msg['content']}\n\n{CUT_OFF}".strip(), interrupted=True, created_at=int(time.time()))
             branch.place(chat["messages"], msg)
             changes = {"messages": chat["messages"], "updated_at": msg["created_at"]}
-            if not msg.get("aside"):
+            question = next(m for m in chat["messages"] if m.get("id") == asked)
+            if not msg.get("aside") and str(question.get("content") or "").split()[:1] != ["/compact"]:  # en halv nedkortning ændrer ikke, hvem der kender samtalen
                 changes.update(last_provider=msg["provider"], last_surface=msg["surface"])
             from app import resume
             again = resume.plan(draft.get("how"), "restart", msg["id"], resume.last_seen(path)) if carry_on else None
@@ -1310,11 +1311,15 @@ def get_upload_path(chat_id: str, saved_name: str) -> Path:
 def _messages_since_compact(chat: dict[str, Any], msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Beskeder efter seneste /clear eller /compact (uden tomme /compact-forsøg)."""
     compact = chat.get("compact") if isinstance(chat.get("compact"), dict) else None
-    after_id = str(compact.get("after_id") or "") if compact else ""
-    if after_id:
-        idx = next((i for i, m in enumerate(msgs) if m.get("id") == after_id), None)
-        msgs = msgs[idx + 1:] if idx is not None else []
-    return [m for m in msgs if not m.get("compact_noop")]
+    return [m for m in plain_text.since(compact, msgs) if not m.get("compact_noop")]
+
+
+def _source_read(chat: dict[str, Any]) -> dict[str, Any]:
+    """Agenten skrev resuméet i den gamle samtales fil. Den er læst, så den ikke hentes ind oven i samtalen."""
+    try:
+        return {"source_mtime": Path(chat["source_path"]).stat().st_mtime} if chat.get("source_path") else {}
+    except OSError:
+        return {}
 
 
 def _compact_prompt(focus: str = "") -> str:
@@ -1372,9 +1377,9 @@ def _so_far(chat: dict[str, Any], base: list[dict[str, Any]] | None = None) -> d
     view = branch.visible(chat) if base is None else base
     whole = base is not None or any(chat.get(k) for k in ("picks", "branch_of", "panel_of")) or any(map(branch.of_team, view[-1:]))
     compact = chat.get("compact")
-    if base is not None and isinstance(compact, dict) and compact.get("after_id"):
-        if not any(m.get("id") == compact["after_id"] for m in view):
-            compact = None  # udskæringen ligger før /clear eller /compact
+    if isinstance(compact, dict) and compact.get("after_id") and not any(m.get("id") == compact["after_id"] for m in view):
+        if base is not None or any(m.get("id") == compact["after_id"] for m in chat["messages"]):
+            compact = None  # udskæringen ligger før /clear eller /compact, eller de hører til et andet svar
     return {**chat, "messages": view, "whole": whole, "compact": compact}
 
 
@@ -1720,8 +1725,10 @@ async def stream_chat_turn(
     is_claude = accounts.is_claude(active_provider)
     slash_m = re.match(r"/(compact|clear)(?:\s+(.*))?$", cleaned_text.lstrip(), re.S)
     can_slash = bool(slash_m) and not resume and not merging and not (alt and alt["kind"] in ("ask", "merge"))
-    native_command = slash_m[1] if can_slash and is_claude and not is_chat else ""
-    hub_command = slash_m[1] if can_slash and not (is_claude and not is_chat) else ""
+    # Har Claude ikke samtalen i forvejen, er der ikke noget for dens egen kommando at korte ned eller rydde.
+    own_command = is_claude and not is_chat and bool(existing_session_id) and not switched_provider
+    native_command = slash_m[1] if can_slash and own_command else ""
+    hub_command = slash_m[1] if can_slash and not own_command else ""
     compact_focus = (slash_m.group(2) or "").strip() if hub_command == "compact" else ""
 
     if hub_command == "clear" or (hub_command == "compact" and len(_messages_since_compact(chat, past["messages"])) < 2):
@@ -1775,7 +1782,7 @@ async def stream_chat_turn(
         if not aside and not visiting:
             changes.update(**chosen, **spoerg.before_plan(chat.get("mode", "auto"), active_mode), mode=active_mode, surface=active_surface, cwd=chat_cwd)
         if is_clear:
-            changes.update(compact={"summary": "", "after_id": answer_id}, provider_sessions={}, chat_sessions={}, told_control="", last_provider=active_provider, last_surface=active_surface)
+            changes.update(compact={"summary": "", "after_id": answer_id, "at": now}, provider_sessions={}, chat_sessions={}, told_control="", last_provider=active_provider, last_surface=active_surface)
 
         def _place_quick(fresh: dict[str, Any]) -> None:
             changes.update(branch.follow(fresh, pick, alt))
@@ -1796,6 +1803,8 @@ async def stream_chat_turn(
     prompt_for_model = _compact_prompt(compact_focus) if hub_command == "compact" else cleaned_text
     applied_for_model = [] if hub_command == "compact" else applied_skills
     atts_for_model = [] if (resume or hub_command == "compact") else atts
+    if hub_command == "compact":
+        past = {**past, "whole": True}  # skal samtalen fortælles, så det hele: resten bliver væk bagefter
     final_prompt = _compose_final_prompt(past, prompt_for_model, applied_for_model, atts_for_model, switched_provider, alt["note"] if alt else "")
     if note and hub_command != "compact":
         final_prompt = (final_prompt + plain_text.note(note)).lstrip()
@@ -1855,7 +1864,7 @@ async def stream_chat_turn(
         "surface": active_surface,
         "created_at": now,
         **branch.marks(alt),
-        **({"compact_noop": True} if hub_command == "compact" else {}),
+        **({"compact_noop": True} if "compact" in (hub_command, native_command) else {}),
         **({"spoken": True} if spoken else {}),
         **({"guest": guest} if guest else {}),
     }
@@ -1951,7 +1960,7 @@ async def stream_chat_turn(
         mode_flags = (
             ["--dangerously-bypass-approvals-and-sandbox"]
             if cli_mode == "auto"
-            else (["-s", "read-only"] if cli_mode in ("plan", "manual") else ["-s", "workspace-write"])
+            else ["-c", f'sandbox_mode="{"read-only" if cli_mode in ("plan", "manual") else "workspace-write"}"']  # -s kan ikke bruges sammen med resume
         )
         if existing_session_id and not switched_provider:
             cmd = [
@@ -2090,7 +2099,7 @@ async def stream_chat_turn(
         "partial_text": "",
         "parts": [],
         # Claude kan læse nye beskeder, mens den arbejder. Så venter de ikke i køen (waiting.py)
-        "takes": in_app and not is_chat and not alt and not merging,
+        "takes": in_app and not is_chat and not alt and not merging and hub_command != "compact",
         "guest": guest,
         "variant": resume["variant"] if resume else alt and {k: alt[k] for k in ("of", "alt", "kind", "aside")},
     }
@@ -2308,14 +2317,14 @@ async def stream_chat_turn(
 
         def _save_answer(again: dict[str, Any] | None = None, gave_up: bool = False, chat_updates: dict[str, Any] | None = None, **extra: Any) -> tuple[dict[str, Any], dict[str, Any]]:
             _finish_open_steps(close_phases=True)
-            asst_msg = {**_answer(story.saved()), **({"compact_noop": True} if capture_compact and extra.get("failed") else {}), **extra}
+            asst_msg = {**_answer(story.saved()), **({"compact_noop": True} if (capture_compact or command == "compact") and extra.get("failed") else {}), **extra}
             made = media.generated(active_provider, new_session_id, t0)
             if made:
                 asst_msg["media"] = made
-            if not aside:
+            if not aside and (not capture_compact or extra.get("compact_boundary")):  # blev samtalen ikke kortet ned, er det stadig den forrige, der kender den
                 chat["last_provider"] = active_provider
                 chat["last_surface"] = active_surface
-                if new_session_id and not capture_compact:
+                if new_session_id:
                     chat.setdefault(sessions_key, {})[active_provider] = new_session_id
             if chat_updates:
                 chat.update(chat_updates)
@@ -2328,6 +2337,10 @@ async def stream_chat_turn(
                 latest = load_chat(chat_id) or chat
                 chat["messages"] = [m for m in latest["messages"] if m.get("id") != answer_id]
                 branch.place(chat["messages"], asst_msg)
+                if helped := compact_advice.lighter(chat["messages"], asst_msg):
+                    line, less = helped
+                    line["content"] = f"Samtalen er kortet ned og er {less} % lettere."
+                    line["parts"] = [{**p, "text": line["content"]} if p.get("t") == "text" else p for p in line.get("parts") or []]
                 renamed = {"title": better} if better and latest.get("title") == short else {}
                 saved = save_changes(chat_id, {**{k: chat[k] for k in keys if k in chat}, **(chat_updates or {}), **renamed, **({"resume": again} if again else {}), **({"smart": {**(latest.get("smart") or {}), "failed": True}} if gave_up else {})}) or chat
                 _draft_path(chat_id).unlink(missing_ok=True)
@@ -2504,6 +2517,10 @@ async def stream_chat_turn(
                     elif command == "compact" and etype == "system" and (ev.get("compact_result") or ev.get("subtype") == "compact_boundary"):
                         done_that = ev.get("compact_result") != "failed"
                         fault = "" if done_that else str(ev.get("compact_error") or "Error")
+                    elif etype == "system" and ev.get("status") == "compacting":
+                        _show_status("Korter samtalen ned...")
+                    elif etype == "system" and ev.get("subtype") == "compact_boundary":
+                        _show_status("Tænker...")
                     elif ev.get("parent_tool_use_id"):
                         for blk in (ev.get("message") or {}).get("content") or [] if etype == "assistant" else ():
                             if isinstance(blk, dict) and blk.get("type") == "tool_use":
@@ -2648,6 +2665,8 @@ async def stream_chat_turn(
 
                 # --- ANTIGRAVITY (AGY) STREAM-JSON PARSER ---
                 elif accounts.is_agy(active_provider):
+                    context.agy(ev)
+                    usage_info = context.spent
                     ename = ev.get("event")
                     if ename == "init":
                         new_session_id = ev.get("conversation_id") or new_session_id
@@ -2689,7 +2708,6 @@ async def stream_chat_turn(
                         if res.get("response") and not _said_text() and not quiet_mark.cut:
                             _say(res["response"])
                             _said_all()
-                        usage_info = res.get("usage") or {}
 
             _said_all()
             if quiet_mark.cut:
@@ -2716,12 +2734,13 @@ async def stream_chat_turn(
                     _failed(_explain(fault or err_txt or ("Tomt svar" if not summary else f"CLI afsluttede med kode {rc}")))
                     return
                 new_session_id = ""
-                full_text = "Samtalen er kortet ned."
+                full_text = compact_advice.DONE
                 story.parts.clear()
                 story.parts.append({"t": "text", "text": full_text, "summary": summary})
                 _broadcast({"type": "delta", "text": full_text})
-                asst_msg, saved = _save_answer(chat_updates={
-                    "compact": {"summary": summary, "after_id": answer_id},
+                asst_msg, saved = _save_answer(compact_boundary=True, chat_updates={
+                    **_source_read(chat),
+                    "compact": {"summary": summary, "after_id": answer_id, "at": int(time.time())},
                     "provider_sessions": {},
                     "chat_sessions": {},
                     "told_control": "",
@@ -2737,11 +2756,16 @@ async def stream_chat_turn(
                 _broadcast({"type": "done", "message": asst_msg, "title": saved["title"], "failed": False})
                 return  # køen sætter fortsættelsen i gang om lidt
             in_the_app = getattr(proc, "in_app", False)
+            done_extra: dict[str, Any] = {}
             if command and not fault and not full_text and not rc and not died and not in_the_app:
                 if done_that or (command == "clear" and new_session_id != existing_session_id):
-                    _add("Samtalen er kortet ned." if command == "compact" else "Samtalen er ryddet. Næste besked begynder forfra.")
-                    if command == "clear" and chat.get("told_control"):  # den nye samtale ved det ikke endnu
-                        save_changes(chat_id, {"told_control": ""})
+                    if command == "compact":
+                        _add(compact_advice.DONE)
+                        done_extra = {"compact_boundary": True}
+                    else:
+                        _add("Samtalen er ryddet. Næste besked begynder forfra.")
+                        # Den nye samtale ved ikke noget endnu, og de andre agenter skal heller ikke huske det gamle.
+                        done_extra = {"chat_updates": {"compact": {"summary": "", "after_id": answer_id, "at": int(time.time())}, "provider_sessions": {active_provider: new_session_id}, "chat_sessions": {}, "told_control": ""}}
                 else:
                     fault = "Error"
             if in_the_app:
@@ -2791,7 +2815,7 @@ async def stream_chat_turn(
                 story.text(full_text)
                 _broadcast({"type": "delta", "text": full_text})
 
-            asst_msg, saved = _save_answer(**({"failed": True} if failed else {}))
+            asst_msg, saved = _save_answer(**done_extra, **({"failed": True} if failed else {}))
             _broadcast({"type": "done", "message": asst_msg, "title": saved["title"], "failed": failed})
             if not chat.get("sync_hidden") and not in_the_app:
                 None if saved.get("guest") else push.answer_done(chat_id, saved["title"], asst_msg, failed=failed)

@@ -17,6 +17,10 @@
 .u-btn.mach-off { justify-content:flex-start; gap:6px; min-height:36px; margin:0 12px 8px 33px; padding:4px 12px; background:none; box-shadow:inset 0 0 0 1px var(--border); color:var(--muted); font-size:13px; font-weight:400; text-align:left; }
 .u-btn.mach-off:hover { background:var(--hover); color:var(--text); }
 .u-btn.mach-off .u-ic { width:14px; height:14px; }
+.mach-move { display:flex; flex-direction:column; align-items:flex-start; gap:6px; padding:0 12px 4px 41px; }
+.mach-move .u-btn.mach-off { margin:0 0 4px -8px; min-height:44px; color:var(--text); }
+.cont-vm > .mach-move { padding-left:68px; }
+.u-list > * + .mach-vm.cont-vm::before { left:68px; }
 .mach-systems { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
 .mach-system { display:flex; align-items:center; gap:10px; min-height:46px; padding:8px 14px; border:1px solid var(--border); border-radius:14px; cursor:pointer; }
 .mach-system:has(:checked) { border-color:var(--text); background:var(--hover); }

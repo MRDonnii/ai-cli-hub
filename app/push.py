@@ -36,6 +36,7 @@ MAX_DEVICES = 20
 # iPhone-appen: så længe holdes et kald åbent, når der ikke sker noget. Det næste begynder i baggrunden, og det udskyder iOS.
 # Derfor næsten så længe, som appen selv giver det (24 timer).
 HOLD = 22 * 3600
+APP_FOR = 86400  # så længe ligger en besked klar til iPhone-appen. Har den ikke ringet op så længe, regnes den ikke med
 BEAT = 50  # et tegn undervejs, så en proxy ikke lukker et stille kald
 _tasks: set[asyncio.Task[Any]] = set()
 
@@ -323,12 +324,15 @@ async def _until_news(request: Request, device: str, after: int, hold: bool) -> 
         if old := _waiting.get(device):
             old.set()  # telefonen har skiftet net og ringet op igen
         _waiting[device] = mine
+    here = True
+    _app_seen(device)
     try:
         while True:
             mine.clear()
             try:  # er der logget ud imens, får telefonen ikke mere at vide
                 await asyncio.to_thread(get_current_user, request)
             except HTTPException:
+                here = False
                 yield json.dumps({"stop": True})
                 return
             answer, new_here, held = await asyncio.to_thread(_notes_after, after)
@@ -343,6 +347,7 @@ async def _until_news(request: Request, device: str, after: int, hold: bool) -> 
     finally:
         if _waiting.get(device) is mine:
             del _waiting[device]
+        _app_seen(device, here)
 
 
 # Planlagte opgaver, der er i gang: skal der kun gives besked, hvis der er noget at sige, og gik det galt?
@@ -351,19 +356,38 @@ NOTHING = "Intet at melde"
 NOTHING_EN = "Nothing to report"
 
 
-async def tell(title: str, body: str) -> None:
-    """En besked til ejerens telefoner, som ikke hører til en samtale."""
+def _app_seen(device: str, here: bool = True) -> None:
+    """Husker, hvilke iPhone-apps der henter beskeder. De er ikke tilmeldt som de andre."""
     with _state() as data:
-        subs, now = list(data["subs"].values()), int(time.time())
+        apps = {d: at for d, at in data.get("apps", {}).items() if time.time() - at < APP_FOR and d != device}
+        data["apps"] = {**apps, **({device: int(time.time())} if here else {})}
+
+
+def _apps(data: dict[str, Any]) -> bool:
+    return bool(_waiting) or any(time.time() - at < APP_FOR for at in data.get("apps", {}).values())
+
+
+def has_phones() -> bool:
+    """Er der nogen, der får beskeder?"""
+    with _state() as data:
+        return bool(data["subs"] and available()) or _apps(data)
+
+
+async def tell(title: str, body: str, topic: str = "gaest", link: str = "") -> bool:
+    """En besked til ejerens telefoner, som ikke hører til en samtale. link: siden, der åbnes ved et tryk.
+    En ny besked med samme topic afløser den forrige. Svarer, om mindst én enhed tog imod. iPhone-appen henter den selv bagefter."""
+    with _state() as data:
+        subs, now, took = list(data["subs"].values()), int(time.time()), _apps(data)
         # Også til iPhone-appen. Den kender mærket fra sin prøvebesked og åbner derfor ingen samtale, når der trykkes.
         data["n"] = max(data.get("n", 0) + 1, now * 1000)
-        data["told"] = [*(t for t in data.get("told", [])[-4:] if now - t["at"] < 86400), {"title": title, "body": body, "chat": "proeve", "n": data["n"], "at": now}]
+        data["told"] = [*(t for t in data.get("told", [])[-4:] if now - t["at"] < APP_FOR and (topic == "gaest" or t.get("topic") != topic)), {"title": title, "body": body, "chat": "proeve", "n": data["n"], "at": now, "topic": topic, **({"link": link} if link else {})}]
     _wake()
     for one in subs:
         try:
-            await _post(one, {"title": title, "body": body, "chat": ""}, "gaest")
+            took = 200 <= await _post(one, {"title": title, "body": body, "chat": "", "link": link, "topic": topic}, topic) < 300 or took
         except Exception as exc:
             print(f"[AI-CLI-Hub] Beskeden kunne ikke sendes: {exc}", flush=True)
+    return took
 
 
 def is_nothing(content: str) -> bool:

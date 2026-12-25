@@ -806,7 +806,7 @@
   async function openChat(cid, isLatest, auto) {
     chatState.unreadChatIds.delete(cid);
     const early = readyNow(cid);
-    if (early) showChat(cid, { chat: early.chat, sig: early.sig, active_run: null, asks: early.asks }, auto);
+    if (early) showChat(cid, { chat: early.chat, sig: early.sig, active_run: null, asks: early.asks, tip: window.__kortned?.tip(cid) }, auto);
     const have = kept.get(cid)?.sig === chatState.sigs[cid] ? chatState.sigs[cid] || '' : '';
     let data;
     try {
@@ -825,7 +825,10 @@
     keep(cid, data.chat, data.sig, data.asks);
     if (early && chatState.activeChatId === cid) {
       // Allerede vist. Kun noget nyt tegnes, og et valg, man nåede at gøre imens, bliver stående.
-      if (data.chat === early.chat && !data.active_run && JSON.stringify(data.asks || null) === JSON.stringify(early.asks || null)) return;
+      if (data.chat === early.chat && !data.active_run && JSON.stringify(data.asks || null) === JSON.stringify(early.asks || null)) {
+        if (window.__kortned?.set(cid, data.tip)) renderMessages();
+        return;
+      }
       showChat(cid, data, true);
       return;
     }
@@ -875,6 +878,7 @@
     }
     renderChatThreads();
     window.__spoerg?.set(cid, data.asks);
+    window.__kortned?.set(cid, data.tip);
     renderMessages();
     window.__tellSeen?.();
     if (prevCid !== cid) window.__story.toEnd();
@@ -1081,12 +1085,15 @@
     if (ask) rows.splice(rows.findIndex((r) => r.q) < 0 ? rows.length : rows.findIndex((r) => r.q), 0, ask);
     const crew = window.__agenter?.row();
     if (crew) rows.splice(rows.findIndex((r) => r.q) < 0 ? rows.length : rows.findIndex((r) => r.q), 0, crew);
+    const tip = window.__kortned?.row();
+    if (tip) rows.push(tip);
     window.__story.paint(hidden > 0
       ? [{ key: 'older', cls: 'older', html: `<button type="button" class="older-btn">Vis ældre beskeder (${hidden})</button>` }, ...rows]
       : rows);
     window.__spoerg?.fill();
     window.__agenter?.fill();
     window.__advisor?.fill();
+    window.__kortned?.fill();
   }
   const PAGE = 200, FIRST = 24, STEP = 60;
   const older = { chat: null, shown: PAGE, filling: 0 };
@@ -2451,6 +2458,7 @@
           delete chatState.activeRuns[cid];
           changed = true;
         }
+        if (window.__kortned?.set(cid, cdata.tip)) changed = true;
         if (changed) {
           renderMessages();
           syncComposerControls();

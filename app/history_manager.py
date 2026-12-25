@@ -17,6 +17,7 @@ from urllib.parse import unquote
 from app import changes as file_changes
 from app import account_names, accounts, branch, flow, handover, media, plain_text, smart, sources, spoerg
 from app.chat_manager import CHATS_DIR, _save_chat, load_chat
+from app.context_use import ContextUse
 
 HOME = Path(os.environ.get("HOME", "/home/aihub"))
 _INDEX_CACHE: tuple[float, list[dict[str, Any]]] | None = None
@@ -443,7 +444,7 @@ def _read_from(src: Path, start: int, stop: int | None = None) -> tuple[list[str
         begin = fh.tell()
         raw = fh.read() if stop is None else fh.read(max(0, stop - begin))
     end = raw.rfind(b"\n") + 1
-    lines = [ln.decode("utf-8", errors="replace") for ln in raw[:end].split(b"\n") if any(w in ln for w in (b'"text"', b'"content"', b'"queued_command"', b'"FileChange"', b'"tool_calls"', b'_call"', b'_call_output"'))]
+    lines = [ln.decode("utf-8", errors="replace") for ln in raw[:end].split(b"\n") if any(w in ln for w in (b'"text"', b'"content"', b'"queued_command"', b'"FileChange"', b'"tool_calls"', b'"token_count"', b'_call"', b'_call_output"'))]
     return lines, begin + end
 
 
@@ -500,6 +501,7 @@ def _cap(text: str) -> str:
 
 def _parse_messages(provider: str, lines: list[str], item: dict[str, Any]) -> list[dict[str, Any]]:
     msgs: list[dict[str, Any]] = []
+    context = ContextUse()
     if accounts.is_claude(provider):
         for line in lines:
             if not line.strip():
@@ -515,6 +517,9 @@ def _parse_messages(provider: str, lines: list[str], item: dict[str, Any]) -> li
                 etype, ev = "user", {"message": {"content": queued.get("prompt")}, "timestamp": ev.get("timestamp")}
             if ev.get("isMeta") or ev.get("isCompactSummary") or ev.get("isSidechain"):
                 continue
+            context.claude(ev)
+            if ev.get("subtype") == "compact_boundary":
+                msgs.append({"role": "shortened"})
             if etype in ("user", "assistant"):
                 m = ev.get("message") or {}
                 blocks = [b for b in m.get("content") or () if isinstance(b, dict)] if isinstance(m.get("content"), list) else []
@@ -535,6 +540,7 @@ def _parse_messages(provider: str, lines: list[str], item: dict[str, Any]) -> li
                         "provider": provider,
                         "model": m.get("model") or "",
                         "created_at": _event_time(ev, item["updated_at"]),
+                        **({"usage": context.on({})} if etype == "assistant" and context.used else {}),
                     })
                 steps = [{"id": str(b.get("id")), **flow.step(str(b.get("name")), b.get("input"))} for b in blocks if b.get("type") == "tool_use"]
                 if steps and etype == "assistant":
@@ -551,6 +557,11 @@ def _parse_messages(provider: str, lines: list[str], item: dict[str, Any]) -> li
                 ev = json.loads(line)
             except Exception:
                 continue
+            context.codex_line(ev)
+            if ev.get("type") == "compacted":
+                msgs.append({"role": "shortened"})
+            elif (ev.get("payload") or {}).get("type") == "token_count" and context.used:
+                msgs.append({"role": "usage", "usage": context.on({})})  # kommer efter det, der blev svaret
             changed = (ev.get("payload") or {}).get("item") if ev.get("type") == "event_msg" else None
             if isinstance(changed, dict) and changed.get("type") == "FileChange":
                 told, key = file_changes.codex_edits(changed.get("changes")), str(changed.get("id"))
