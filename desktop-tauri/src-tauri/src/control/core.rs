@@ -3,6 +3,7 @@
 
 use std::io::Read;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -159,6 +160,8 @@ pub struct Core {
     inner: Mutex<Inner>,
     /// One pair of hands: two commands at the same time would mix their keys
     hands: Mutex<()>,
+    /// The app asks the user about something else, so the mouse and the keyboard are left alone
+    pub hands_off: AtomicBool,
     pub idle: Duration,
     pub pause: Duration,
 }
@@ -172,6 +175,7 @@ impl Core {
             face,
             inner: Mutex::default(),
             hands: Mutex::default(),
+            hands_off: AtomicBool::new(false),
             idle: Duration::from_secs(30 * 60),
             pause: Duration::from_secs(4),
         }
@@ -413,6 +417,8 @@ impl Core {
             None => Err(("ended", "Styringen blev stoppet undervejs".into())),
             Some(c) if c.chat != chat => Err(("ended", "Styringen blev stoppet undervejs".into())),
             Some(c) if c.paused_until.is_some() => Err(("paused", PAUSED.into())),
+            // Otherwise the agent could say yes to it itself
+            Some(_) if self.hands_off.load(Ordering::Acquire) => Err(("asking", "Brugeren svarer på et andet spørgsmål på computeren. Vent lidt".into())),
             Some(_) => Ok(()),
         }
     }
@@ -951,6 +957,20 @@ mod tests {
         std::thread::sleep(Duration::from_millis(150));
         core.tick();
         assert_eq!(core.view().state, State::Idle);
+    }
+
+    #[test]
+    fn the_agent_does_not_answer_other_questions_of_the_app() {
+        let (core, seen) = started();
+        ask(&core, "screenshot", json!({}));
+        core.hands_off.store(true, Ordering::Release);
+        let before = seen.did.lock().unwrap().len();
+        for (action, args) in [("click", json!({ "x": 5, "y": 5 })), ("key", json!({ "keys": "enter" })), ("type", json!({ "text": "a" })), ("open", json!({ "target": "Notes" }))] {
+            assert_eq!(ask(&core, action, args)["code"], "asking", "{action}");
+        }
+        assert_eq!(seen.did.lock().unwrap().len(), before);
+        core.hands_off.store(false, Ordering::Release);
+        assert_eq!(ask(&core, "click", json!({ "x": 5, "y": 5 }))["ok"], true);
     }
 
     #[test]

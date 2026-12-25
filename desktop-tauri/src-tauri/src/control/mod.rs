@@ -4,47 +4,50 @@
 //! the switch and the questions, and while an agent is in control a bar with Stop and an orange edge round the screens.
 //! They are drawn by the app itself (`ui/styring.html`), never by the hub, so nobody else can say yes.
 
-mod core;
+pub mod core;
 mod link;
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(not(any(windows, target_os = "macos")))]
 mod none;
 mod picture;
-mod rules;
+pub mod rules;
 #[cfg(windows)]
 mod win;
 
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-#[cfg(target_os = "macos")]
-use tauri::LogicalPosition;
-#[cfg(not(target_os = "macos"))]
-use tauri::PhysicalPosition;
 use tauri::webview::WebviewWindowBuilder;
-use tauri::{AppHandle, LogicalSize, Manager, Monitor, Url, WebviewUrl, WebviewWindow, WindowEvent};
+use tauri::{AppHandle, Manager, Url, WebviewWindow};
 
-use self::core::{Answer, Core, Face, Question, State};
-use self::link::Line;
+use self::core::{Answer, Core, Face, Machine, Question, State};
+use self::link::Link;
 #[cfg(target_os = "macos")]
 use self::mac::This;
 #[cfg(not(any(windows, target_os = "macos")))]
 use self::none::This;
 #[cfg(windows)]
 use self::win::This;
-use crate::{quick, update};
+use crate::link::{keep, Line};
+use crate::{card, quick};
 
 #[cfg(target_os = "macos")]
 pub use self::picture::base64;
 
+/// This computer, for `usb`, which also needs its name and whether the screen is locked
+pub fn this() -> impl Machine {
+    This
+}
+
 pub const TITLE: &str = "Lad agenter styre denne computer…";
+const PAGE: &str = "styring.html";
 const CARD: &str = "control";
 const BAR: &str = "control-bar";
 const EDGE: &str = "control-edge-";
-const CARD_WIDTH: f64 = 440.0;
 /// The same numbers as in `styring.html`: the pill, and how much of it at the right is the Stop button
 const BAR_SIZE: (f64, f64) = (248.0, 46.0);
 const STOP_WIDTH: f64 = 76.0;
@@ -140,10 +143,10 @@ pub fn start(app: &AppHandle) {
     });
     let app = app.clone();
     std::thread::spawn(move || {
-        link::keep(
-            &core,
+        keep(
+            &Link::new(core),
             || shown().and_then(|s| s.hub.clone()),
-            |url| login(&app, url),
+            |url| crate::login(&app, url),
             |line| {
                 let new = shown().is_some_and(|mut s| std::mem::replace(&mut s.line, line) != line);
                 if new {
@@ -158,14 +161,6 @@ pub fn start(app: &AppHandle) {
 fn chosen(app: &AppHandle) -> Option<String> {
     let conf = crate::load_config(app);
     (conf.control && !conf.server_url.is_empty()).then_some(conf.server_url)
-}
-
-/// The window is logged in with a cookie. Through Tailscale it has none and needs none.
-fn login(app: &AppHandle, url: &str) -> String {
-    let (Some(win), Ok(url)) = (app.get_webview_window("main"), Url::parse(url)) else {
-        return String::new();
-    };
-    win.cookies_for_url(url).unwrap_or_default().iter().map(|c| format!("{}={}", c.name(), c.value())).collect::<Vec<_>>().join("; ")
 }
 
 /// Also when another hub is chosen
@@ -188,6 +183,13 @@ pub fn word(_app: &AppHandle) -> &'static str {
         Line::On => CONTROL.get().map_or("off", |c| c.core.view().state.word()),
         Line::Refused => "refused",
         Line::Off | Line::Lost => "lost",
+    }
+}
+
+/// The app asks about something else now, and that is not for the agent to answer.
+pub fn hands_off(yes: bool) {
+    if let Some(c) = CONTROL.get() {
+        c.core.hands_off.store(yes, Ordering::Release);
     }
 }
 
@@ -260,7 +262,7 @@ fn draw(app: &AppHandle) {
         }
         None => Value::Null,
     };
-    card(app, &page);
+    card::show(app, CARD, PAGE, &page, shown().map_or(260.0, |s| s.height), allow_navigation, close);
 }
 
 /// The bar and the edges
@@ -268,25 +270,8 @@ fn signs(app: &AppHandle) -> Vec<WebviewWindow> {
     app.webview_windows().into_iter().filter(|(label, _)| label == BAR || label.starts_with(EDGE)).map(|(_, win)| win).collect()
 }
 
-/// The parts all these windows share. They are never in a picture of the screen.
 fn ours<'a>(app: &'a AppHandle, label: &str, part: &str) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
-    let nav_app = app.clone();
-    WebviewWindowBuilder::new(app, label, WebviewUrl::App("styring.html".into()))
-        .initialization_script(format!("window.__part = {}", json!(part)))
-        .title("AI CLI Hub")
-        .visible(false)
-        .decorations(false)
-        .transparent(true)
-        .shadow(false)
-        .resizable(false)
-        .maximizable(false)
-        .minimizable(false)
-        .always_on_top(true)
-        .visible_on_all_workspaces(true)
-        .skip_taskbar(true)
-        .content_protected(true)
-        .accept_first_mouse(true)
-        .on_navigation(move |url| allow_navigation(&nav_app, url))
+    card::window(app, label, PAGE, part, allow_navigation)
 }
 
 fn begin(app: &AppHandle) -> bool {
@@ -302,7 +287,7 @@ fn begin(app: &AppHandle) -> bool {
             if cfg!(windows) {
                 size.height -= 1.0;
             }
-            put(&edge, screen, false, (size.width, size.height), |_| (0.0, 0.0));
+            card::put(&edge, screen, false, (size.width, size.height), |_| (0.0, 0.0));
             let _ = edge.show();
         }
     }
@@ -313,7 +298,7 @@ fn begin(app: &AppHandle) -> bool {
     let _ = bar.remove_menu();
     let _ = bar.set_ignore_cursor_events(true);
     if let Some(screen) = app.primary_monitor().ok().flatten().or_else(|| screens.into_iter().next()) {
-        put(&bar, &screen, true, BAR_SIZE, |room| ((room.0 - BAR_SIZE.0) / 2.0, 8.0));
+        card::put(&bar, &screen, true, BAR_SIZE, |room| ((room.0 - BAR_SIZE.0) / 2.0, 8.0));
     }
     let ok = bar.show().is_ok();
     follow_mouse(app);
@@ -349,65 +334,6 @@ fn frame(win: &WebviewWindow) -> Option<rules::Area> {
     Some(rules::Area { x: f64::from(at.x) / scale, y: f64::from(at.y) / scale, w: f64::from(size.width) / scale, h: f64::from(size.height) / scale })
 }
 
-/// `at` gives the corner inside the screen, or inside what the menu bar and the taskbar leave, from its size. All in logical pixels.
-fn put(win: &WebviewWindow, screen: &Monitor, free: bool, size: (f64, f64), at: impl Fn((f64, f64)) -> (f64, f64)) {
-    let scale = screen.scale_factor();
-    let (corner, room) = if free { (screen.work_area().position, screen.work_area().size) } else { (*screen.position(), *screen.size()) };
-    let room = room.to_logical::<f64>(scale);
-    let (x, y) = at((room.width, room.height));
-    // In points on macOS, see `quick::place`
-    #[cfg(target_os = "macos")]
-    let spot = {
-        let corner = corner.to_logical::<f64>(scale);
-        LogicalPosition::new(corner.x + x, corner.y + y)
-    };
-    #[cfg(not(target_os = "macos"))]
-    let spot = PhysicalPosition::new(corner.x + (x * scale).round() as i32, corner.y + (y * scale).round() as i32);
-    // Moved first, because the new screen may have another scale
-    let _ = win.set_position(spot);
-    let _ = win.set_size(LogicalSize::new(size.0, size.1));
-    let _ = win.set_position(spot);
-}
-
-fn card(app: &AppHandle, page: &Value) {
-    let win = app.get_webview_window(CARD);
-    if page.is_null() {
-        if let Some(win) = win {
-            let _ = win.hide();
-            let _ = win.eval("window.__draw?.(null)");
-        }
-        return;
-    }
-    let win = match win {
-        Some(win) => win,
-        None => {
-            let Ok(win) = ours(app, CARD, "card").inner_size(CARD_WIDTH, 260.0).build() else {
-                return;
-            };
-            #[cfg(windows)]
-            let _ = win.remove_menu();
-            win.on_window_event(move |event| {
-                if let WindowEvent::CloseRequested { api, .. } = event {
-                    api.prevent_close();
-                    close();
-                }
-            });
-            win
-        }
-    };
-    let _ = win.eval(format!("window.__draw?.({page})"));
-    let height = shown().map_or(260.0, |s| s.height);
-    let at_mouse = quick::mouse(app).and_then(|(x, y)| app.monitor_from_point(x, y).ok().flatten());
-    let screen = win.is_visible().unwrap_or(false).then(|| win.current_monitor().ok().flatten()).flatten().or(at_mouse).or_else(|| app.primary_monitor().ok().flatten());
-    if let Some(screen) = screen {
-        put(&win, &screen, true, (CARD_WIDTH, height), |room| ((room.0 - CARD_WIDTH) / 2.0, ((room.1 - height) / 3.0).max(0.0)));
-    }
-    if !win.is_visible().unwrap_or(false) {
-        let _ = win.show();
-        let _ = win.set_focus();
-    }
-}
-
 /// Closed without an answer, which is a no
 fn close() {
     let Some(c) = CONTROL.get() else {
@@ -424,14 +350,8 @@ fn close() {
     paint();
 }
 
-/// Returns false for our own address, so the webview stays where it is. These windows never show anything but the app's own page.
 fn allow_navigation(app: &AppHandle, url: &Url) -> bool {
-    if url.host_str() != Some(update::HOST) {
-        return matches!((url.scheme(), url.host_str()), ("tauri", _) | ("http" | "https", Some("tauri.localhost")));
-    }
-    let (app, path) = (app.clone(), url.path().trim_start_matches("/control/").to_string());
-    std::thread::spawn(move || act(&app, &path));
-    false
+    card::heard(app, url, "/control/", act)
 }
 
 fn act(app: &AppHandle, action: &str) {

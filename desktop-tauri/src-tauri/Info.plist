@@ -6,6 +6,8 @@
   <string>AI CLI Hub bruger mikrofonen til dansk stemme-diktering i chatten.</string>
   <key>NSDownloadsFolderUsageDescription</key>
   <string>AI CLI Hub lægger de filer, du henter, i mappen Overførsler.</string>
+  <key>NSRemovableVolumesUsageDescription</key>
+  <string>AI CLI Hub åbner filerne på et USB-drev, når du har sagt ja til, at en agent må bruge det.</string>
   <key>NSSpeechRecognitionUsageDescription</key>
   <string>AI CLI Hub bruger talegenkendelse til dansk diktering i chatten.</string>
 </dict>

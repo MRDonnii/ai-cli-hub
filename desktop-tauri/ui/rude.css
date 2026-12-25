@@ -1,0 +1,30 @@
+/* Programmets egne små vinduer: styring.html og usb.html */
+:root { --accent: #d97757; --panel: #30302e; --panel-2: #3a3937; --border: #4a4945; --text: #faf9f5; --muted: #b0ada2; --bad: #e5846a; --ease: cubic-bezier(.32, .72, 0, 1); }
+@media (prefers-color-scheme: light) { :root { --panel: #fff; --panel-2: #f0eee6; --border: #dedbd0; --text: #1f1e1d; --muted: #6b6961; --bad: #b3452a; } }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+body { color: var(--text); font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; cursor: default; user-select: none; -webkit-user-select: none; }
+[hidden] { display: none !important; }
+
+/* Ruden */
+#card { margin: 0; padding: 22px; border-radius: 20px; background: var(--panel); border: 1px solid var(--border); display: flex; flex-direction: column; gap: 12px; }
+h1 { margin: 0; font-size: 17px; line-height: 1.3; font-weight: 620; }
+p { margin: 0; color: var(--muted); }
+p.chat { color: var(--text); background: var(--panel-2); border-radius: 12px; padding: 10px 13px; overflow-wrap: anywhere; }
+pre { margin: 0; padding: 11px 13px; max-height: 220px; overflow: auto; border-radius: 12px; background: var(--panel-2); font: 12.5px/1.5 ui-monospace, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere;
+  user-select: text; -webkit-user-select: text; }
+button { font: inherit; font-weight: 550; color: var(--text); background: var(--panel-2); border: 0; border-radius: 999px; padding: 9px 17px; transition: opacity .2s, transform .12s; }
+button.lead { background: var(--accent); color: #fff; }
+button:active { transform: scale(.97); }
+button:disabled { opacity: .45; }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.btns { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 9px; margin-top: 4px; }
+.line { display: flex; align-items: center; gap: 14px; }
+.line > :first-child { flex: 1; }
+.line b { display: block; font-weight: 550; color: var(--text); }
+.bad { color: var(--bad); }
+input[type=checkbox] { appearance: none; -webkit-appearance: none; flex: none; width: 46px; height: 28px; margin: 0; border-radius: 99px; background: var(--border); position: relative; transition: background .2s; }
+input[type=checkbox]::after { content: ""; position: absolute; left: 3px; top: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; transition: transform .2s var(--ease); }
+input[type=checkbox]:checked { background: var(--accent); }
+input[type=checkbox]:checked::after { transform: translateX(18px); }
+@media (prefers-reduced-motion: reduce) { *, *::after { animation: none !important; transition: none !important; } }

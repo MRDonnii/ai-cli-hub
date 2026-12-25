@@ -24,17 +24,27 @@ serde_json = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 # The line to the hub, with the system's own TLS like the updater
 tungstenite = { version = "0.28", features = ["native-tls"] }
+# What an agent may use of what is plugged in: ports, and the contents of files on their way
+serialport = { version = "=4.10.1", default-features = false, features = ["usbportinfo-interface", "usbportinfo-location"] }
+base64 = "0.22"
+
+[target."cfg(unix)".dependencies]
+libc = "0.2"
 
 [target."cfg(windows)".dependencies]
 tauri-plugin-single-instance = "2"
-# The same versions as in Tauri. Only to hear about new tries of a download.
+# The same versions as in Tauri. To hear about new tries of a download, to control the computer, and for what is plugged in.
 webview2-com = "0.39"
 windows = { version = "0.62", features = [
-  "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_UI_Accessibility",
+  "Win32_Devices_Communication", "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Properties", "Win32_Foundation", "Win32_Graphics_Gdi",
+  "Win32_Networking_WinSock", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Diagnostics_Debug", "Win32_System_IO",
+  "Win32_System_Ioctl", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_UI_Accessibility",
   "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
 ] }
 
 [target."cfg(target_os = \"macos\")".dependencies]
 # The same versions as in Tauri. The mouse and the keyboard, when an agent controls the computer.
 core-foundation = "0.10"
+# What is plugged in. The same version as in serialport.
+io-kit-sys = "0.4"
 core-graphics = { version = "0.25", features = ["highsierra"] }

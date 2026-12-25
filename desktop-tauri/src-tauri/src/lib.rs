@@ -1,10 +1,13 @@
 #[cfg(target_os = "macos")]
 mod bundle;
+mod card;
 mod control;
+mod link;
 mod links;
 mod panel;
 mod quick;
 mod update;
+mod usb;
 
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -13,12 +16,20 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::webview::{PageLoadEvent, WebviewWindowBuilder};
 use tauri::{AppHandle, Manager, RunEvent, Url, WebviewWindow, WindowEvent};
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 struct HubConfig {
     server_url: String,
     /// Agents on this hub may ask to control the computer
-    #[serde(default)]
     control: bool,
+    /// Agents on this hub may ask for something that is plugged in
+    usb: bool,
+}
+
+impl Default for HubConfig {
+    fn default() -> Self {
+        HubConfig { server_url: String::new(), control: false, usb: true }
+    }
 }
 
 fn config_path(app: &AppHandle) -> Option<PathBuf> {
@@ -43,6 +54,14 @@ fn save_config(app: &AppHandle, cfg: &HubConfig) -> Result<(), String> {
     fs::write(p, txt).map_err(|e| e.to_string())
 }
 
+/// The window is logged in with a cookie. Through Tailscale it has none and needs none.
+fn login(app: &AppHandle, url: &str) -> String {
+    let (Some(win), Ok(url)) = (app.get_webview_window("main"), Url::parse(url)) else {
+        return String::new();
+    };
+    win.cookies_for_url(url).unwrap_or_default().iter().map(|c| format!("{}={}", c.name(), c.value())).collect::<Vec<_>>().join("; ")
+}
+
 #[tauri::command]
 fn get_server_url(app: AppHandle) -> String {
     load_config(&app).server_url
@@ -58,8 +77,9 @@ fn set_server_url(app: AppHandle, url: String) -> Result<(), String> {
     let before = load_config(&app);
     // The yes to being asked was for the old hub
     let control = before.control && before.server_url == clean;
-    save_config(&app, &HubConfig { server_url: clean, control })?;
+    save_config(&app, &HubConfig { server_url: clean, control, usb: before.usb })?;
     control::settings_changed(&app);
+    usb::settings_changed(&app);
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.navigate(parsed);
     }
@@ -128,6 +148,7 @@ pub fn run() {
             let reload_pg = MenuItem::with_id(handle, "reload_page", "Genindlæs", true, Some("CmdOrCtrl+R"))?;
             let agents = MenuItem::with_id(handle, "control", control::TITLE, true, None::<&str>)?;
             let server_menu = Submenu::with_items(handle, "Server", true, &[&change_srv, &reload_pg, &PredefinedMenuItem::separator(handle)?, &agents])?;
+            usb::add_to(handle, usb::Place::Bar(server_menu.clone()))?;
 
             let edit_menu = Submenu::with_items(
                 handle,
@@ -221,6 +242,7 @@ pub fn run() {
                 eprintln!("Ikonet kunne ikke laves: {e}");
             }
             control::start(handle);
+            usb::start(handle);
             update::start(handle);
             Ok(())
         })

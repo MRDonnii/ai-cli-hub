@@ -4,14 +4,8 @@
   <meta charset="utf-8" />
   <title>AI CLI Hub</title>
   <!-- Én side til tre vinduer (window.__part): ruden med spørgsmål, bjælken med Stop og kanten om skærmen. Se src/control/mod.rs -->
+  <link rel="stylesheet" href="rude.css" />
   <style>
-    :root { --accent: #d97757; --panel: #30302e; --panel-2: #3a3937; --border: #4a4945; --text: #faf9f5; --muted: #b0ada2; --bad: #e5846a; --ease: cubic-bezier(.32, .72, 0, 1); }
-    @media (prefers-color-scheme: light) { :root { --panel: #fff; --panel-2: #f0eee6; --border: #dedbd0; --text: #1f1e1d; --muted: #6b6961; --bad: #b3452a; } }
-    * { box-sizing: border-box; }
-    html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
-    body { color: var(--text); font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; cursor: default; user-select: none; -webkit-user-select: none; }
-    [hidden] { display: none !important; }
-
     /* Kanten */
     #edge { position: fixed; inset: 0; opacity: 0; transition: opacity .5s ease; border: 2px solid rgb(217 119 87 / .7);
       box-shadow: inset 0 0 14px rgb(217 119 87 / .5), inset 0 0 56px rgb(217 119 87 / .26); }
@@ -28,52 +22,20 @@
     #bar button { width: 64px; height: 30px; padding: 0; }
     .in { opacity: 1 !important; transform: none !important; }
 
-    /* Ruden */
-    #card { margin: 0; padding: 22px; border-radius: 20px; background: var(--panel); border: 1px solid var(--border); display: flex; flex-direction: column; gap: 12px; }
-    h1 { margin: 0; font-size: 17px; line-height: 1.3; font-weight: 620; }
-    p { margin: 0; color: var(--muted); }
-    p.chat { color: var(--text); background: var(--panel-2); border-radius: 12px; padding: 10px 13px; overflow-wrap: anywhere; }
-    pre { margin: 0; padding: 11px 13px; max-height: 220px; overflow: auto; border-radius: 12px; background: var(--panel-2); font: 12.5px/1.5 ui-monospace, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere;
-      user-select: text; -webkit-user-select: text; }
-    button { font: inherit; font-weight: 550; color: var(--text); background: var(--panel-2); border: 0; border-radius: 999px; padding: 9px 17px; transition: opacity .2s, transform .12s; }
-    button.lead { background: var(--accent); color: #fff; }
-    button:active { transform: scale(.97); }
-    button:disabled { opacity: .45; }
-    button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-    .btns { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 9px; margin-top: 4px; }
-    .line { display: flex; align-items: center; gap: 14px; }
-    .line > :first-child { flex: 1; }
-    .line b { display: block; font-weight: 550; color: var(--text); }
-    .bad { color: var(--bad); }
-    input[type=checkbox] { appearance: none; -webkit-appearance: none; flex: none; width: 46px; height: 28px; margin: 0; border-radius: 99px; background: var(--border); position: relative; transition: background .2s; }
-    input[type=checkbox]::after { content: ""; position: absolute; left: 3px; top: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; transition: transform .2s var(--ease); }
-    input[type=checkbox]:checked { background: var(--accent); }
-    input[type=checkbox]:checked::after { transform: translateX(18px); }
-
-    @media (prefers-reduced-motion: reduce) { *, *::after { animation: none !important; transition: none !important; } #edge::after { opacity: .5; } }
+    @media (prefers-reduced-motion: reduce) { #edge::after { opacity: .5; } }
   </style>
 </head>
 <body>
   <div id="edge" hidden></div>
   <div id="bar" hidden><i></i><span role="status">Agenten styrer</span><button type="button" class="lead" title="Du kan også trykke Esc">Stop</button></div>
   <main id="card" hidden></main>
+  <script src="rude.js"></script>
   <script>
     (() => {
+      const { tell, el, button, toggle, pause, rest, card } = rude('control');
       const part = window.__part || 'card', me = document.getElementById(part);
-      me.hidden = false;
-      // Appen lytter efter adressen. Beskeder sendes med lidt luft imellem, for to på én gang overhaler hinanden.
-      const line = [];
-      let busy = false;
-      function tell(what) {
-        if (what && line.at(-1) !== what) line.push(what);
-        if (busy || !line.length) return;
-        busy = true;
-        location.href = `https://aihub-app.invalid/control/${line.shift()}`;
-        setTimeout(() => { busy = false; tell(); }, 120);
-      }
-      addEventListener('contextmenu', (e) => e.preventDefault());
-
       if (part !== 'card') {
+        me.hidden = false;
         window.__draw = ({ paused }) => {
           me.classList.toggle('paused', paused);
           if (part === 'bar') me.querySelector('span').textContent = paused ? 'Venter på dig' : 'Agenten styrer';
@@ -85,8 +47,6 @@
         return;
       }
 
-      const el = (tag, cls, ...kids) => { const e = document.createElement(tag); e.className = cls; e.append(...kids.filter(Boolean)); return e; };
-      const button = (text, what, cls = '') => { const b = el('button', cls, text); b.type = 'button'; b.onclick = () => tell(what); return b; };
       const MAC = { screen: ['Skærmoptagelse', 'Så agenten kan se skærmen'], input: ['Tilgængelighed', 'Så agenten kan bruge mus og tastatur'] };
       const chat = (title) => el('p', 'chat', title || 'Samtale uden navn');
       const question = {
@@ -98,38 +58,21 @@
           el('div', 'btns', button('Nej', `no/${d.id}`), button('Ja', `yes/${d.id}`, 'lead'))],
       };
       function setup(d) {
-        const box = document.createElement('input');
-        box.type = 'checkbox';
-        box.setAttribute('role', 'switch');
-        box.setAttribute('aria-label', 'Lad agenter styre denne computer');
-        box.checked = d.on;
-        box.disabled = !d.known;
-        box.onchange = () => tell(box.checked ? 'on' : 'off');
         const state = !d.known ? 'Vælg først din hub i programmet.' : !d.on ? '' : d.active ? `Styres nu af: ${d.title}` : { on: 'Klar. Bed om det i en samtale.', refused: 'Log ind i hubben i programmet først.', lost: 'Forbinder til hubben …' }[d.line];
-        return [el('div', 'line', el('h1', '', 'Lad agenter styre denne computer'), box),
+        return [el('div', 'line', el('h1', '', 'Lad agenter styre denne computer'), toggle('Lad agenter styre denne computer', d.on, d.known)),
           el('p', '', 'En agent i en samtale kan bede om at se skærmen og bruge mus og tastatur. Du bliver spurgt her hver gang, og du kan altid stoppe den med Esc.'),
           state && el('p', d.line === 'refused' && d.on ? 'bad' : '', state),
           ...(d.on ? d.missing : []).map((m) => el('div', 'line', el('p', '', el('b', '', MAC[m][0]), MAC[m][1]), button('Giv lov', `permission/${m}`, 'lead'))),
           d.on && d.missing.length && el('p', '', 'Slå AI CLI Hub til på listen, der åbner. Mac kan bede om, at programmet åbnes igen.'),
           el('div', 'btns', button('Luk', 'close'))];
       }
-      let now = '';
-      window.__draw = (d) => {
-        const next = JSON.stringify(d);
-        if (next === now) return;
-        now = next;
-        if (!d) { me.replaceChildren(); return; }
-        me.replaceChildren(...(d.kind === 'setup' ? setup(d) : question[d.kind](d)).filter(Boolean));
-        if (d.kind !== 'setup') {
-          // Man kan være midt i at skrive eller klikke, når spørgsmålet dukker op. Det må ikke blive til et ja.
-          const all = [...me.querySelectorAll('button')];
-          for (const b of all) b.disabled = true;
-          setTimeout(() => { for (const b of all) b.disabled = false; }, 800);
-        }
-        tell(`height/${Math.ceil(me.getBoundingClientRect().height)}`);
-      };
-      addEventListener('keydown', (e) => { if (e.key === 'Escape') tell('close'); });
-      tell('ready');
+      card((d) => {
+        if (d.kind === 'setup') return setup(d);
+        const kids = question[d.kind](d);
+        pause();
+        rest(kids.flatMap((k) => [...k.querySelectorAll('button')]));
+        return kids;
+      });
     })();
   </script>
 </body>

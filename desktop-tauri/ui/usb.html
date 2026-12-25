@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="da">
+<head>
+  <meta charset="utf-8" />
+  <title>AI CLI Hub</title>
+  <!-- Ruden, hvor man vælger det, en agent må bruge, og den med til og fra. Se src/usb/mod.rs -->
+  <link rel="stylesheet" href="rude.css" />
+  <style>
+    #list { display: flex; flex-direction: column; gap: 6px; max-height: 264px; overflow-y: auto; margin: 0 -6px; padding: 2px 6px; }
+    .row { display: flex; align-items: center; gap: 12px; width: 100%; padding: 10px 13px; border-radius: 14px; border: 1.5px solid transparent; text-align: left; font-weight: 400; transition: border-color .2s, background .2s, opacity .2s; }
+    .row:active { transform: scale(.99); }
+    .row svg { width: 22px; height: 22px; flex: none; color: var(--muted); }
+    .row span { flex: 1; min-width: 0; }
+    .row b { display: block; font-weight: 580; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .row small { display: block; font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .row i { width: 20px; height: 20px; flex: none; border-radius: 50%; border: 1.5px solid var(--border); display: grid; place-items: center; }
+    .row i svg { width: 12px; height: 12px; color: #fff; opacity: 0; }
+    .row[aria-checked=true] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--panel)); }
+    .row[aria-checked=true] > svg { color: var(--accent); }
+    .row[aria-checked=true] i { background: var(--accent); border-color: var(--accent); }
+    .row[aria-checked=true] i svg { opacity: 1; }
+    .row em { font-style: normal; font-size: 12px; font-weight: 600; color: var(--accent); }
+    .row.came { animation: came .42s var(--ease); }
+    @keyframes came { from { opacity: 0; transform: translateY(-10px) scale(.98); } }
+
+    #plug { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 24px 20px 22px; border-radius: 16px; border: 1.5px dashed var(--border); text-align: center; }
+    #plug svg { width: 34px; height: 34px; margin-bottom: 6px; color: var(--accent); animation: plug 2s ease-in-out infinite; }
+    #plug b { font-size: 15px; font-weight: 600; }
+    @keyframes plug { 0%, 100% { transform: translateY(3px); opacity: .65; } 50% { transform: translateY(-3px); opacity: 1; } }
+
+    .quiet { align-self: flex-start; padding: 3px 2px; background: none; color: var(--muted); font-weight: 500; font-size: 13px; border-radius: 6px; }
+    .small { font-size: 13px; }
+    p.chat b { font-weight: 600; }
+  </style>
+</head>
+<body>
+  <main id="card" hidden></main>
+  <script src="rude.js"></script>
+  <script>
+    (() => {
+      const { tell, el, button, toggle, pause, rest, card } = rude('usb');
+      const TITLE = 'Lad agenter bruge USB på denne computer';
+      const svg = (paths) => { const s = el('span', ''); s.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`; return s.firstChild; };
+      const ICON = {
+        serial: '<rect x="6.5" y="6.5" width="11" height="11" rx="2"/><path d="M9.5 3.5v3M14.5 3.5v3M9.5 17.5v3M14.5 17.5v3M3.5 9.5h3M3.5 14.5h3M17.5 9.5h3M17.5 14.5h3"/>',
+        storage: '<rect x="7" y="8.5" width="10" height="12" rx="2.2"/><path d="M9 8.5v-5h6v5M11.2 5.8v.4M12.8 5.8v.4"/>',
+        other: '<path d="M12 20.5V4M9.8 6.2 12 3.5l2.2 2.7M12 16.5l-4.5-2.8V11M12 13.8l4.5-2.6V9"/><circle cx="7.5" cy="9.8" r="1.2"/><path d="M15.4 6.8h2.2V9h-2.2z"/>',
+        check: '<path d="m5 12.5 4.5 4.5L19 7.5" stroke-width="3"/>',
+      };
+
+      // Det, der er valgt, bliver valgt, mens listen ændrer sig. `known` er det, der er vist før.
+      let asked = 0, picked = null, known = new Set(), all = false, last = null;
+      const usable = (r) => !r.taken && r.kind !== 'other';
+
+      function choose(d) {
+        if (d.id !== asked) {
+          asked = d.id;
+          known = new Set(d.rows.map((r) => r.key));
+          all = false;
+          // Er der kun én, det kan være, er den valgt. Man skal stadig sige ja.
+          const fits = d.rows.filter((r) => usable(r) && r.kind === (d.want || 'serial'));
+          picked = fits.length === 1 ? fits[0].key : null;
+          pause();
+          return new Set();
+        }
+        const came = new Set(d.rows.filter((r) => !known.has(r.key)).map((r) => r.key));
+        for (const key of came) known.add(key);
+        const next = d.rows.find((r) => came.has(r.key) && usable(r));
+        if (next) { picked = next.key; pause(); }
+        if (!d.rows.some((r) => r.key === picked && !r.taken)) picked = null;
+        return came;
+      }
+
+      function row(r, came) {
+        const b = button('', () => { picked = r.key; paint(); }, came.has(r.key) ? 'row came' : 'row');
+        b.append(svg(ICON[r.kind]), el('span', '', el('b', '', r.name), el('small', '', r.taken ? 'Bruges af en anden samtale' : r.about)), r.new && el('em', '', 'Lige sat i') || '', el('i', '', svg(ICON.check)));
+        b.setAttribute('role', 'radio');
+        b.setAttribute('aria-checked', String(picked === r.key));
+        b.dataset.key = r.key;
+        b.disabled = r.taken;
+        return b;
+      }
+
+      function ask(d, came) {
+        const main = d.rows.filter((r) => r.kind !== 'other' || r.new), rest_ = d.rows.filter((r) => !main.includes(r));
+        const rows = (all ? [...main, ...rest_] : main).map((r) => row(r, came));
+        const list = rows.length > 0 && el('div', '', ...rows);
+        if (list) { list.id = 'list'; list.setAttribute('role', 'radiogroup'); list.setAttribute('aria-label', 'Det, der sidder i computeren'); }
+        const plug = el('div', '', svg(ICON.other), el('b', '', d.want === 'storage' ? 'Sæt drevet i nu' : 'Sæt den i nu'), el('p', 'small', 'Den dukker op her med det samme.'));
+        plug.id = 'plug';
+        const one = d.rows.find((r) => r.key === picked);
+        const yes = button('Brug denne', () => { for (const b of [yes, no]) b.disabled = true; tell(`yes/${d.id}/${picked}`); }, 'lead'), no = button('Nej', `no/${d.id}`);
+        yes.disabled = !one;
+        return {
+          kids: [
+            el('h1', '', 'En agent vil bruge noget i din USB'),
+            el('p', 'chat', el('b', '', d.wish || 'Noget med USB')),
+            el('p', 'small', `Samtalen »${d.title || 'uden navn'}«${d.hub ? ` på ${d.hub}` : ''}`),
+            main.length ? list : plug,
+            !main.length && list,
+            !all && rest_.length > 0 && button(`Vis det andet, der sidder i (${rest_.length})`, () => { all = true; paint(); }, 'quiet'),
+            main.length > 0 && !one && el('p', 'small', 'Er den der ikke? Sæt den i nu, så dukker den op.'),
+            one && el('p', 'small', one.kind === 'storage' ? 'Agenten kan læse, ændre og slette alle filer på drevet, til du stopper den.' : one.kind === 'other' ? 'Agenten får at vide, hvad det er, men kan ikke bruge det direkte.' : 'Agenten kan kun bruge denne, og du kan stoppe den i menuen.'),
+            el('div', 'btns', no, yes),
+          ],
+          buttons: [yes, no],
+        };
+      }
+
+      function setup(d) {
+        const state = !d.known ? 'Vælg først din hub i programmet.' : !d.on ? '' : d.uses.length ? '' : { on: 'Klar. Bed om det i en samtale.', refused: 'Log ind i hubben i programmet først.', lost: 'Forbinder til hubben …' }[d.line];
+        return [el('div', 'line', el('h1', '', TITLE), toggle(TITLE, d.on, d.known)),
+          el('p', '', 'En agent i en samtale kan bede om at bruge en ESP32, et USB-drev eller lignende, som du sætter i. Du vælger her hver gang, hvad den må bruge.'),
+          ...d.uses.map((u) => el('div', 'line', el('p', '', el('b', '', u.name), u.present ? `Bruges af »${u.title || 'samtale uden navn'}«` : 'Er taget ud. Bruges igen, når den kommer tilbage.'))),
+          state && el('p', d.line === 'refused' && d.on ? 'bad' : '', state),
+          el('div', 'btns', d.uses.length > 0 && button('Stop', 'stop', 'lead'), button('Luk', 'close'))];
+      }
+
+      const me = card((d) => {
+        last = d;
+        if (d.kind === 'setup') return setup(d);
+        const { kids, buttons } = ask(d, choose(d));
+        rest(buttons);
+        return kids;
+      });
+
+      // Når man selv vælger noget. Rækkerne bliver stående, så intet hopper.
+      function paint() {
+        const scroll = document.getElementById('list')?.scrollTop, focus = document.activeElement?.dataset.key;
+        const { kids, buttons } = ask(last, new Set());
+        me.replaceChildren(...kids.filter(Boolean));
+        rest(buttons);
+        const list = document.getElementById('list');
+        if (list && scroll) list.scrollTop = scroll;
+        if (focus) list?.querySelector(`[data-key="${focus}"]`)?.focus({ focusVisible: false });
+        tell(`height/${Math.ceil(me.getBoundingClientRect().height)}`);
+      }
+      // Pilene går op og ned i listen
+      addEventListener('keydown', (e) => {
+        const step = { ArrowDown: 1, ArrowUp: -1 }[e.key], rows = [...document.querySelectorAll('.row:not(:disabled)')];
+        if (!step || !rows.length || last?.kind !== 'ask') return;
+        e.preventDefault();
+        const at = rows.findIndex((r) => r.getAttribute('aria-checked') === 'true');
+        const key = rows[(at + step + rows.length) % rows.length].dataset.key;
+        document.querySelector(`.row[data-key="${key}"]`).focus();
+        picked = Number(key);
+        paint();
+      });
+    })();
+  </script>
+</body>
+</html>

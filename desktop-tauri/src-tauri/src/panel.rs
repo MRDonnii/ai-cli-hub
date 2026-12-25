@@ -392,6 +392,11 @@ fn act(app: &AppHandle, action: &str) {
             hide(app);
             crate::control::open(app);
         }
+        "usb" => {
+            hide(app);
+            crate::usb::open();
+        }
+        "usb-stop" => crate::usb::stop(),
         "quit" => {
             quick::menu(app, "quick_quit");
         }

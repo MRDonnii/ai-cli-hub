@@ -18,7 +18,7 @@ use tauri::LogicalPosition;
 use tauri::PhysicalPosition;
 use tauri::{AppHandle, LogicalSize, Manager, Url, WebviewUrl, WebviewWindow, WindowEvent};
 
-use crate::{control, panel, update};
+use crate::{control, panel, update, usb};
 
 pub const TRAY: &str = "main";
 const LABEL: &str = "quick";
@@ -58,7 +58,9 @@ pub fn start(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "quick_main", "Åbn AI CLI Hub", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quick_quit", "Afslut", true, None::<&str>)?;
     let control = MenuItem::with_id(app, "control", control::TITLE, true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&ask, &open, &control, &PredefinedMenuItem::separator(app)?, &quit])?;
+    let menu = Menu::with_items(app, &[&ask, &open, &control])?;
+    usb::add_to(app, usb::Place::Tray(menu.clone()))?;
+    menu.append_items(&[&PredefinedMenuItem::separator(app)?, &quit])?;
     let mut tray = TrayIconBuilder::with_id(TRAY)
         .tooltip("AI CLI Hub")
         .menu(&menu)
@@ -127,6 +129,7 @@ pub fn menu(app: &AppHandle, id: &str) -> bool {
         "quick_ask" => show(app),
         "quick_main" => show_main(app),
         "control" => control::open(app),
+        usb::SWITCH | usb::STOP => usb::chosen_in_menu(app, id),
         "quick_quit" => {
             state(app).quitting = true;
             app.exit(0);
