@@ -17,7 +17,7 @@ from typing import Any, AsyncGenerator, Callable
 
 from app import media, usage_manager
 from app import changes as file_changes
-from app import account_names, accounts, afvist, branch, claude_live, compact_advice, filer, flow, handover, ollama_manager, plain_text, programs, push, ram_guard, smart, speech, spoerg, sprog, usage_manager
+from app import account_names, accounts, afvist, branch, claude_live, compact_advice, filer, flow, handover, ollama_manager, plain_text, programs, push, ram_guard, smart, spar, speech, spoerg, sprog, usage_manager
 from app.context_use import ContextUse
 from app.helpers import Helpers
 from app.ollama_chat import OllamaError
@@ -415,6 +415,44 @@ def _discover_codex_models(home: Path) -> list[dict[str, Any]]:
     ]
 
 
+_AGY_ORCH_OPUS = "gemini-pro-orchestrator-opus"
+
+
+def _with_agy_orchestrators(models: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Tilføjer Orchestrator (Opus) når kontoen har både Orchestrator og Claude Opus, og placerer de vigtigste øverst."""
+    items = list(models)
+    has_orch = any("orchestrator" in str(m.get("id") or "").lower() for m in items)
+    has_opus = any("claude-opus" in str(m.get("id") or "").lower() for m in items)
+    if has_orch and has_opus and not any(m.get("id") == _AGY_ORCH_OPUS for m in items):
+        entry = {"id": _AGY_ORCH_OPUS, "label": "Orchestrator (Opus)", "efforts": [], "default_effort": "", "variants": {}}
+        at = next((i for i, m in enumerate(items) if "orchestrator" in str(m.get("id") or "").lower()), len(items))
+        items.insert(at, entry)
+
+    def rank(m: dict[str, Any]) -> int:
+        mid = str(m.get("id") or "").lower()
+        if mid == _AGY_ORCH_OPUS:
+            return 3
+        if "orchestrator-neon" in mid:
+            return 4
+        if "neon" in mid:
+            return 0
+        if "carbon" in mid:
+            return 1
+        if "helium" in mid:
+            return 2
+        if "claude-opus" in mid:
+            return 5
+        if "claude-sonnet" in mid:
+            return 6
+        if "orchestrator" in mid:
+            return 7
+        if "hydrogen" in mid:
+            return 9
+        return 8
+
+    return sorted(items, key=rank)
+
+
 def _group_agy_raw_models(raw_pairs: list[tuple[str, str]]) -> list[dict[str, Any]]:
     grouped: dict[str, dict[str, Any]] = {}
     for mid, label in raw_pairs:
@@ -454,7 +492,7 @@ def _group_agy_raw_models(raw_pairs: list[tuple[str, str]]) -> list[dict[str, An
                 "variants": variants,
             }
         )
-    return result
+    return _with_agy_orchestrators(result)
 
 
 def _ask_agy_models(account: str = "agy") -> list[dict[str, Any]]:
@@ -523,6 +561,27 @@ def _pick_closest_agy_effort(variants: dict[str, str], requested: str) -> str:
     return next(iter(variants.keys()))
 
 
+def _agy_orchestrator_settings(model_id: str | None, account: str = "agy") -> dict[str, Any] | None:
+    """Session-indstillinger til Orchestrator (Opus): Claude Opus planlægger, Gemini Helium udfører."""
+    if (model_id or "").strip() != _AGY_ORCH_OPUS:
+        return None
+    prov = _provider(account)
+    models = prov.get("models") or []
+    opus = next((m for m in models if "claude-opus" in str(m.get("id") or "").lower()), None)
+    if not opus:
+        return None
+    ov = opus.get("variants") or {}
+    planner = ov[_pick_closest_agy_effort(ov, "high")] if ov else opus["id"]
+    exec_entry = next((m for m in models if "helium" in str(m.get("id") or "").lower()), None) or next(
+        (m for m in models if "hydrogen" in str(m.get("id") or "").lower()), None
+    )
+    executor = ""
+    if exec_entry:
+        ev = exec_entry.get("variants") or {}
+        executor = ev[_pick_closest_agy_effort(ev, "medium")] if ev else exec_entry["id"]
+    return {"orchestrator": {"planner": planner, "executor": executor}}
+
+
 def _resolve_agy_cli_target(model_id: str | None, effort: str | None, account: str = "agy") -> tuple[str, str, str, str | None]:
     """Omsætter (base_model, effort) eller legacy variant-ID til præcist agy --model uden --effort-konflikt."""
     catalog = get_model_catalog(force_refresh=False)
@@ -531,6 +590,13 @@ def _resolve_agy_cli_target(model_id: str | None, effort: str | None, account: s
 
     raw_model = (model_id or "").strip() or (agy_prov.get("default_model") if agy_prov else "gemini-4-neon")
     raw_effort = (effort or "medium").strip().lower()
+
+    if raw_model == _AGY_ORCH_OPUS:
+        base_orch = "gemini-pro-orchestrator" if "gemini-pro-orchestrator" in agy_models else next(
+            (mid for mid in agy_models if "orchestrator" in mid.lower() and mid != _AGY_ORCH_OPUS),
+            "gemini-pro-orchestrator",
+        )
+        return _AGY_ORCH_OPUS, "", base_orch, None
 
     # 1. Direkte match på grupperet basis-model (fx "gemini-4-carbon" eller "gemini-pro-orchestrator-neon")
     if raw_model in agy_models:
@@ -624,16 +690,103 @@ def _provider(pid: str) -> dict[str, Any]:
     return next((p for p in get_model_catalog()["providers"] if p["id"] == pid), {})
 
 
-def _auto_rows(big: bool, fenced: bool = False) -> list[dict[str, Any]]:
-    """Dem, Smart kan vælge imellem: kun det, der er logget ind på. fenced: en gæst må kun bruge Claude og ChatGPT."""
-    families = [("claude-primary", "opus"), ("codex", ""), ("agy", "neon")] if big else [("codex", ""), ("agy", "carbon"), ("claude-primary", "haiku")]
-    rows = []
-    for first, part in families:
+_AUTO_LEVELS: dict[str, tuple[str, list[tuple[str, tuple[str, ...], bool, bool]]]] = {
+    # (family_root, foretrukne model-dele, kun_agent, kræv_match_uden_fallback)
+    "small": (
+        "low",
+        [
+            ("codex", ("",), False, False),
+            ("agy", ("helium", "carbon"), False, False),
+            ("claude-primary", ("haiku",), False, False),
+        ],
+    ),
+    "mid": (
+        "medium",
+        [
+            ("claude-primary", ("sonnet",), False, False),
+            ("agy", ("carbon",), False, False),
+            ("agy", ("claude-sonnet",), True, True),
+            ("codex", ("",), False, False),
+        ],
+    ),
+    "big": (
+        "high",
+        [
+            ("claude-primary", ("opus",), False, False),
+            ("agy", ("orchestrator-opus", "claude-opus"), True, True),
+            ("agy", ("orchestrator-neon", "neon"), False, False),
+            ("codex", ("",), False, False),
+        ],
+    ),
+}
+
+
+def _agy_pool(model: str) -> str:
+    """Antigravity har to kvote-puljer: Gemini og Claude/GPT. Orchestrator (Opus) bruger begge."""
+    low = (model or "").lower()
+    if "orchestrator" in low and ("opus" in low or "claude" in low):
+        return "both"
+    return "claude" if any(k in low for k in ("claude", "opus", "sonnet", "gpt")) else "gemini"
+
+
+def _busy_for() -> Callable[[dict[str, Any]], int]:
+    """Antal opgaver der lige nu kører på den samme konto og kvote-pulje, så Smart spreder samtidige opgaver ud."""
+    counts: dict[tuple[str, str], int] = {}
+    for run in list(_ACTIVE_RUNS.values()):
+        pid = str(run.get("provider") or "")
+        if not pid:
+            continue
+        if accounts.is_agy(pid):
+            pool = _agy_pool(str(run.get("model") or ""))
+            for p in (("gemini", "claude") if pool == "both" else (pool,)):
+                counts[(pid, p)] = counts.get((pid, p), 0) + 1
+        else:
+            counts[(pid, "")] = counts.get((pid, ""), 0) + 1
+
+    def count(row: dict[str, Any]) -> int:
+        pid = str(row.get("provider") or "")
+        if not accounts.is_agy(pid):
+            return counts.get((pid, ""), 0)
+        pool = _agy_pool(str(row.get("model") or row.get("part") or ""))
+        return max(counts.get((pid, "gemini"), 0), counts.get((pid, "claude"), 0)) if pool == "both" else counts.get((pid, pool), 0)
+
+    return count
+
+
+def _auto_rows(level: str | bool, fenced: bool = False, surface: str = "agent") -> list[dict[str, Any]]:
+    """Dem, Smart kan vælge imellem på et trin (small, mid, big): kun det, der er logget ind på. fenced: en gæst må kun bruge Claude og ChatGPT."""
+    if isinstance(level, bool):
+        level = "big" if level else "small"
+    effort, specs = _AUTO_LEVELS.get(level, _AUTO_LEVELS["mid"])
+    is_chat = surface == "chat"
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for first, parts, agent_only, strict in specs:
+        if is_chat and agent_only:
+            continue
+        use_parts = tuple(p for p in parts if not (is_chat and "orchestrator" in p)) or parts
         for pid in accounts.ids(accounts.family(first)):
-            if (fenced and accounts.is_agy(pid)) or not provider_connected(pid) or (model := smart.model(_provider(pid), part)) is None:
+            if (fenced and accounts.is_agy(pid)) or not provider_connected(pid):
                 continue
-            effort = "high" if big else "medium"
-            rows.append({"provider": pid, "part": part, "model": model, "effort": effort if accounts.is_agy(pid) else _fit_effort(pid, model, effort)})
+            entry = _provider(pid)
+            ids = [m["id"] for m in entry.get("models") or () if "fable" not in m["id"].lower() and not (is_chat and "orchestrator" in m["id"].lower())]
+            chosen_part, model = "", None
+            for part in use_parts:
+                if part:
+                    if hit := next((i for i in ids if part in i.lower()), None):
+                        chosen_part, model = part, hit
+                        break
+                elif not strict:
+                    chosen_part, model = part, smart.model(entry, "")
+                    break
+            if model is None and not strict:
+                chosen_part = use_parts[-1]
+                model = smart.model(entry, chosen_part)
+            if model is None or (pid, model) in seen:
+                continue
+            seen.add((pid, model))
+            row_effort = "" if "orchestrator" in model.lower() else (effort if accounts.is_agy(pid) else _fit_effort(pid, model, effort))
+            rows.append({"provider": pid, "part": chosen_part, "model": model, "effort": row_effort})
     return rows
 
 
@@ -642,7 +795,7 @@ def _room(usage: dict[str, Any]) -> Callable[[dict[str, Any]], float]:
     from app.usage_manager import most_used
 
     subs = {s["chat_provider"]: s for s in usage.get("subscriptions", []) if s.get("status") == "ok" and s.get("windows")}
-    return lambda row: 100.0 - most_used(subs[row["provider"]], row["part"]) if row["provider"] in subs else -1.0
+    return lambda row: 100.0 - most_used(subs[row["provider"]], row.get("model") or row["part"]) if row["provider"] in subs else -1.0
 
 
 def _short_name(pid: str, model: str) -> str:
@@ -684,8 +837,8 @@ def _account_entry(acc: dict[str, Any], found: dict[str, Any]) -> dict[str, Any]
         models = _discover_codex_models(own if (own / "models_cache.json").exists() else accounts.home(first))
         default, name, efforts = models[0]["id"] if models else "gpt-6.3-astra", "Codex / GPT", ["low", "medium", "high", "xhigh"]
     else:
-        models = found.get(pid) or found.get(first) or _known_agy_models()
-        default, name, efforts = models[0]["id"] if models else "gemini-4-neon", "Antigravity (agy)", ["low", "medium", "high", "xhigh"]
+        models = _with_agy_orchestrators(found.get(pid) or found.get(first) or _known_agy_models())
+        default, name, efforts = _first(models, "neon") or (models[0]["id"] if models else "gemini-4-neon"), "Antigravity (agy)", ["low", "medium", "high", "xhigh"]
     return {
         "id": pid, "name": account_names.full(name, pid), "vendor": accounts.FAMILIES[fam]["vendor"], "color": accounts.color(pid), "family": fam, "family_name": accounts.FAMILIES[fam]["name"],
         "chat_name": account_names.full(accounts.FAMILIES[fam]["name"], pid), "default_model": default, "efforts": efforts, "default_effort": "medium", "models": models,
@@ -1400,7 +1553,7 @@ def _queued(chat: dict[str, Any] | None, message_id: str | None) -> tuple[int, d
 def slip_in(chat: dict[str, Any], item: dict[str, Any]) -> bool:
     """Giver en besked fra køen til den Claude, der er ved at svare. Falsk, når den skal vente, fx fordi den skal til en anden model."""
     run = _ACTIVE_RUNS.get(chat["id"])
-    if not run or not run.get("takes") or item.get("error") or item.get("hold") or item.get("now") or item.get("variant") or item.get("advice") or item.get("panel") or item.get("spoken") or item.get("resume"):
+    if not run or not run.get("takes") or item.get("error") or item.get("hold") or item.get("now") or item.get("variant") or item.get("advice") or item.get("panel") or item.get("spoken") or item.get("resume") or item.get("ultra"):
         return False
     if (item.get("guest") or "") != (run.get("guest") or ""):
         return False  # ejerens og gæstens arbejde holdes for sig, så gæstens kan stoppes alene
@@ -1493,6 +1646,8 @@ def receive(chat_id: str, message_id: str | None, from_queue: bool, changes: dic
             return {}, RECEIVED
         if is_running(chat_id):
             return {}, BUSY
+        if handover.old_alive() and _draft_path(chat_id).exists():
+            return {}, BUSY  # den anden udgave er lige begyndt på et svar, eller den er gået ned midt i det
         queue = fresh.get("queue") or []
         if from_queue and all(q["id"] != message_id for q in queue):
             return {}, "Beskeden er taget ud af køen"
@@ -1628,6 +1783,22 @@ async def stream_chat_turn(
 
     # Smart: hubben vælger model ud fra opgaven, og hvor meget der er tilbage (smart.py)
     chosen = {"provider": active_provider, "model": active_model, "effort": active_effort}
+    # Rådgiveren har skruet ned for netop denne besked (advisor.py). chosen holder det valgte, som samtalen beholder.
+    own_effort, own_many = active_effort, many
+    waited = _queued(saved, message_id) if from_queue else None
+    want = waited[1].get("saving") if waited and not chat.get("own_choice") else None
+    lowered: dict[str, str] = {}
+    if want:
+        efforts = next((m.get("efforts") or [] for m in _provider(active_provider).get("models") or [] if m["id"] == re.sub(r"\[.*\]$", "", active_model)), [])
+        lowered = spar.lower(want, _fit_effort(active_provider, active_model, active_effort), efforts, fit_ultracode(active_provider, active_model, active_surface, many))
+        active_effort, many = lowered.get("effort", active_effort), lowered.get("ultracode", many)
+    # Brugeren har sagt ja til Ultracode til netop denne besked (advisor.py). Det gælder også, når svaret fortsætter.
+    once = waited[1].get("ultra") if waited else None
+    granted = bool(once or (resume and resume.get("ultra_yes")))
+    if once:
+        many = once["size"]
+    if granted:
+        own_many = chat.get("ultracode")
     room_for = _room(usage)
     # Husker, at det er Smart, også når svaret fortsætter efter en genstart, og om der er prøvet med en større model
     clever: dict[str, Any] | None = resume.get("smart") if resume else None
@@ -1636,7 +1807,7 @@ async def stream_chat_turn(
         slash_auto = re.match(r"/(compact|clear)(?:\s|$)", raw_prompt.lstrip())
         stay_auto = accounts.usable(str(chat.get("last_provider") or "")) if slash_auto and not resume and not variant and chat.get("last_provider") else ""
         if stay_auto and not accounts.gone(stay_auto):
-            match = next((r for r in (*_auto_rows(True, fenced), *_auto_rows(False, fenced)) if r["provider"] == stay_auto), None)
+            match = next((r for lvl in ("mid", "big", "small") for r in _auto_rows(lvl, fenced, active_surface) if r["provider"] == stay_auto), None)
             if match:
                 active_provider, active_model, active_effort = match["provider"], match["model"], match["effort"]
             else:
@@ -1647,17 +1818,27 @@ async def stream_chat_turn(
                 retry = bool(alt and alt["kind"] == "retry")
                 judged = smart.choose(raw_prompt, attachments, branch.visible(chat) if retry else past["messages"], chat.get("smart"), retry)
                 clever = {"level": judged["level"]}
-            big = judged["level"] == "big"
-            everyone = _auto_rows(big, fenced) or _auto_rows(not big, fenced)
+            if once and once.get("provider"):  # ja'et var til Claudes store model
+                judged["level"] = "big"
+                clever = clever and {"level": "big"}
+            want_level = judged["level"]
+            order = {"big": ("big", "mid", "small"), "mid": ("mid", "small", "big")}.get(want_level, ("small", "mid", "big"))
+            pinned = [r for r in _auto_rows("big", fenced, active_surface) if r["provider"] == once["provider"]] if once and once.get("provider") else []
+            everyone = pinned or next((rows for lvl in order if (rows := _auto_rows(lvl, fenced, active_surface))), [])
             if not everyone:
                 yield f"data: {json.dumps({'type': 'error', 'code': 'refused', 'message': 'Der er ingen konto til at svare. Log ind på en under Konti.'})}\n\n"
                 return
-            # Den store bliver hos den konto, der har samtalen, så den ikke skal have det hele fortalt forfra
-            stay = str(chat.get("last_provider") or "") if big and judged.get("of") else ""
-            best = smart.pick(everyone, room_for, stay)
-            if not best and big and (best := smart.pick(_auto_rows(False, fenced), room_for)):
-                judged["level"] = "small"  # ingen af de store har plads
-                clever = clever and {"level": "small"}
+            # Bliv hos den konto, der har samtalen på mellem- eller stort trin, så den ikke skal have det hele fortalt forfra
+            stay = str(chat.get("last_provider") or "") if want_level != "small" and judged.get("of") else ""
+            busy_for = _busy_for()
+            best = smart.pick(pinned, room_for) if pinned else None
+            if not best and not pinned:
+                for lvl in order:
+                    if best := smart.pick(_auto_rows(lvl, fenced, active_surface), room_for, stay if lvl == want_level else "", busy_for):
+                        judged["level"] = lvl
+                        if clever:
+                            clever = {"level": lvl}
+                        break
             best = best or max(everyone, key=room_for)  # alt er brugt op, og det siger udbyderen selv
             active_provider, active_model, active_effort = best["provider"], best["model"], best["effort"]
         if active_provider == "ollama" and not is_chat and not is_clear_cmd and not ollama_alias:
@@ -1669,12 +1850,14 @@ async def stream_chat_turn(
 
     agy_cli_model: str | None = None
     agy_cli_effort: str | None = None
+    agy_cli_settings: dict[str, Any] | None = None
     if accounts.is_agy(active_provider):
         active_model, active_effort, agy_cli_model, agy_cli_effort = _resolve_agy_cli_target(active_model, active_effort, active_provider)
+        agy_cli_settings = _agy_orchestrator_settings(active_model, active_provider)
     else:
         active_effort = _fit_effort(active_provider, active_model, active_effort)
     if chosen["provider"] != "auto":  # Auto bliver ved med at være Auto, så den næste besked også får den bedste
-        chosen = {"provider": active_provider, "model": active_model, "effort": active_effort}
+        chosen = {"provider": active_provider, "model": active_model, "effort": own_effort if "effort" in lowered else active_effort}
 
     # Indsæt evt. projekt-instruktioner hvis chatten hører til et projekt
     proj_instr = ""
@@ -1733,7 +1916,7 @@ async def stream_chat_turn(
 
     if hub_command == "clear" or (hub_command == "compact" and len(_messages_since_compact(chat, past["messages"])) < 2):
         now = int(time.time())
-        used_model = agy_cli_model or active_model
+        used_model = active_model if agy_cli_settings else (agy_cli_model or active_model)
         aside = bool(alt and alt["aside"])
         marks = branch.marks(alt)
         is_clear = hub_command == "clear"
@@ -1809,9 +1992,9 @@ async def stream_chat_turn(
     if note and hub_command != "compact":
         final_prompt = (final_prompt + plain_text.note(note)).lstrip()
     command = cleaned_text.lstrip().startswith("/")  # en kommando til Claude selv skal stå alene
-    if judged.get("again") and judged["level"] == "big" and not command:
+    if judged.get("again") and judged["level"] != "small" and not command:
         final_prompt += plain_text.note(smart.AGAIN)
-    if clever and clever["level"] == "small" and not command:
+    if clever and clever["level"] != "big" and not clever.get("by") and not command:
         final_prompt += plain_text.note(smart.ASK)
     if is_chat:
         from app.chat_mode import no_mentions
@@ -1836,6 +2019,12 @@ async def stream_chat_turn(
     if is_chat or merging or (alt and alt["aside"]) or hub_command == "compact":
         can_control = ""
     # Der siges det én gang.
+    helps = accounts.is_claude(active_provider) and not (is_chat or merging or (alt and alt["aside"]) or hub_command == "compact")
+    if helps and not command:
+        if spar.cheap():
+            can_control = "\n\n".join(t for t in (can_control, media.HELPERS) if t)
+        elif media.HELPERS in str(chat.get("told_control")):
+            can_control = "\n\n".join(t for t in (can_control, media.HELPERS_OFF) if t)
     told_control = f"{active_provider}:{can_control}"
     if can_control and (switched_provider or not existing_session_id or chat.get("told_control") != told_control):
         final_prompt += plain_text.note(can_control)
@@ -1867,6 +2056,7 @@ async def stream_chat_turn(
         **({"compact_noop": True} if "compact" in (hub_command, native_command) else {}),
         **({"spoken": True} if spoken else {}),
         **({"guest": guest} if guest else {}),
+        **({"saved": lowered} if lowered else {}),
     }
     answer_id = secrets.token_hex(4)
     aside = bool(alt and alt["aside"])
@@ -1876,6 +2066,8 @@ async def stream_chat_turn(
         changes["smart"] = {"level": clever["level"], "of": judged.get("of") or (user_msg["id"] if judged else (chat.get("smart") or {}).get("of", ""))}
     elif chat.get("smart") and not aside and not resume and hub_command != "compact":
         changes["smart"] = None  # brugeren har selv valgt
+    if granted:  # så hubben ikke tror, det er slået til i Claude-appen (history_manager._ultracode_there)
+        changes["ultra_once"] = now
     if not aside and not merging and not resume and not visiting:  # brugeren kan have valgt noget andet til sin næste besked. Og en gæst vælger ikke for ejeren
         changes.update(**chosen, **spoerg.before_plan(chat.get("mode", "auto"), active_mode), mode=active_mode, surface=active_surface, cwd=chat_cwd)
         if ultracode is not None:
@@ -1889,7 +2081,7 @@ async def stream_chat_turn(
         "of": asked, "provider": active_provider, "model": active_model, "effort": active_effort, "ultracode": many, "mode": active_mode, "surface": active_surface, "cwd": active_cwd, "guest": guest,
         "note": (resume or {}).get("note", note), "marks": marks, "variant": resume["variant"] if resume else alt and {k: alt[k] for k in ("of", "alt", "kind", "aside")},
         "tries": resume["tries"] + 1 if resume else 0, "crashed": bool(resume and (resume.get("crashed") or resume["why"] == "crash")),
-        "spoken": bool(spoken), **({"smart": clever} if clever else {}),
+        "spoken": bool(spoken), **({"smart": clever} if clever else {}), **({"ultra_yes": True} if granted else {}),
     }
 
     from_line: tuple[int, dict[str, Any]] | None = None  # beskeden, som den stod i køen. Bliver den afvist, skal den tilbage
@@ -1928,6 +2120,7 @@ async def stream_chat_turn(
     cli_mode = "plan" if hub_command == "compact" else active_mode
     if accounts.is_claude(active_provider):
         _claude_env(active_provider, env)
+        spar.env(env, active_model, own_effort)  # efter det valgte, så en enkelt sænket besked ikke starter Claude forfra
         cmd = [] if is_chat else [
             _find_bin("claude"),
             "-p",
@@ -1942,7 +2135,8 @@ async def stream_chat_turn(
             cmd.extend(spoerg.flags(cli_mode))
         if existing_session_id and not switched_provider:
             cmd.extend(["--resume", existing_session_id])
-        cmd.extend(claude_live.choice(active_model, active_effort, "" if chosen["provider"] == "auto" or clever else fit_ultracode(active_provider, active_model, active_surface, many)))
+        unasked = not granted and (chosen["provider"] == "auto" or bool(clever))  # Smart får kun Ultracode med brugerens ja
+        cmd.extend(claude_live.choice(active_model, active_effort, "" if unasked else fit_ultracode(active_provider, active_model, active_surface, many)))
         cmd.extend(["--append-system-prompt", about])
         cmd.extend(["--", final_prompt])  # "--", så en besked må begynde med en bindestreg
 
@@ -2016,6 +2210,8 @@ async def stream_chat_turn(
             cmd.extend(["--model", agy_cli_model])
         if agy_cli_effort:
             cmd.extend(["--effort", agy_cli_effort])
+        if agy_cli_settings:
+            cmd.extend(["--settings", json.dumps(agy_cli_settings, separators=(",", ":"))])
     else:
         broken = f"Ukendt udbyder: {active_provider}"
 
@@ -2067,7 +2263,7 @@ async def stream_chat_turn(
         cmd[1:1] = accounts.args(active_provider)
 
     t0 = time.time()
-    used_model = agy_cli_model or active_model
+    used_model = active_model if agy_cli_settings else (agy_cli_model or active_model)
 
     run_state: dict[str, Any] = {
         "provider": active_provider,
@@ -2298,8 +2494,8 @@ async def stream_chat_turn(
                 _broadcast({"type": "delta", "text": rest})
 
         def _try_bigger() -> tuple[dict[str, Any] | None, str]:
-            """Fandt den lille model ikke ud af det, prøver en større. Giver det næste forsøg og linjen om det."""
-            if not clever or clever["level"] != "small" or not how or bad_result:
+            """Fandt den mindre model ikke ud af det, prøver det næste trin op. Højst ét ekstra forsøg pr. besked."""
+            if not clever or clever["level"] == "big" or clever.get("by") or not how or bad_result:
                 return None, ""
             question = next((m for m in chat["messages"] if m.get("id") == asked), user_msg)
             edited = any(s.get("kind") == "edit" and not s.get("bad") for p in story.parts for s in p.get("steps") or ())
@@ -2307,12 +2503,20 @@ async def stream_chat_turn(
                 return None, ""
             by = _short_name(active_provider, used_model)
             now = {"provider": active_provider, "model": active_model, "effort": active_effort}
-            rows = smart.bigger(_auto_rows(True, fenced), now)
-            best = smart.pick(rows, room_for, active_provider)
+            steps = ("mid", "big") if clever["level"] == "small" else ("big",)
+            rows: list[dict[str, Any]] = []
+            best = None
+            next_level = steps[0]
+            for lvl in steps:
+                cand = smart.bigger(_auto_rows(lvl, fenced, active_surface), now)
+                rows = rows or cand
+                if best := smart.pick(cand, room_for, active_provider):
+                    next_level = lvl
+                    break
             if not best:
                 return None, smart.line(by, full=bool(rows))
             words = smart.line(by, _short_name(best["provider"], best["model"]) if best["model"] != active_model else by)
-            plan = {**how, **{k: best[k] for k in now}, "pid": None, "tries": 0, "crashed": False, "smart": {"level": "big", "by": by, "line": words}}
+            plan = {**how, **{k: best[k] for k in now}, "pid": None, "tries": 0, "crashed": False, "smart": {"level": next_level, "by": by, "line": words}}
             return carry.plan(plan, "smart", answer_id), words
 
         def _save_answer(again: dict[str, Any] | None = None, gave_up: bool = False, chat_updates: dict[str, Any] | None = None, **extra: Any) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -2419,6 +2623,9 @@ async def stream_chat_turn(
                 await ram_guard.wait_for_room(_show_status, 120 if chat.get("panel_of") or chat.get("part_of") else 20)
             if in_app:
                 proc = await claude_live.start_turn(chat, active_provider, cmd, run_cwd, env, None if switched_provider else existing_session_id, _show_status)
+                if lowered or granted:  # bagefter står den på det valgte igen, også for den, der skriver i Claude-appen
+                    back = "" if chosen["provider"] == "auto" or clever else fit_ultracode(active_provider, active_model, active_surface, own_many)
+                    claude_live.restore(chat_id, claude_live.choice(active_model, own_effort if "effort" in lowered else active_effort, back), after_work=granted)
             else:
                 proc = await asyncio.create_subprocess_exec(
                     *ram_guard.spare(cmd),

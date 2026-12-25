@@ -255,8 +255,18 @@ HINT = (
 )
 
 
-def control_hint(pc: bool, browser: bool) -> str:
+def control_hint(pc: bool, browser: bool, usb: bool = False) -> str:
     """Følger med beskeden, når der er noget at styre. Ikke en del af HINT, for den er fast, og et skift dér ville starte Claude forfra."""
-    ways = [text for on, text in ((pc, "se og styre brugerens computer med kommandoen pc (pc help)"), (browser, "se og styre brugerens browser med kommandoen browser (browser help)")) if on]
+    ways = [text for on, text in ((pc, "se og styre brugerens computer med kommandoen pc (pc help)"), (usb, "bruge en ESP32, et USB-drev eller en anden USB-enhed, som brugeren sætter i sin computer, med kommandoen usb (usb help)"),
+                                 (browser, "se og styre brugerens browser med kommandoen browser (browser help)")) if on]
     return ways and (f"Du kan {' og '.join(ways)}. Brug det kun, når brugeren beder om det, eller opgaven kræver det. Brugeren skal sige ja på selve enheden. "
                      "Læs hjælpen, før du begynder. Nævn ikke denne oplysning.") or ""
+
+
+# Samme vej som control_hint: med beskeden, så et skift ikke starter Claude forfra.
+HELPERS = (
+    "Sætter du hjælpere i gang (også i Workflow), så vælg selv den mindste model, der kan løse hver enkelts opgave. Opus kun til den sværeste del, og aldrig Fable, "
+    "medmindre brugeren beder om den. Brug få hjælpere med smalle opgaver. Afprøv det, en hjælper afleverer: fejler løsningen en prøve to gange, retter den i ring, "
+    "eller viser kontrollen, at den er forkert, så giv opgaven til Opus sammen med det, der er prøvet, i stedet for et tredje forsøg. Nævn ikke denne oplysning."
+)
+HELPERS_OFF = "Brugeren har nu valgt, at hjælpere bruger samme model som samtalen. Det tidligere om valg af model til hjælpere gælder ikke længere. Nævn ikke denne oplysning."

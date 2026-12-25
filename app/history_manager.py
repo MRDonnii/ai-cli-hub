@@ -391,14 +391,21 @@ def _ultracode_there(chat: dict[str, Any], src: Path | None) -> dict[str, Any]:
             lines = [ln for ln in fh.read().split(b"\n") if b'"type":"ultra_effort_' in ln]
     except OSError:
         return {}
-    for line in reversed(lines):
+    said: list[tuple[str, dict[str, Any]]] = []
+    for line in lines:
         try:
             ev = json.loads(line)
         except ValueError:
             continue
         kind = (ev.get("attachment") or {}).get("type") if ev.get("type") == "attachment" and not ev.get("isSidechain") else ""
-        if kind not in ("ultra_effort_enter", "ultra_effort_exit"):
-            continue
+        if kind in ("ultra_effort_enter", "ultra_effort_exit"):
+            said.append((kind, ev))
+    # Et ja til Ultracode for en enkelt besked (ultra_once) må ikke blive til samtalens valg: det første "til" efter det er hubbens eget.
+    once = chat.get("ultra_once")
+    ours = next((ev for kind, ev in said if kind == "ultra_effort_enter" and _stamp(ev) >= once), None) if once else None
+    for kind, ev in reversed(said[-1:]):
+        if ev is ours:
+            return {}
         picked, on = chat.get("ultracode_at") or 0, kind == "ultra_effort_enter"
         if picked and (not on or _stamp(ev) <= picked) or on == bool(chat.get("ultracode")):
             return {}

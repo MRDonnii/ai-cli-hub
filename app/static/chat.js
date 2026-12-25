@@ -514,10 +514,10 @@
     for (const c of chats) if (c.unread && c.id !== chatState.activeChatId) chatState.unreadChatIds.add(c.id);
   }
   // Hvor mange agenter der arbejder. Gæster får det ikke at vide.
-  const tellWorking = (n, here) => { window.__working = n; window.__atWork = here || {}; window.__agenter?.count(n); window.__agenter?.mark(); };
+  const tellWorking = (n, here, watchN) => { window.__working = n; window.__atWork = here || {}; window.__watchCount = typeof watchN === 'number' ? watchN : 0; window.__agenter?.count(n, watchN); window.__agenter?.mark(); window.__since?.setWatch?.(watchN); };
   async function loadChats() {
     const data = await api('/api/chats');
-    tellWorking(data.working, data.at_work);
+    tellWorking(data.working, data.at_work, data.watch);
     chatState.chats = data.chats || [];
     takeNews(chatState.chats);
     chatState.listSig = data.sig;
@@ -1127,9 +1127,11 @@
   // Listerne kommer med det nyeste først. Resten ligger bag "Vis flere modeller".
   window.__shortModels = (pid, ids, chosen) => {
     const info = providerInfo(pid) || {}, kinds = new Set(), short = new Set([info.default_model, chosen]);
+    const limit = info.family === 'agy' ? 6 : 4;
     for (const id of ids) {
       const kind = String(id).toLowerCase().replace(/:.*$/, '').replace(/[^a-z]+/g, ' ').trim();
-      if (kinds.size >= 4 || kinds.has(kind)) continue;
+      if (info.family === 'agy' && kind.includes('hydrogen') && id !== chosen) continue;
+      if (kinds.size >= limit || kinds.has(kind)) continue;
       kinds.add(kind);
       short.add(id);
     }
@@ -1781,6 +1783,23 @@
   window.__continue = () => {
     if (chatState.activeChatId && !window.__chatBusy()) window.__send({ prompt: window.__t('Fortsæt, hvor du slap.') });
   };
+  window.__switchToCode = async () => {
+    const cid = chatState.activeChatId;
+    if (!cid || window.__chatBusy() || document.documentElement.classList.contains('is-guest')) return;
+    showSurface('agent');
+    window.__kind?.follow('agent');
+    populateModelSelectors($('chat-provider').value, $('chat-model').value, $('chat-effort').value);
+    const settings = { surface: 'agent', provider: $('chat-provider').value, model: $('chat-model').value, effort: $('chat-effort').value };
+    if (chatState.activeChat) Object.assign(chatState.activeChat, settings);
+    await api(`/api/chats/${cid}`, { method: 'PATCH', body: JSON.stringify(settings) });
+    window.__renderThreads?.();
+    window.__paintShell?.();
+    window.__mobile?.repaint?.();
+    window.__send({
+      ...settings,
+      prompt: window.__t('Jeg har skiftet samtalen til Kode nu. Fortsæt og udfør det, vi lige aftalte ovenfor.'),
+    });
+  };
 
   async function stopMessage(targetChatId) {
     const cid = (typeof targetChatId === 'string' && targetChatId) ? targetChatId : chatState.activeChatId;
@@ -2391,7 +2410,7 @@
       });
       netState(true);
       window.__seenVersion?.(listData.version);
-      tellWorking(listData.working, listData.at_work);
+      tellWorking(listData.working, listData.at_work, listData.watch);
       const newChats = listData.chats || chatState.chats;
       window.__husk?.list({ prefs: listData.prefs, chats: newChats });
       window.__memoryNotice?.(listData.memory);

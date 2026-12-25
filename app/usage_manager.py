@@ -242,7 +242,26 @@ def _claude_model_limits(limits: Any, known: list[dict[str, Any]]) -> list[dict[
 def most_used(sub: dict[str, Any], model: str = "") -> float:
     """Kontoens mest brugte grænse. En grænse for en anden model end den, der spørges om, tæller ikke."""
     windows = sub.get("windows") or []
-    return max((w["used_percent"] for w in windows if not w.get("model") or (model and model.lower() in w["model"].lower())), default=0.0)
+    ml = (model or "").lower()
+    if ml and str(sub.get("chat_provider") or "").startswith("agy"):
+        # Antigravity har to adskilte puljer: Gemini og Claude/GPT. Orchestrator (Opus) trækker på begge.
+        if "orchestrator" in ml and ("opus" in ml or "claude" in ml):
+            pool = None
+        else:
+            pool = "claude" if any(k in ml for k in ("claude", "opus", "sonnet", "gpt")) else "gemini"
+        if pool:
+            scoped = [w for w in windows if pool in f"{w.get('id', '')} {w.get('label', '')}".lower()]
+            if scoped:
+                windows = scoped
+    return max(
+        (
+            w["used_percent"]
+            for w in windows
+            if not w.get("model")
+            or (ml and (ml in str(w["model"]).lower() or str(w["model"]).lower() in ml))
+        ),
+        default=0.0,
+    )
 
 
 # --- Claude: tal, der holder, også når der er lukket for opslag ---

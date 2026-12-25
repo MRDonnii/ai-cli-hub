@@ -85,6 +85,7 @@ EXCLUDED_TOP: frozenset[str] = frozenset({
     "chatgpt-chat.md",
     "backup.json",
     "agent-bevis",
+    "usb-lov.json",
     "gaesterum",
 })
 EXCLUDED_PREFIXES = ("gemini-chat", "gaest-codex", ".ts-", ".agent-bevis")

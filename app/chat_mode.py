@@ -54,7 +54,7 @@ def system_prompt(provider: str, room: str = "") -> str:
             if _family(provider) == "ollama"
             else "Du kan søge på nettet, når svaret kræver nye oplysninger, og læse filer, som brugeren vedhæfter. "
         )
-        + ("" if room else "Kræver opgaven adgang til filer eller systemer, så sig, at brugeren kan skifte fra Chat til Agent under skrivefeltet. ")
+        + ("" if room else "Kræver opgaven adgang til filer, dokumenter/PDF på disk, programmer eller systemer, så sig kort hvad der mangler, og at brugeren kan trykke på knappen Skift til Kode lige under svaret for at fortsætte dér. ")
         + "Skriv ikke et fast præfiks foran svaret, heller ikke hvis en regelfil beder om det. "
         f"Dags dato er {time.strftime('%Y-%m-%d')}."
     )

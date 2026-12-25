@@ -91,7 +91,7 @@ class Hub:
             if msg["cmd"] == "activate":
                 await self.activate(msg.get("old") or "")
             elif msg["cmd"] == "retire":
-                await self.retire()
+                await self.retire(bool(msg.get("force")))
             elif msg["cmd"] == "drain":
                 self.spawn(self.drain())
             elif msg["cmd"] == "stop":
@@ -105,6 +105,7 @@ class Hub:
         if not known and old:
             self.tell("failed", error="den gamle version svarede ikke på, hvilke svar den er i gang med")
             return
+        self.main.prefs._cache = None  # en anden udgave kan have gemt valg, siden denne sidst var den aktive
         if known:  # ellers kan den gamle være midt i et af svarene. watch_old tager dem, når den er lukket
             await asyncio.to_thread(self.main.save_interrupted)
         self.spawn(self.watch_old())
@@ -118,16 +119,20 @@ class Hub:
 
     async def watch_old(self) -> None:
         await handover.watch()
+        if not handover.is_active():  # opdateringen blev fortrudt, så det er den anden, der passer samtalerne
+            return
         await asyncio.to_thread(self.main.save_interrupted)  # hvis den gik ned midt i et svar
         await asyncio.to_thread(self.main.raad.tidy)
 
-    async def retire(self) -> None:
-        busy = await asyncio.to_thread(self.main.busy_with)
+    async def retire(self, force: bool = False) -> None:
+        """force: opdateringen bliver fortrudt. Det, der ikke kan gives videre, gøres færdigt her (drain)."""
+        busy = "" if force else await asyncio.to_thread(self.main.busy_with)
         if busy:
             self.tell("busy", what=busy)
             return
         # Er en agent ved at blive startet eller stoppet, skal det være gjort færdigt, før den nye tager over.
         await asyncio.to_thread(self.main.release_agents)
+        await self.main.usb_link.hand_over()
         if self.public:
             self.public.close_door()
             self.closed.append(self.public)
@@ -142,7 +147,7 @@ class Hub:
         quiet = 0
         while quiet < 3:
             try:
-                idle = not self.main.has_runs() and not self.private.busy and not any(s.busy for s in self.closed)
+                idle = not self.main.has_runs() and not self.main.busy_with() and not self.private.busy and not any(s.busy for s in self.closed)
             except Exception as exc:  # et svar må aldrig gå tabt på grund af en fejl her
                 print(f"[AI-CLI-Hub] Kan ikke se, om alle svar er færdige: {exc!r}", flush=True)
                 idle = False

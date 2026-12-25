@@ -33,7 +33,7 @@
   function counting(s) {
     if (!live(s)) return [];
     const by = agent(), model = s.chat_provider === by.id ? by.model : '';
-    return current(s).filter((w) => ui.counts(w, model) && (!/^agy/.test(s.chat_provider) || w.label.includes(/claude|gpt/i.test(model) ? 'Claude' : 'Gemini')));
+    return current(s).filter((w) => ui.counts(w, model) && (!/^agy/.test(s.chat_provider) || (/orchestrator/i.test(model) && /opus|claude/i.test(model)) || w.label.includes(/claude|gpt|opus/i.test(model) ? 'Claude' : 'Gemini')));
   }
 
   // --- Denne samtale ---

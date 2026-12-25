@@ -6,7 +6,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from app import branch, changes, push
+from app import branch, changes, push, watch
 from app.auth import get_current_user
 from app.chat_manager import is_running, list_chats, load_chat
 
@@ -56,7 +56,16 @@ class SeenBody(BaseModel):
 
 @router.get("/api/since")
 def api_since(_user: str = Depends(get_current_user)):
-    return {"rows": rows()}
+    items = rows()
+    alerts = watch.alerts()
+    by_chat = {a["chat_id"]: a["actions"] for a in alerts if a["kind"] == "failed" and a.get("chat_id")}
+    for r in items:
+        if r["state"] == "failed" and r["id"] in by_chat:
+            r["actions"] = by_chat[r["id"]]
+    # Undgå dublet for fejlede samtaler, der allerede står i rows
+    seen_failed = {r["id"] for r in items if r["state"] == "failed"}
+    extra = [a for a in alerts if not (a["kind"] == "failed" and a.get("chat_id") in seen_failed)]
+    return {"rows": items, "watch": extra}
 
 
 @router.post("/api/since/seen")

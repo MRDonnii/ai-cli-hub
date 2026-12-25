@@ -1,11 +1,10 @@
-"""Smart: hvornår en opgave skal til en stor model, og hvornår den lille har givet op.
+"""Smart: tre trin (small, mid, big) efter opgavens tyngde, og hvornår en model har givet op.
 
 Reglerne:
-- En ny opgave begynder på den lille model, medmindre den er lang, har et billede med eller lyder som noget, der skal undersøges (HARD).
-- Den går til en stor model, når den lille selv siger, at den ikke fandt det (MARK eller GAVE_UP), eller når brugeren viser, at svaret
-  ikke løste det (UNHAPPY, det samme spørgsmål igen, den samme fil igen, Prøv igen).
-- Den bliver på den store, så længe det er den samme opgave. Det er det, til brugeren kun siger tak, eller skriver noget, der hverken
-  peger tilbage eller har et eneste vigtigt ord til fælles med opgaven (moved_on).
+- Tre trin: en lille model til det lette (small), en mellemmodel som Sonnet til det meste (mid), og en stor som Opus til det svære (big).
+- Når en mindre model selv siger, at den ikke fandt det (MARK eller GAVE_UP), eller når brugeren viser, at svaret ikke løste det
+  (UNHAPPY, det samme spørgsmål igen, den samme fil igen, Prøv igen), går opgaven ét trin op (small -> mid -> big).
+- Opgaven bliver på sit trin, så længe brugeren fortsætter på den samme opgave, til brugeren siger tak eller skifter emne (moved_on).
 - Hubben prøver højst én gang mere af sig selv for hver besked, og kun når brugeren har valgt Smart.
 
 Her er kun rene funktioner. chat_manager.py vælger kontoen, og resume.py sætter det næste forsøg i gang.
@@ -18,6 +17,8 @@ from typing import Any
 
 Row = dict[str, Any]
 FULL = 95  # procent brugt. Så er der ikke plads til en opgave (det samme som i advisor.py)
+LEVELS = ("small", "mid", "big")
+_RANK = {e: i for i, e in enumerate(("", "low", "medium", "high", "xhigh", "max"))}
 
 # --- Mærket, den lille model slutter med ---
 # Den skal vælge mellem to hver gang. Skulle den kun skrive noget, når den gav op, glemte den rigtige Haiku det.
@@ -104,8 +105,18 @@ def tidy(text: str) -> str:
 # --- Hvad der står i beskederne ---
 
 HARD = re.compile(
-    r"finde?\s*n?\s*ud\s*af|hvorfor|undersøg|(?:virker|fungerer)\s(?:\w+\s){0,2}ikke|fejl|arkitektur|refactor|debug|\bbyg|implement"
-    r"|\bwhy\b|figure (?:it )?out|find out|investigat|(?:does|do|did)(?:n.?t| not) work|not working|\bbugs?\b|\berrors?\b|\bbuild\b", re.I)
+    r"arkitektur|architect|sikkerhed(?:shul\w*)?|\bsecurity\b|vulnerab\w*|krypter\w*"
+    r"|race.?condition|deadlock|hukommelseslæk|memory\s*leak|(?:går|falder|vælter)\s+ned|\bcrash\w*"
+    r"|(?:hele|alt\s+i)\s+(?:projekt\w*|kode\w*|app\w*|system\w*)|samtlige\s+\w+|\balle\s+(?:vores\s+)?\d+\s+\w+"
+    r"|\bhel[te]?\s+ny\w*\b|fra\s+bunden|(?:dyb|grundig|svær)\w*\s+fejlfinding", re.I)
+MID = re.compile(
+    r"finde?\s*n?\s*ud\s*af|hvorfor|undersøg|(?:virker|fungerer)\s(?:\w+\s){0,2}ikke|fejl|refactor\w*|debug\w*|\bbyg\w*|implement\w*"
+    r"|\bwhy\b|figure (?:it )?out|find out|investigat\w*|(?:does|do|did)(?:n.?t| not) work|not working|\bbugs?\b|\berrors?\b|\bbuild\w*"
+    r"|\b(?:ret|rette|retter|tilføj|opret|ændr|opdater|opdatér|omskriv|gennemgå|analyser|analysér)\w*"
+    r"|\blav\s+(?:en|et)\s+(?:ny\w*\s+)?(?:side|knap|kort|funktion|fil|script|program|oversigt|tabel|graf|formular|prøve|test|modul|komponent)\b"
+    r"|\bskriv\s+(?:en|et|kode|script|prøve|test|funktion)\b"
+    r"|\b(?:fix|create|update|rewrite|review|analyz)\w*|\badd\s+(?:a|an|the|support|new|button|page|test|feature)\b"
+    r"|```|\b[\w./-]+\.(?:py|js|ts|tsx|jsx|html|css|json|ya?ml|md|sh|sql|rs|go|toml)\b", re.I)
 UNHAPPY = re.compile(
     r"(?:virker|fungerer|duer|hjalp|hjælper|passer|lykkedes)\s(?:\w+\s){0,2}ikke|\bstadig(?:væk)?\b|prøv\s(?:\w+\s)?igen|en gang til|finde?\s*n?\s*ud\s*af"
     r"|(?:kig|se|led|søg)\s(?:\w+\s){0,2}igen|\bforkert\b|tager fejl|ikke (?:rigtigt|korrekt|løst|godt nok|det, jeg|det jeg)|^jamen\b"
@@ -155,9 +166,30 @@ def _shares(a: set[str], b: set[str]) -> bool:
     return any(x.startswith(y) or y.startswith(x) for x in a for y in b)
 
 
+def up(lvl: str) -> str:
+    """Ét trin op: small -> mid -> big."""
+    return "mid" if lvl == "small" else "big"
+
+
+def top(a: str, b: str) -> str:
+    """Det højeste af to trin."""
+    ia = LEVELS.index(a) if a in LEVELS else 0
+    ib = LEVELS.index(b) if b in LEVELS else 0
+    return LEVELS[max(ia, ib)]
+
+
 def hard(text: str, files: list[Row] | None = None) -> bool:
-    """Skal begynde på en stor model."""
-    return len(text) > 280 or bool(HARD.search(text)) or any(f.get("is_image") for f in files or ())
+    """Skal begynde direkte på den store model (big)."""
+    return len(text) > 500 or bool(HARD.search(text))
+
+
+def level(text: str, files: list[Row] | None = None) -> str:
+    """Hvilket trin en ny besked begynder på: small til det lette, mid til det meste, big til det svære."""
+    if hard(text, files):
+        return "big"
+    if len(text) > 140 or bool(MID.search(text)) or any(f.get("is_image") for f in files or ()):
+        return "mid"
+    return "small"
 
 
 def asks(answer: str) -> bool:
@@ -206,25 +238,27 @@ def moved_on(text: str, task: list[Row]) -> bool:
 def choose(text: str, files: list[Row] | None, view: list[Row], state: Row | None, retry: bool = False) -> Row:
     """Hvor stor en model den næste besked skal have. view er samtalen indtil nu, og state er det, der blev husket sidst.
 
-    level: "small" eller "big". again: et tidligere svar løste det ikke, og det skal den store have at vide. of: beskeden, opgaven begyndte med. Tom, når den begynder nu.
+    level: "small", "mid" eller "big". again: et tidligere svar løste det ikke, og det skal den større have at vide. of: beskeden, opgaven begyndte med. Tom, når den begynder nu.
     """
     state = state or {}
+    was = str(state.get("level")) if state.get("level") in LEVELS else "small"
+    own = level(text, files)
     start = next((i for i, m in enumerate(view) if m.get("id") == state.get("of")), None)
     if start is None:  # ikke husket: de seneste beskeder
         start = next((i for i in range(max(0, len(view) - 4), len(view)) if view[i].get("role") == "user"), len(view))
     task = view[start:]
     last = next((m for m in reversed(task) if m.get("role") == "assistant"), None)
     if retry and last and last.get("failed"):  # det gik galt af en anden grund, så det er den samme, der prøver igen
-        return {"level": "big" if state.get("level") == "big" or hard(text, files) else "small", "again": False, "of": str(state.get("of") or "")}
+        return {"level": top(was, own), "again": False, "of": str(state.get("of") or "")}
     of = str(task[0].get("id") or "") if task else ""
     if last and not last.get("failed") and not last.get("stopped"):
         failed = retry or unhappy(text, str(last.get("content") or "")) or repeated(text, files, [m for m in task if m.get("role") == "user"])
         if failed:
-            return {"level": "big", "again": state.get("level") != "big", "of": of}
+            return {"level": top(up(was), own), "again": was != "big", "of": of}
     if last and not moved_on(text, task):
-        big = state.get("level") == "big" or bool(state.get("failed"))
-        return {"level": "big" if big or hard(text, files) else "small", "again": bool(state.get("failed")), "of": of}
-    return {"level": "big" if hard(text, files) else "small", "again": False, "of": ""}
+        kept = up(was) if state.get("failed") else was
+        return {"level": top(kept, own), "again": bool(state.get("failed")), "of": of}
+    return {"level": own, "again": False, "of": ""}
 
 
 def gave_up(question: str, answer: str, marked: bool, files: bool = False, edited: bool = False) -> bool:
@@ -255,21 +289,40 @@ def model(entry: Row, part: str) -> str | None:
     return own if "fable" not in own.lower() else ids[0] if ids else None
 
 
-def pick(rows: list[Row], room: Callable[[Row], float], first: str = "") -> Row | None:
-    """Den med mest plads, men helst den konto, der har samtalen (first). En, der er brugt op, vælges ikke. room er -1, når det ikke vides."""
+def pick(
+    rows: list[Row],
+    room: Callable[[Row], float],
+    first: str = "",
+    busy: Callable[[Row], int] | None = None,
+) -> Row | None:
+    """Den med mest plads, men helst den konto, der har samtalen (first). En, der er brugt op, vælges ikke.
+    Når flere opgaver kører samtidig (busy > 0), spredes nye opgaver ud på de øvrige ledige agenter. room er -1, når det ikke vides."""
     free = [r for r in rows if not 0 <= room(r) <= 100 - FULL]
-    return max(free, key=lambda r: (r["provider"] == first, room(r)), default=None)
+
+    def score(r: Row) -> tuple[bool, float]:
+        left = room(r)
+        load = busy(r) if busy and r["provider"] != first else 0
+        eff = (left if left >= 0 else 0.0) - 15.0 * load if load else left
+        return (r["provider"] == first, eff)
+
+    return max(free, key=score, default=None)
 
 
 def bigger(rows: list[Row], now: Row) -> list[Row]:
-    """De store, der er andet og mere end den, der lige har prøvet."""
-    return [r for r in rows if (r["provider"], r["model"], r["effort"]) != (now["provider"], now["model"], now["effort"])]
+    """Dem på næste trin, der er en anden model eller tænker mere grundigt end den, der lige har prøvet."""
+    return [
+        r for r in rows
+        if (r["provider"], r["model"]) != (now["provider"], now["model"])
+        or _RANK.get(r["effort"], 0) > _RANK.get(now["effort"], 0)
+    ]
 
 
 # --- Det, der bliver sagt ---
 
 def name(mid: str, label: str = "") -> str:
-    """Modellens korte navn: Haiku, Opus."""
+    """Modellens korte navn: Haiku, Sonnet, Opus, Orchestrator (Opus)."""
+    if "orchestrator" in mid.lower():
+        return label or "Orchestrator"
     if found := re.search(r"haiku|sonnet|opus|fable", mid, re.I):
         return found[0].capitalize()
     return re.sub(r"\s*\(.*\)$", "", label or mid) or "Den lille model"

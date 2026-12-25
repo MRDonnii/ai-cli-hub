@@ -44,11 +44,12 @@ class Fail(Exception):
     pass
 
 
-def call(action: str, **args: Any) -> dict[str, Any]:
+def ask_hub(command: str, action: str, args: dict[str, Any]) -> dict[str, Any]:
+    """Et kald til hubben som agenten i samtalen. Bruges også af usb.py."""
     chat = os.environ.get("AI_HUB_CHAT", "")
     if not chat:
-        raise Fail("pc virker kun for en agent, der arbejder i en samtale i AI CLI Hub")
-    url = f"http://127.0.0.1:{os.environ.get('AI_HUB_PORT', '8560')}/api/styring/pc"
+        raise Fail(f"{command} virker kun for en agent, der arbejder i en samtale i AI CLI Hub")
+    url = f"http://127.0.0.1:{os.environ.get('AI_HUB_PORT', '8560')}/api/styring/{command}"
     body = json.dumps({"chat": chat, "action": action, "args": args}).encode()
     ask = urllib.request.Request(url, body, {"Content-Type": "application/json", "X-AI-Hub-Proof": os.environ.get("AI_HUB_PROOF", "")})
     try:
@@ -56,12 +57,16 @@ def call(action: str, **args: Any) -> dict[str, Any]:
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(ask, timeout=420) as r:
             reply = json.load(r)
     except urllib.error.HTTPError as exc:
-        raise Fail("Hubben tog ikke imod det" if exc.code != 404 else "Hubben er for gammel til pc")
+        raise Fail("Hubben tog ikke imod det" if exc.code != 404 else f"Hubben er for gammel til {command}")
     except (OSError, ValueError):
         raise Fail("Hubben svarer ikke. Den genstarter måske, eller din tilladelse til netværk er slået fra")
     if reply.get("error"):
         raise Fail(reply["error"])
     return reply
+
+
+def call(action: str, **args: Any) -> dict[str, Any]:
+    return ask_hub("pc", action, args)
 
 
 def _ints(args: list[str], n: int) -> list[int]:

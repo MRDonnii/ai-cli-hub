@@ -492,8 +492,9 @@
   // De vinduer, der gælder den valgte agent og model: 5 timer og uge.
   function windowsOf(pid, model) {
     const sub = usage?.subscriptions?.find((s) => s.chat_provider === pid && s.status === 'ok');
-    const family = /claude|gpt/i.test(model) ? 'Claude' : 'Gemini';
-    return (sub?.windows || []).filter((w) => window.__ui.counts(w, model) && (!/^agy/.test(pid) || w.label.includes(family)) && !(Date.parse(w.resets_at) < Date.now()));
+    const both = /orchestrator/i.test(model) && /opus|claude/i.test(model);
+    const family = /claude|gpt|opus/i.test(model) ? 'Claude' : 'Gemini';
+    return (sub?.windows || []).filter((w) => window.__ui.counts(w, model) && (!/^agy/.test(pid) || both || w.label.includes(family)) && !(Date.parse(w.resets_at) < Date.now()));
   }
   function when(iso) {
     const t = new Date(iso);

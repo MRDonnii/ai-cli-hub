@@ -251,6 +251,8 @@
   const headHtml = (w) => `<div class="msg-head"><span style="--agent:${esc(w.color)}">${esc([w.name, w.model].filter(Boolean).join(' · '))}</span></div>`;
 
   // Rækkens navn. Flere svar i træk vises som ét og har det første svars navn.
+  const WANTS_CODE = /skift\w*\s+(?:fra\s+chat\s+)?(?:over\s+)?til\s+(?:kode|code|agent)|switch\w*\s+(?:from\s+chat\s+)?to\s+(?:code|agent)|(?:gå|flyt)\w*\s+(?:over\s+)?til\s+(?:kode|code|agent)|ikke\s+(?:har\s+)?adgang\s+til\s+(?:dine\s+|brugerens\s+)?(?:filer|projekter|server|terminal|system|disk)|(?:don['’]?t|do\s+not|no)\s+have\s+access\s+to\s+(?:your\s+)?(?:files|projects|server|terminal|system|disk)|(?:kræver|brug\s+for)\s+(?:kode|code|agent)(?:-tilstand)?|(?:gemme|skrive|oprette)\s+(?:den|det|filen|pdf['’]?en)\s+[^.\n]{0,50}(?:kode|code|agent)/i;
+  const wantsCode = (text) => Boolean(text && WANTS_CODE.test(text));
   const keyOf = (m, i) => (m.role === 'user' ? `u${m.mid || m.id || i}` : `a${m.id || i}`);
 
   // Samtalen som rækker. Kun de rækker, der er ændret, tegnes igen, så åbne trin, billeder og markeret tekst får lov at blive.
@@ -334,7 +336,7 @@
       if (grp.kind === 'user') {
         const m = grp.m;
         question = m; current = grp.i === newestAsk;
-        out.push({ key: keyOf(m, grp.i), cls: 'user', copy: m.content, msg: m, question, current, html: userHtml(m, acts?.userFoot(m, current)) });
+        out.push({ key: keyOf(m, grp.i), cls: 'user', copy: m.content, msg: m, question, current, html: userHtml(m, (window.__advisor?.saved(m, current) || '') + (acts?.userFoot(m, current) || '')) });
         continue;
       }
       const { i, end, m } = grp;
@@ -386,9 +388,11 @@
       const facts = [last.stopped ? 'Stoppet' : '', ms && !told ? time(ms) : '', changed ? '' : by.model].filter(Boolean).join(' · ');
       const newest = end === messages.length - 1 && !run;
       const failed = warnings(answer).length > 1;
+      const toCode = surface === 'chat' && newest && !going && !qList.length && !resume && !document.documentElement.classList.contains('is-guest') && wantsCode(answer)
+        ? `<div class="msg-to-code"><button type="button" class="u-btn primary" data-to-code>${esc(window.__t('Skift til Kode'))}</button></div>` : '';
       const more = last.interrupted && newest && !qList.length && !resume ? '<button type="button" data-continue>Fortsæt</button>' : '';
       const foot = going ? '' : `<div class="msg-foot">${spark(false)}${copy ? `<button type="button" class="ic" data-copy aria-label="Kopiér svaret" title="Kopiér svaret">${COPY}</button>` : ''}${acts?.foot({ answer, newest, failed }) || ''}${more}<span>${esc(facts)}</span></div>${acts?.verdict(last.id) || ''}`;
-      out.push({ key, cls: `assistant${serif(last)}`, copy, msg: last, turn, question, current, lazy: rowLazy.size ? rowLazy : null, html: `${changed ? headHtml(by) : ''}<div class="msg-bubble">${think}${body}${strip}${going ? '' : window.__changes?.line(turn) || ''}</div>${acts?.pager(last.alts) || ''}${foot}` });
+      out.push({ key, cls: `assistant${serif(last)}`, copy, msg: last, turn, question, current, lazy: rowLazy.size ? rowLazy : null, html: `${changed ? headHtml(by) : ''}<div class="msg-bubble">${think}${body}${strip}${going ? '' : window.__changes?.line(turn) || ''}</div>${toCode}${acts?.pager(last.alts) || ''}${foot}` });
       shown = by.model || !shown ? by : { ...by, model: shown.model };
     }
     const qStart = Math.max(0, hidden - (hasOrigin ? 1 : 0) - groups.length);
@@ -985,6 +989,7 @@
       return;
     }
     if (e.target.closest?.('[data-continue]')) { window.__continue?.(); return; }
+    if (e.target.closest?.('[data-to-code]')) { window.__switchToCode?.(); return; }
     const more = e.target.closest?.('.more-text');
     if (more) { more.textContent = more.parentElement.classList.toggle('all') ? 'Vis mindre' : 'Vis hele'; return; }
     const q = e.target.closest?.('[data-q]');

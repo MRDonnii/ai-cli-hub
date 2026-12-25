@@ -296,6 +296,25 @@ def set_advisor_wait(seconds: int) -> None:
         _save(data)
 
 
+def ultracode_size() -> str:
+    """Så mange hjælpere, brugeren sidst valgte til Ultracode. Har brugeren aldrig valgt, så mellem."""
+    with _LOCK:
+        return _load().get("ultracode") or "medium"
+
+
+def helpers_model() -> str:
+    """Hvad hjælpere bruger: en billigere model ("cheap") eller samme som samtalen ("same")."""
+    with _LOCK:
+        return "same" if _load().get("helpers") == "same" else "cheap"
+
+
+def set_helpers_model(value: str) -> None:
+    with _LOCK:
+        data = _edit()
+        data["helpers"] = value
+        _save(data)
+
+
 @router.put("/api/prefs/ultracode")
 def api_ultracode(body: UltracodeBody, _user: str = Depends(get_current_user)):
     """Det, man sidst valgte. En ny samtale begynder med det, på alle enheder."""

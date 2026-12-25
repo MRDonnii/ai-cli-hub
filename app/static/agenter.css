@@ -4,6 +4,18 @@
 .ag-knob b { font-size:13px; font-weight:600; font-variant-numeric:tabular-nums; }
 .ag-knob b:empty { display:none; }
 .ag-knob.on { color:color-mix(in srgb, var(--accent) 65%, var(--text)); }
+.ag-knob.warn { color:var(--warn, #e59328); }
+.ag-line.stalled .ag-dot { background:var(--warn, #e59328); animation:none; }
+.ag-line.stalled .ag-do { color:var(--warn, #e59328); }
+.ag-card.stalled { box-shadow:inset 0 0 0 1px color-mix(in srgb, var(--warn, #e59328) 55%, var(--border)); }
+.ag-alert { padding:8px 14px 10px; }
+.ag-alert .ag-head { padding:0; min-height:28px; gap:8px; }
+.ag-alert-dot { flex:none; width:8px; height:8px; border-radius:50%; background:var(--err, #dc5252); }
+.ag-alert-dot.warn { background:var(--warn, #e59328); }
+.ag-alert-line { margin:2px 0 0; color:var(--muted); font-size:.93em; line-height:1.35; }
+.ag-acts { display:flex; flex-wrap:wrap; gap:6px; margin:8px 14px 2px; }
+.ag-alert .ag-acts { margin:8px 0 0; }
+.ag-acts .u-btn { min-height:30px; padding:4px 10px; font-size:12.5px; }
 .topbar .ag-knob { -webkit-app-region:no-drag; }
 /* "2 arbejder" fra husk.js: knappen siger det samme, så her er kun "er færdig" tilbage. Den viger for det, der er åbent i siden. */
 @media (min-width:821px) {

@@ -373,14 +373,15 @@ def has_phones() -> bool:
         return bool(data["subs"] and available()) or _apps(data)
 
 
-async def tell(title: str, body: str, topic: str = "gaest", link: str = "") -> bool:
+async def tell(title: str, body: str, topic: str = "hub", link: str = "") -> bool:
     """En besked til ejerens telefoner, som ikke hører til en samtale. link: siden, der åbnes ved et tryk.
-    En ny besked med samme topic afløser den forrige. Svarer, om mindst én enhed tog imod. iPhone-appen henter den selv bagefter."""
+    En ny besked med samme topic afløser den forrige, så hver slags besked og hver gæst har sit eget. Svarer, om mindst én enhed tog imod. iPhone-appen henter den selv bagefter."""
+    topic = re.sub(r"[^A-Za-z0-9_-]", "-", topic)[:32]  # længere eller med andre tegn afviser push-serveren
     with _state() as data:
         subs, now, took = list(data["subs"].values()), int(time.time()), _apps(data)
         # Også til iPhone-appen. Den kender mærket fra sin prøvebesked og åbner derfor ingen samtale, når der trykkes.
         data["n"] = max(data.get("n", 0) + 1, now * 1000)
-        data["told"] = [*(t for t in data.get("told", [])[-4:] if now - t["at"] < APP_FOR and (topic == "gaest" or t.get("topic") != topic)), {"title": title, "body": body, "chat": "proeve", "n": data["n"], "at": now, "topic": topic, **({"link": link} if link else {})}]
+        data["told"] = [*(t for t in data.get("told", [])[-4:] if now - t["at"] < APP_FOR and t.get("topic") != topic), {"title": title, "body": body, "chat": "proeve", "n": data["n"], "at": now, "topic": topic, **({"link": link} if link else {})}]
     _wake()
     for one in subs:
         try:

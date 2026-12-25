@@ -27,6 +27,7 @@ POINTER = RELEASES / "active.json"
 RUN = Path(os.environ.get("AI_HUB_RUN_DIR", "/run/ai-hub"))
 PORT = int(os.environ.get("AI_HUB_PORT", "8560"))
 TRIAL_S = float(os.environ.get("AI_HUB_TRIAL_S", "12"))  # så længe står den gamle klar til at tage over igen
+UNDO_S = float(os.environ.get("AI_HUB_UNDO_S", "1800"))  # så længe må en fortrudt udgave gøre sine svar færdige. Resten fortsætter i den gamle
 STOP_S = 22  # så længe har hubben til at gøre pænt færdigt
 VM_STOP_S = 85  # så længe har testmaskinerne. docker stop venter 100
 VMS = RUN / "vms"  # her holder app/vm_inside.py styr på de testmaskiner, der kører inde i containeren
@@ -240,7 +241,7 @@ class Supervisor:
         for path in ("/api/health", "/", "/static/bundle.js", "/static/bundle.css"):
             try:
                 code, body = get(app.private, path, 10)
-            except OSError as exc:
+            except (OSError, http.client.HTTPException) as exc:
                 return f"{path}: {exc}"
             if code != 200 or not body:
                 return f"{path} svarede {code}"
@@ -254,7 +255,9 @@ class Supervisor:
         try:
             return self._switch(slot)
         finally:
-            self.phase, self.new = "", None
+            self.phase = ""
+            if not self.stopping.is_set():  # ellers er det stop(), der lukker den
+                self.new = None
             self.lock.release()
 
     def _switch(self, slot: Path) -> dict:
@@ -272,6 +275,7 @@ class Supervisor:
         new = self.new = App(slot, self.listen, first=False)
 
         def give_up(why: str, resume: bool) -> dict:
+            """Kun før den nye er sat i gang. Bagefter kan den have svar i gang, og så er det _undo."""
             log(f"{new.version} blev ikke taget i brug: {why}. {old.version} fortsætter.")
             new.proc.kill()
             new.end(5)
@@ -295,19 +299,19 @@ class Supervisor:
             return give_up("den gamle version kunne ikke slippe", True)
         new.send("activate", old=str(old.private))
         if new.wait(("active",), 30)["event"] != "active":
-            return give_up(new.error or "den nye version tog ikke over", True)
+            return self._undo(new, old, new.error or "den nye version tog ikke over")
         end = time.monotonic() + TRIAL_S
         misses = 0
         while time.monotonic() < end and misses < 3 and new.alive() and not self.stopping.is_set():
             try:
                 misses = 0 if get(PORT, "/api/health")[0] == 200 else misses + 1
-            except OSError:
+            except (OSError, http.client.HTTPException):
                 misses += 1
             time.sleep(0.5)
-        if self.stopping.is_set():
-            return give_up("hubben blev stoppet under prøven", False)
+        if self.stopping.is_set():  # stop() lader begge gemme deres svar
+            return {"ok": False, "error": "hubben blev stoppet under prøven"}
         if misses >= 3 or not new.alive():
-            return give_up("den nye version holdt op med at svare", True)
+            return self._undo(new, old, "den nye version holdt op med at svare")
         try:
             self.point(slot)
         except OSError as exc:
@@ -315,7 +319,7 @@ class Supervisor:
                 self.point(old.slot)
             except OSError as restore:
                 log(f"Kunne ikke gendanne henvisningen til den gamle plads. {restore}")
-            return give_up(f"kunne ikke gemme den nye plads. {exc}", True)
+            return self._undo(new, old, f"kunne ikke gemme den nye plads. {exc}")
         self.current, self.old = new, old
         try:
             self.tidy()
@@ -326,7 +330,48 @@ class Supervisor:
         log(f"{new.version} kører nu. {old.version} gør sine svar færdige og lukker.")
         return {"ok": True, "version": new.version}
 
-    def _let_go(self, old: App) -> None:
+    def _undo(self, new: App, old: App, why: str) -> dict:
+        """Den gamle tager over igen. Den nye gør sine svar færdige, hvis den kan. Ellers fortsætter den gamle dem (app/resume.py)."""
+        # En ældre udgave kender ikke force og kan sige "busy". Den har stadig porten og må derfor lukkes.
+        slipped = self.answers(new)
+        if slipped:
+            new.send("retire", force=True)
+            slipped = new.wait(("retired", "busy"), 20)["event"] == "retired"
+        log(f"{new.version} blev ikke taget i brug: {why}. {old.version} fortsætter{', og den nye gør først sine svar færdige' if slipped else ''}.")
+        if not slipped:
+            new.proc.kill()
+            new.end(5)
+        old.send("activate", old=str(new.private) if slipped else "")
+        if old.wait(("active",), 30)["event"] == "failed" and slipped:  # den nye siger ikke, hvad den er i gang med
+            slipped = False
+            new.proc.kill()
+            new.end(5)
+            old.send("activate", old="")
+            old.wait(("active",), 30)
+        if slipped:
+            self.old = new
+            new.send("drain")
+            threading.Thread(target=self._let_go, args=(new, UNDO_S), daemon=True).start()
+        return {"ok": False, "error": why}
+
+    def answers(self, app: App) -> bool:
+        """Kan den stadig sige, hvilke svar den er i gang med?"""
+        try:
+            return app.alive() and get(app.private, "/_handover/runs")[0] == 200
+        except (OSError, http.client.HTTPException):
+            return False
+
+    def _let_go(self, old: App, limit: float = 0) -> None:
+        if limit:  # den duede ikke, så den holdes der øje med
+            end, misses = time.monotonic() + limit, 0
+            while old.alive() and time.monotonic() < end and misses < 5 and not self.stopping.wait(1):
+                misses = 0 if self.answers(old) else misses + 1
+            if old.alive() and not self.stopping.is_set():
+                log(f"{old.version} {'svarer ikke længere' if misses == 5 else 'blev ikke færdig i tide'}. Den lukkes, og dens svar fortsætter.")
+                if misses == 5:
+                    old.proc.kill()
+                old.send("stop")  # den gemmer det halve svar først
+                old.end(STOP_S)
         old.proc.wait()
         old.end(1)
         if self.old is old:

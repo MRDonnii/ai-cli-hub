@@ -13,5 +13,8 @@
 .ad-go .u-btn { flex:1 1 200px; min-height:46px; }
 .ad-left { font-variant-numeric:tabular-nums; }
 .ad-think::before { content:""; display:inline-block; width:8px; height:8px; margin-right:8px; border-radius:50%; background:var(--accent); animation:ad-puls 1.2s ease-in-out infinite; }
+.ad-saved { display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; column-gap:10px; color:var(--faint); font:400 13px/1.4 system-ui, sans-serif; }
+.ad-saved button { min-height:44px; padding:0 2px; border:0; background:none; color:var(--muted); font:inherit; text-decoration:underline; text-underline-offset:3px; cursor:pointer; }
+.ad-saved button:active { opacity:.6; }
 @keyframes ad-puls { 50% { opacity:.25; } }
 @media (prefers-reduced-motion:reduce) { .ad-box, .ad-think::before { animation:none; } }

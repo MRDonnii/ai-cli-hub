@@ -15,7 +15,7 @@ import weakref
 from pathlib import Path
 from typing import Any
 
-from app import accounts, afvist, flow, handover, ram_guard, spoerg
+from app import accounts, afvist, flow, handover, ram_guard, spar, spoerg
 from app.helpers import Helpers
 
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
@@ -215,6 +215,7 @@ class _Live:
         self.idle = asyncio.Event()
         self.idle.set()
         self.later: list[str] = []  # valg, der venter på, at svaret bliver færdigt
+        self.after_work = False  # later venter også på arbejdet i baggrunden
         self.helpers = Helpers()
         self.closing = False
         self.ours = True  # startet i hubben, så hubben passer den, også når der skrives i appen
@@ -562,7 +563,7 @@ class _Live:
         self.tasks = [t for t in self.tasks if not t.done()]
         if self.turn is None and not self.current and not self.waked:
             self.idle.set()
-            if self.later:
+            if self.later and not (self.after_work and self.background):
                 _switch(self, self.later)
         self.remember()
         if not self.keep or not handover.is_active():
@@ -752,6 +753,7 @@ async def _start_turn(chat: dict[str, Any], account: str, cmd: list[str], cwd: s
             text += await _let_finish(live, status)
         else:
             args, text = live.args, text + more
+    # Hjælpernes model ligger i miljøet og gælder fra næste start. En Claude, der kører, startes ikke forfra for det: så døde det, den har i baggrunden.
     if live and not (live.same(account, args, cwd, sid) and live.proc and live.proc.returncode is None):
         await live.idle.wait()
         await live.close()
@@ -886,6 +888,13 @@ def set_choice(chat_id: str, account: str, model: str, effort: str, ultracode: s
         _switch(live, choice(model, effort, ultracode))
 
 
+def restore(chat_id: str, chosen: list[str], after_work: bool = False) -> None:
+    """Valget, der gælder igen, når det svar, der lige er sat i gang, er færdigt. after_work: først når også det, svaret satte i gang i baggrunden, er det."""
+    live = _live.get(chat_id)
+    if live and not live.idle.is_set():
+        live.later, live.after_work = chosen, after_work
+
+
 def _plain(chosen: list[str]) -> list[str]:
     """Model og indsats uden Ultracode."""
     return chosen[:chosen.index("--settings")] if "--settings" in chosen else chosen
@@ -894,7 +903,7 @@ def _plain(chosen: list[str]) -> list[str]:
 def _switch(live: _Live, new: list[str]) -> None:
     at, end = _chosen(live.args)
     old = live.args[at:end]
-    asked, live.later = live.later or old, []
+    asked, live.later, live.after_work = live.later or old, [], False
     if not old or not new or old == new:
         return
     if not live.idle.is_set() and _plain(old) != _plain(new):
@@ -1033,6 +1042,8 @@ async def _open(cid: str) -> None:
     if not sid or accounts.gone(app["account"]) or not app.get("args") or not Path(app.get("cwd") or "/-").is_dir():
         return
     env = _claude_env(app["account"], {**os.environ, "AI_HUB_CHAT": cid, styring.PROOF: styring.proof_for(cid), "TERM": "xterm-256color"})
+    said = dict(zip(app["args"], app["args"][1:]))
+    spar.env(env, said.get("--model", ""), str(chat.get("effort") or ""))
     live = _Live(cid, app["account"], [*app["args"], *spoerg.live_flags(app["args"])], app["cwd"], env, sid)
     path = await asyncio.to_thread(_transcript, live.config, sid)
     if not path or await asyncio.to_thread(open_elsewhere, live.config, sid):

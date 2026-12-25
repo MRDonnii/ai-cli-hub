@@ -102,7 +102,7 @@ def _tell(who: str) -> None:
     print(f"[AI-CLI-Hub] Flere forkerte adgangskoder fra {who}", flush=True)
     task = asyncio.create_task(push.tell(sprog.pick("Forkert adgangskode til hubben", "Wrong password for the hub"), sprog.pick(
         f"Der er prøvet flere gange fra {who}. Er det ikke dig, så brug en lang adgangskode. Der skal ventes længere for hvert forsøg.",
-        f"There have been several attempts from {who}. If it isn't you, use a long password. The wait gets longer with every attempt.")))
+        f"There have been several attempts from {who}. If it isn't you, use a long password. The wait gets longer with every attempt."), "adgangskode"))
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
 

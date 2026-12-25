@@ -10,3 +10,6 @@
 .sh-starters .since-line { color:var(--text); }
 .sh-starters .since-line > span:last-child { max-width:300px; }
 .since-when { flex:none; color:var(--faint); font-size:13px; }
+.since-item { display:flex; flex-direction:column; }
+.since-acts { display:flex; flex-wrap:wrap; gap:6px; padding:0 16px 12px 34px; }
+.since-acts .u-btn { min-height:30px; padding:4px 10px; font-size:12.5px; }

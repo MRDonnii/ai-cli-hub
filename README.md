@@ -28,6 +28,7 @@ A self-hosted Docker workstation and web/desktop UI for running **Claude Code**,
 - **Desktop App (macOS & Windows) + Computer Control:**
   - Download the native Mac (Apple Silicon & Intel) and Windows app directly from the hub under **Indstillinger → Om** (built from `desktop-tauri/`). It keeps itself up to date in the background and asks before restarting.
   - With the desktop app connected, agents can ask for permission to view your screen and control the computer (mouse, keyboard, commands) one conversation at a time, with an instant Stop button in both the app and the hub (**Indstillinger → Styr din computer**).
+  - **USB from your own computer:** plug an ESP32, a serial dongle or a USB drive into the Mac or PC you sit at, approve it in the desktop app, and the agent can flash it, read from it or move files with the `usb` command.
 - **Browser Extension (Chrome & Edge):**
   - Download the extension zip from **Indstillinger → Browser** and load it unpacked in Chrome, Edge, or Brave. It shows your conversations in a side panel next to the page you are on, pairs with a confirmation code, and lets an agent view or control the browser only after you approve inside the browser itself.
 - **Guest Access (*Gæsteadgang*):**

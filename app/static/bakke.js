@@ -11,6 +11,8 @@
     power: '<path d="M12 4v7.5M7.5 6.8a7 7 0 1 0 9 0"/>',
     user: '<circle cx="12" cy="8.5" r="3.5"/><path d="M5 19.5c.7-3.7 3.3-5.5 7-5.5s6.3 1.8 7 5.5"/>',
     hand: '<path d="M6 4.5 18.5 11l-5.3 1.7L11 18z"/>',
+    usb: '<path d="M12 20V4M9.5 6.5 12 4l2.5 2.5M12 16l-5-3.5V9M12 13l5-3V8"/><circle cx="12" cy="20" r="1.5"/>',
+    stop: '<rect x="6.5" y="6.5" width="11" height="11" rx="2"/>',
     check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
   };
   const read = (store) => { try { return JSON.parse(store.getItem(KEY)); } catch { return null; } };
@@ -103,6 +105,14 @@
     if (!APP || !app?.control) return null;
     const words = { off: 'Lad agenter styre computeren', lost: 'Styring: ingen forbindelse', refused: 'Styring: log ind i hubben', idle: 'Agenter kan bede om at styre', asking: 'En agent spørger dig' }[app.control] || 'En agent styrer computeren';
     return el('div', 'rows', row('control', ['active', 'paused', 'asking'].includes(app.control) ? el('i', 'dot ask') : icon('hand'), words));
+  }
+  // Vises kun, når appen selv kan USB. Valget og ja'et sker altid i appens eget vindue.
+  function usb() {
+    if (!APP?.usb || !app?.usb) return null;
+    const words = { off: 'Lad agenter bruge USB', lost: 'USB: ingen forbindelse', refused: 'USB: log ind i hubben', idle: 'Agenter kan bede om USB', asking: 'En agent beder om en USB-enhed' }[app.usb] || 'En agent bruger en USB-enhed';
+    const active = app.usb === 'active';
+    return el('div', 'rows', row('usb', active || app.usb === 'asking' ? el('i', 'dot ask') : icon('usb'), words),
+      active && button('usb-stop', 'row', () => tell('usb-stop'), icon('stop'), el('span', '', 'Stop brug af USB')));
   }
   const row = (key, mark, words) => button(key, 'row', () => go(key === 'login' || key === 'work' ? 'main' : key), mark, el('span', '', words));
   const go = (what) => { if (APP) leave(); tell(what); }; // ruden lukker, og så skal den ikke hente mere
@@ -213,6 +223,7 @@
       why && el('section', '', el('p', 'bad', why)),
       working(),
       control(),
+      usb(),
       (accounts.length || usage || !why) && el('section', '', el('div', 'head', el('h2', '', 'Forbrug')),
         ...(accounts.length ? accounts.map(account) : [el('p', 'soft', usage ? 'Ingen konti er logget ind' : failed.usage ? 'Ingen tal lige nu' : 'Henter tal …')])),
       why ? appRow() && el('section', '', appRow()) : updates(),

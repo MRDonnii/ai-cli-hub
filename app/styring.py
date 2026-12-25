@@ -1,6 +1,6 @@
 """Styring af brugerens computer og browser: hvem må, hvad er i gang, og Stop.
 
-Pc-programmet passes af companion_manager.py og browseren af browser_link.py. Her samles de til siden, og her kommer agenternes kommando `pc` ind (pc.py).
+Pc-programmet passes af companion_manager.py, browseren af browser_link.py og USB-enheder af usb_link.py. Her samles de til siden, og her kommer agenternes kommandoer `pc` og `usb` ind (pc.py og usb.py).
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from app import companion_manager as pcs
-from app import guests, handover
+from app import guests, handover, usb_link
 from app.auth import get_current_user, is_direct_local
 from app.chat_manager import DATA_DIR, load_chat
 from app.companion_manager import Refused
@@ -27,11 +27,11 @@ except ImportError:  # kommer med udvidelsen til browseren
     browser_link = None  # type: ignore[assignment]
 
 router = APIRouter()
-COMMANDS = ("pc", "browser", "udbyder")
+COMMANDS = ("pc", "usb", "browser", "udbyder")
 
 
 def _parts() -> list[Any]:
-    return [part for part in (pcs, browser_link) if part]
+    return [part for part in (pcs, usb_link, browser_link) if part]
 
 
 # --- Hvem spørger ---
@@ -115,7 +115,7 @@ async def guest_came(chat_id: str) -> None:
 def connected() -> dict[str, bool]:
     """Om der er noget at styre lige nu, så agenterne kun hører om det, når det kan bruges."""
     link = getattr(browser_link, "connected", None)
-    return {"pc": pcs.connected(), "browser": bool(link and link())}
+    return {"pc": pcs.connected(), "usb": usb_link.connected(), "browser": bool(link and link())}
 
 
 # --- Til siden ---
@@ -131,7 +131,7 @@ def state(_user: str = Depends(_only_owner)):
     active = [item for part in _parts() for item in part.control_state()]
     for item in active:
         item["title"] = (load_chat(item["chat"]) or {}).get("title") or ""
-    return {"active": active, "devices": pcs.list_companions()}
+    return {"active": active, "devices": pcs.list_companions(), "usb": usb_link.list_computers()}
 
 
 @router.post("/api/styring/{cid}/stop")
@@ -142,7 +142,30 @@ async def stop(cid: str, _user: str = Depends(_only_owner)):
     return {"ok": True}  # også når den lige er stoppet et andet sted
 
 
-# --- Til agenterne: kommandoen pc ---
+# --- Til agenterne: kommandoerne pc og usb ---
+
+async def _agent(request: Request, body: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """Den samtale, agenten selv arbejder i, og den, der spørges for. Kun agenternes egne processer kommer igennem."""
+    own = str(body.get("chat") or "")
+    # En side i en browser inde i hubben sender altid Origin med
+    if request.headers.get("origin") or guests.current(request) or not await from_agent(request, own):
+        raise HTTPException(status_code=403, detail="Kun for agenter i hubben")
+    if not is_from(request, own):
+        raise Refused("chat", NOT_YOURS)
+    return own, await asyncio.to_thread(chat_for, own)
+
+
+@router.post("/api/styring/usb")
+async def use_usb(request: Request, body: dict[str, Any]):
+    args = body.get("args") if isinstance(body.get("args"), dict) else {}
+    try:
+        own, chat = await _agent(request, body)
+        return await usb_link.run(chat["id"], str(chat.get("title") or ""), str(body.get("action") or ""), args, lambda: chat_for(own))
+    except Refused as exc:
+        return {"error": str(exc), "why": exc.code}
+    except (TypeError, ValueError):
+        return {"error": "Kommandoen er ikke skrevet rigtigt. Se: usb help", "why": "args"}
+
 
 def _num(args: dict[str, Any], *names: str) -> dict[str, float]:
     out = {}
@@ -180,15 +203,10 @@ def _payload(action: str, args: dict[str, Any]) -> tuple[dict[str, Any], float]:
 
 @router.post("/api/styring/pc")
 async def use_pc(request: Request, body: dict[str, Any]):
-    # Kun agenternes egne processer. En side i en browser inde i hubben sender altid Origin med.
-    if request.headers.get("origin") or guests.current(request) or not await from_agent(request, str(body.get("chat") or "")):
-        raise HTTPException(status_code=403, detail="Kun for agenter i hubben")
-    own, action = str(body.get("chat") or ""), str(body.get("action") or "")
+    action = str(body.get("action") or "")
     args = body.get("args") if isinstance(body.get("args"), dict) else {}
     try:
-        if not is_from(request, own):
-            raise Refused("chat", NOT_YOURS)
-        chat = await asyncio.to_thread(chat_for, own)
+        own, chat = await _agent(request, body)
         cid = chat["id"]
         if action == "list":
             mine = next((c["id"] for c in pcs.control_state() if c["chat"] == cid), "")

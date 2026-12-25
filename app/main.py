@@ -80,7 +80,7 @@ from app.chat_manager import (
     update_chat_settings,
     upsert_chat_project,
 )
-from app import account_names, accounts, advisor, app_projects, backup, branch, browser_link, changes, chat_manager, claude_live, compact_advice, downloads, filer, gallery, guests, handover, links, listen, machines_api, media, ollama_manager, pictures, prefs, push, putaway, raad, ram_guard, reset_plan, rooms, rooms_api, search, since, speech, spoerg, sprog, static_cache, styring, tailscale_manager, vms, voice_worker, waiting, welcome, working
+from app import account_names, accounts, advisor, app_projects, backup, branch, browser_link, changes, chat_manager, claude_live, compact_advice, downloads, filer, gallery, guests, handover, links, listen, machines_api, media, ollama_manager, pictures, prefs, push, putaway, raad, ram_guard, reset_plan, rooms, rooms_api, search, since, speech, spoerg, sprog, static_cache, styring, tailscale_manager, usb_link, vms, voice_worker, waiting, watch, welcome, working
 from app.companion_manager import (
     close_logged_out,
     handle_companion_message,
@@ -191,7 +191,7 @@ def _watch_memory() -> None:
 
     def twice(event: dict[str, Any]) -> None:
         title = (load_chat(event["chat"]) or {}).get("title") if event["chat"] else ""
-        asyncio.run_coroutine_threadsafe(push.tell(title or "AI CLI Hub", sprog.pick("Det er sket to gange: ", "This has happened twice: ") + ram_guard.text(event)), loop)
+        asyncio.run_coroutine_threadsafe(push.tell(title or "AI CLI Hub", sprog.pick("Det er sket to gange: ", "This has happened twice: ") + ram_guard.text(event), f"lukket-{event['chat']}"), loop)
 
     ram_guard.start(handover.is_active, tidy, twice)
 
@@ -212,7 +212,9 @@ async def start_background(first: bool = True) -> None:
         await asyncio.to_thread(styring.offer_commands)
     except OSError as exc:
         print(f"[AI-CLI-Hub] Kommandoen pc: {exc}", flush=True)
+    await usb_link.load()
     waiting.start()
+    watch.start()
     app.state.trim_logs_task = asyncio.create_task(_trim_logs_loop())
     await machines_api.startup(first)
     app.state.vm_task = asyncio.create_task(machines_api.turn_off_unused())
@@ -236,6 +238,8 @@ def busy_with() -> str:
         return "Et program er ved at blive opdateret"
     if _app_project_tasks:
         return "Et projekt er ved at blive oprettet"
+    if usb_link.busy():
+        return "En agent er ved at skrive til en USB-enhed"
     return ""
 
 
@@ -250,6 +254,8 @@ def has_runs() -> bool:
 
 
 async def stop_everything() -> None:
+    await watch.stop()
+    await usb_link.hand_over()
     await asyncio.gather(stop_runs(), asyncio.to_thread(shutdown_rc_services))
     await claude_live.stop()
     await asyncio.to_thread(tailscale_manager.stop)
@@ -546,6 +552,7 @@ app.include_router(links.router)
 app.include_router(welcome.router)
 app.include_router(branch.router)
 app.include_router(since.router)
+app.include_router(watch.router)
 app.include_router(putaway.router)
 app.include_router(working.router)
 app.include_router(spoerg.router)
@@ -569,6 +576,7 @@ def _remember_browser(request: Request, response: Response) -> None:
 
 async def _close_logged_out() -> None:
     """Terminaler, skærme og computere, hvis login ikke gælder mere."""
+    await usb_link.close_logged_out()  # først, så computeren når at få det at vide
     close_lines()
     await close_logged_out()
 
@@ -998,7 +1006,7 @@ async def api_chats_list(request: Request, have: str = "", _user: str = Depends(
     chats = guests.may_see(request, prefs.decorate(await asyncio.to_thread(list_chats)))
     sig = hashlib.md5(json.dumps(chats).encode()).hexdigest()
     # Har siden allerede listen, sendes den ikke igen. Der spørges hvert halvandet sekund.
-    busy = {} if guests.current(request) else {"working": await asyncio.to_thread(working.count), "at_work": working.by_chat(), "memory": ram_guard.notice()}
+    busy = {} if guests.current(request) else {"working": await asyncio.to_thread(working.count), "at_work": working.by_chat(), "watch": await asyncio.to_thread(watch.summary_count), "memory": ram_guard.notice()}
     return {"chats": None if have == sig else chats, "sig": sig, "version": APP_VERSION, "prefs": prefs.rev(), **busy}
 
 
@@ -1631,6 +1639,7 @@ async def ws_companion(websocket: WebSocket):
 
 
 app.include_router(styring.router)
+app.include_router(usb_link.router)
 app.include_router(machines_api.router)
 app.include_router(rooms_api.router)
 app.include_router(media.router)

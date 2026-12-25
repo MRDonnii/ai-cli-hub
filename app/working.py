@@ -19,7 +19,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
-from app import accounts, claude_live, flow, handover, resume, side, spoerg, styring
+from app import accounts, claude_live, flow, handover, resume, side, spoerg, styring, watch
 from app.auth import get_current_user
 from app.chat_manager import _ACTIVE_RUNS, RUN_HELPERS, cancel_and_wait, is_running, list_chats, list_row, load_chat, run_line
 
@@ -204,7 +204,7 @@ def by_chat() -> dict[str, int]:
 def _full() -> list[dict[str, Any]]:
     now = snapshot()
     with _reading:
-        return _with_tails(now)
+        return watch.mark_stalled(_with_tails(now))
 
 
 def _with_tails(now: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -271,9 +271,18 @@ def release() -> dict[str, Any] | None:
 @router.get("/api/working")
 async def api_working(have: str = "", _user: str = Depends(get_current_user)):
     chats = await asyncio.to_thread(_full)
-    sig = hashlib.md5(json.dumps(chats).encode()).hexdigest()
+    alerts = await asyncio.to_thread(watch.alerts, chats)
+    sig = hashlib.md5(json.dumps({"c": chats, "a": alerts}).encode()).hexdigest()
     udgivelse = await asyncio.to_thread(release)
-    return {"chats": None if have == sig else chats, "sig": sig, "n": _number(chats), "now": time.time(), "udgivelse": udgivelse}
+    return {
+        "chats": None if have == sig else chats,
+        "alerts": None if have == sig else alerts,
+        "sig": sig,
+        "n": _number(chats),
+        "watch_n": len(alerts),
+        "now": time.time(),
+        "udgivelse": udgivelse,
+    }
 
 
 class StopBody(BaseModel):

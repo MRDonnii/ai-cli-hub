@@ -1155,7 +1155,12 @@
     b.classList.add('mb-working');
     return b;
   }
-  const working = () => (window.__agenter.n ? String(window.__agenter.n) : 'Ingen');
+  const working = () => {
+    const n = window.__agenter.n || 0, w = window.__agenter.warn || 0;
+    if (n && w) return `${n} · ${w} opsyn`;
+    if (w) return `${w} opsyn`;
+    return n ? String(n) : 'Ingen';
+  };
   addEventListener('aihub-agenter', () => {
     const at = sideList.querySelector('.mb-working .mb-row-s');
     if (at && window.__agenter.n !== null) at.textContent = working(); else if (side.open) paintSide();

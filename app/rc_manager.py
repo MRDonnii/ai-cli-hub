@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from app import accounts, filer, handover, ram_guard
+from app import accounts, filer, handover, ram_guard, spar
 
 HOME = Path(os.environ.get("HOME", "/home/aihub"))
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
@@ -85,7 +85,7 @@ def _discover_services() -> list[dict[str, Any]]:
             hub_account = "claude-secondary" if rc_account == "secondary" else "claude-primary"
             if (accounts.get(hub_account) or {}).get("removed"):
                 continue
-            cmd = accounts.shell(hub_account, (
+            cmd = spar.export(hub_account) + accounts.shell(hub_account, (
                 f"cd {shlex.quote(rc_dir)} && exec claude remote-control"
                 f" --name {shlex.quote(rc_name)} --remote-control-session-name-prefix {shlex.quote(raw_name)}"
                 # Uden valget her spørger Claude i git-mapper, og så kommer agenten aldrig på.

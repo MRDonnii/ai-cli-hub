@@ -11,8 +11,8 @@
   const remember = (on) => { try { localStorage.setItem(KEY, on ? '1' : ''); } catch {} };
   const PEOPLE = '<svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="8" width="14" height="10.500" rx="3"/><path d="M12 8V4.800M9.500 12.500v1.200M14.500 12.500v1.200M2.800 12v3M21.200 12v3"/></svg>';
 
-  let n = null; // null: hubben har ikke sagt det (fx fordi man er gæst), og så er der ingen knap
-  let chats = null, sig = '', skew = 0, trouble = '';
+  let n = null, warn = 0; // null: hubben har ikke sagt det (fx fordi man er gæst), og så er der ingen knap
+  let chats = null, watchAlerts = [], sig = '', skew = 0, trouble = '';
   let list = null, sheet = null; // der, hvor listen står lige nu
   const setText = (node, text) => { if (node.textContent !== text) node.textContent = text; };
 
@@ -29,24 +29,30 @@
     if (before && before.parentNode === row) before.before(b); else row?.append(b);
     return b;
   });
-  const words = () => (n ? `${n} ${n === 1 ? 'agent' : 'agenter'} i gang` : 'Ingen agenter i gang');
+  const words = () => {
+    const base = n ? `${n} ${n === 1 ? 'agent' : 'agenter'} i gang` : 'Ingen agenter i gang';
+    return warn ? `${base} · ${warn} kræver opsyn` : base;
+  };
   function paintKnobs() {
     document.documentElement.classList.toggle('ag-open', !panel.hidden);
     document.documentElement.classList.toggle('ag-ready', n !== null);
     for (const b of knobs) {
       b.hidden = n === null;
-      setText(b.lastChild, n ? String(n) : '');
+      setText(b.lastChild, n ? String(n) : warn ? '!' : '');
       b.classList.toggle('on', Boolean(n));
+      b.classList.toggle('warn', Boolean(warn));
       b.setAttribute('aria-expanded', String(!panel.hidden));
       b.title = `${words()}. ${panel.hidden ? 'Vis' : 'Skjul'} listen`;
       b.setAttribute('aria-label', b.title);
     }
   }
-  function count(next) {
+  function count(next, nextWarn) {
     next = typeof next === 'number' ? next : null;
-    if (next === n) return;
+    const w = typeof nextWarn === 'number' ? nextWarn : warn;
+    if (next === n && w === warn) return;
     const first = n === null;
     n = next;
+    warn = w;
     if (n === null) { close(); sheet?.close(); } else if (first && recall() && roomy.matches) open();
     paintKnobs();
     dispatchEvent(new Event('aihub-agenter')); // telefonens menu viser tallet
@@ -114,6 +120,7 @@
   function step(a) {
     if (a.wait) return 'Venter på sin tur';
     if (a.lead) return [window.__raa(a.about), window.__raa(a.say)].filter(Boolean).join(' · ');
+    if (a.stalled) return `Har stået stille i ${long((Date.now() / 1000 + skew) - (a.quiet || 0))}`;
     const now = a.step ? story.now(a.step) : window.__raa(a.say) || 'Tænker', quiet = a.at ? Date.now() / 1000 + skew - a.at : 0;
     return quiet < 120 ? now : `${now} · i ${long(a.at)}`; // så man kan se, om den er i gang med noget langt
   }
@@ -140,19 +147,57 @@
   };
   function line(a, chat) {
     const top = el('span', 'ag-who', el('b', ''), el('span', ''), el('time', ''));
-    const node = el('div', `ag-line ag-${a.kind}${a.wait ? ' wait' : ''}${a.ask ? ' ask' : ''}`, el('i', 'ag-dot'), el('div', 'ag-text', top, el('span', 'ag-do', '')),
+    const node = el('div', `ag-line ag-${a.kind}${a.wait ? ' wait' : ''}${a.ask ? ' ask' : ''}${a.stalled ? ' stalled' : ''}`, el('i', 'ag-dot'), el('div', 'ag-text', top, el('span', 'ag-do', '')),
       a.task && chat.stop ? stop(`Stop hjælperen: ${a.other ? ui.agentName(a.provider) : a.name}`, chat, a.task) : null);
     node.firstChild.style.setProperty('--agent', color(a.provider || chat.provider));
+    return node;
+  }
+  async function runWatchAction(act) {
+    if (act.id === 'open_accounts') { sheet?.close(); ui.open('accounts'); return; }
+    if (act.id === 'open_usage') { sheet?.close(); ui.open('usage'); return; }
+    const res = await ui.api('/api/watch/action', {
+      action: act.id, chat_id: act.chat_id || '', message_id: act.message_id || '', task_id: act.task_id || '',
+      provider: act.provider || '', model: act.model || '', effort: act.effort || '',
+    });
+    if (res?.message) ui.toast(res.message);
+    await load();
+    window.__renderThreads?.();
+  }
+  function watchBtns(actions) {
+    if (!actions?.length) return null;
+    return el('div', 'ag-acts', ...actions.map((a) => {
+      const b = ui.button(a.label, async (e) => {
+        e?.stopPropagation?.();
+        await runWatchAction(a);
+      }, { cls: 'ag-act' });
+      b.addEventListener('click', (e) => e.stopPropagation());
+      return b;
+    }));
+  }
+  function alertCard(a) {
+    const title = a.title && a.title !== 'Ny opgave' ? window.__raa(a.title) : 'Ny samtale';
+    const dotCls = a.kind === 'stalled' || a.kind === 'paused' ? 'warn' : 'err';
+    const name = el(a.chat_id ? 'button' : 'span', 'ag-name', title);
+    if (a.chat_id) { name.type = 'button'; name.title = title; }
+    const node = el(
+      'section',
+      `ag-card ag-alert${a.chat_id ? ' tap' : ''}`,
+      el('div', 'ag-head', el('i', `ag-alert-dot ${dotCls}`), name),
+      el('p', 'ag-alert-line', window.__raa(a.line)),
+      watchBtns(a.actions),
+    );
+    if (a.chat_id) node.addEventListener('click', (e) => { if (!e.target.closest('.ag-acts, button.u-btn')) openChat(a.chat_id); });
     return node;
   }
   function card(chat) {
     const title = chat.title && chat.title !== 'Ny opgave' ? window.__raa(chat.title) : 'Ny samtale';
     const name = el(chat.id ? 'button' : 'span', 'ag-name', title);
     if (chat.id) { name.type = 'button'; name.title = title; }
-    const node = el('section', 'ag-card', el('div', 'ag-head', name, chat.stop ? stop(`Stop: ${title}`, chat) : null), el('p', 'ag-asked', ''),
-      ...chat.agents.map((a) => line(a, chat)), el('p', 'ag-note', ''), el('p', 'ag-note', ''));
+    const stalledActs = chat.stalled && chat.stop && chat.id ? watchBtns([{ id: 'restart', label: 'Stop og prøv igen', chat_id: chat.id }]) : null;
+    const node = el('section', `ag-card${chat.stalled ? ' stalled' : ''}`, el('div', 'ag-head', name, chat.stop ? stop(`Stop: ${title}`, chat) : null), el('p', 'ag-asked', ''),
+      ...chat.agents.map((a) => line(a, chat)), stalledActs, el('p', 'ag-note', ''), el('p', 'ag-note', ''));
     // Hele kortet kan trykkes på. Navnet er knappen for tastatur og skærmlæser.
-    if (chat.id) { node.classList.add('tap'); node.addEventListener('click', (e) => { if (!e.target.closest('.ag-stop')) openChat(chat.id); }); }
+    if (chat.id) { node.classList.add('tap'); node.addEventListener('click', (e) => { if (!e.target.closest('.ag-stop, .ag-acts, button.u-btn')) openChat(chat.id); }); }
     return node;
   }
   // Teksterne skiftes på stedet, så intet hopper under musen eller fingeren
@@ -175,14 +220,16 @@
     setText(out, chat.outside && chat.agents.length ? 'Kører uden for hubben og kan kun stoppes dér' : '');
     setText(queue, !q ? '' : `${chat.next?.error ? 'Kunne ikke sendes' : chat.next?.hold ? 'Køen er på pause' : q === 1 ? '1 besked i kø' : `${q} beskeder i kø`}${text ? `: ${text}` : ''}`);
   }
-  const shape = (c) => JSON.stringify([c.title, c.stop, c.provider, c.agents.map((a) => [a.kind, a.provider, a.wait, a.ask, a.task, a.kind === 'helper' && a.name])]);
+  const shape = (c) => JSON.stringify([c.title, c.stop, c.stalled, c.provider, c.agents.map((a) => [a.kind, a.provider, a.wait, a.ask, a.stalled, a.task, a.kind === 'helper' && a.name])]);
   function draw() {
     if (!list) return;
     const here = list;
+    const extraAlerts = (watchAlerts || []).filter((a) => a.kind !== 'stalled'); // hængere vises direkte på selve kortet ovenfor
     if (!chats) { ui.draw(here, `tom${trouble}`, () => (trouble ? ui.empty('info', trouble, ui.button('Prøv igen', load)) : ui.loading())); return; }
-    if (!chats.length) { ui.draw(here, 'ingen', () => ui.empty('check', 'Ingen agenter arbejder lige nu.')); return; }
-    if (here.__sig !== 'liste') { here.__sig = 'liste'; here.replaceChildren(); here.__cards = new Map(); }
+    if (!chats.length && !extraAlerts.length) { ui.draw(here, 'ingen', () => ui.empty('check', 'Ingen agenter arbejder lige nu.')); return; }
+    if (here.__sig !== 'liste') { here.__sig = 'liste'; here.replaceChildren(); here.__cards = new Map(); here.__alerts = new Map(); }
     const old = here.__cards, cards = here.__cards = new Map();
+    const oldA = here.__alerts || new Map(), nextA = here.__alerts = new Map();
     const nodes = [];
     chats.forEach((c, i) => {
       const key = c.id || c.key, now = shape(c);
@@ -192,6 +239,15 @@
       if (!c.agents.length && (i === 0 || chats[i - 1].agents.length)) nodes.push(here.__wait ||= el('h3', 'ag-h', 'Venter'));
       nodes.push(one.node);
     });
+    if (extraAlerts.length) {
+      nodes.push(here.__watchH ||= el('h3', 'ag-h', 'Opsyn'));
+      extraAlerts.forEach((a) => {
+        const key = a.key, now = JSON.stringify(a);
+        const kept = oldA.get(key), one = kept?.shape === now ? kept : { shape: now, node: alertCard(a) };
+        nextA.set(key, one);
+        nodes.push(one.node);
+      });
+    }
     [...here.children].forEach((x) => { if (!nodes.includes(x)) x.remove(); });
     nodes.forEach((x, i) => { if (here.children[i] !== x) here.insertBefore(x, here.children[i] || null); });
   }
@@ -250,9 +306,10 @@
       sig = d.sig;
       trouble = '';
       if (d.chats) chats = d.chats;
+      if (d.alerts) watchAlerts = d.alerts;
       udgivelse = d.udgivelse || null;
       drawRelease();
-      count(d.n);
+      count(d.n, d.watch_n);
     } catch (err) {
       trouble = err.message;
       chats = null; // en gammel liste ville se ud, som om de stadig arbejder
@@ -281,7 +338,7 @@
     badge.title = 'Vis agenter i gang';
   }
 
-  window.__agenter = { count, mark, row, fill: fillCrew, open: openSheet, words, get n() { return n; } };
-  if (window.__working !== undefined) count(window.__working);
+  window.__agenter = { count, mark, row, fill: fillCrew, open: openSheet, words, get n() { return n; }, get warn() { return warn; } };
+  if (window.__working !== undefined) count(window.__working, window.__watchCount);
   mark();
 })();

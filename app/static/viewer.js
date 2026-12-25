@@ -102,8 +102,8 @@
           await text();
         } else if (it.kind === 'page') {
           const f = make('iframe', 'vw-page', { title: window.__raa(it.name) });
-          // En PDF kan ikke vises i sandkasse. Alt andet må køre sine egne scripts, men kan ikke nå hubben.
-          if (it.code || ext(it) !== 'pdf') f.setAttribute('sandbox', 'allow-scripts');
+          // En PDF kan ikke vises i sandkasse. Alt andet må køre sine egne scripts, udskrive (Gem som PDF) og hente filer, men kan ikke nå hubben.
+          if (it.code || ext(it) !== 'pdf') f.setAttribute('sandbox', 'allow-scripts allow-modals allow-downloads');
           f.addEventListener('load', () => wait.remove());
           if (it.code) f.srcdoc = M().CSP + it.code; else f.src = it.url;
           area.append(f);

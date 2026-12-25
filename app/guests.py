@@ -506,7 +506,7 @@ async def request_access(body: dict[str, Any], request: Request):
         g = {"id": secrets.token_hex(6), "name": name, "code": f"{secrets.randbelow(10000):04d}", "hash": _hash(key),
              "status": "pending", "level": "own", "created": int(now), "expires": 0, "extend": None, "chats": [], "sent": [], "log": []}
         data["guests"].append(g)
-    task = asyncio.create_task(push.tell(sprog.pick("Nogen vil låne din hub", "Someone wants to borrow your hub"), sprog.pick(f"{name} beder om adgang. Kode {g['code']}", f"{name} is asking for access. Code {g['code']}")))
+    task = asyncio.create_task(push.tell(sprog.pick("Nogen vil låne din hub", "Someone wants to borrow your hub"), sprog.pick(f"{name} beder om adgang. Kode {g['code']}", f"{name} is asking for access. Code {g['code']}"), f"gaest-{g['id']}"))
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
     return {"key": key, "code": g["code"]}
