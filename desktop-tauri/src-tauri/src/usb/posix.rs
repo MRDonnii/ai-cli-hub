@@ -18,6 +18,8 @@ pub struct Tty {
     fd: RawFd,
     /// Held while something is read and passed on, so nothing old comes after a purge
     gate: Mutex<()>,
+    /// Let go of when the port is closed
+    pub held: Option<Box<dyn Send + Sync>>,
 }
 
 /// The pretended ports in the tests are pseudo terminals, and on macOS they cannot be given a speed. 0 leaves it out.
@@ -35,7 +37,7 @@ impl Tty {
         if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
             return Err(Error::last_os_error());
         }
-        Ok(Tty { port: Mutex::new(port), fd, gate: Mutex::default() })
+        Ok(Tty { port: Mutex::new(port), fd, gate: Mutex::default(), held: None })
     }
 
     fn port(&self) -> MutexGuard<'_, TTYPort> {

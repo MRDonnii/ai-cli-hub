@@ -12,7 +12,7 @@ use core_foundation::base::{kCFAllocatorDefault, CFType, TCFType};
 use core_foundation::boolean::CFBoolean;
 use core_foundation::dictionary::CFDictionary;
 use core_foundation::number::CFNumber;
-use core_foundation::string::CFString;
+use core_foundation::string::{CFString, CFStringRef};
 use io_kit_sys::keys::kIOServicePlane;
 use io_kit_sys::types::{io_iterator_t, io_object_t};
 use io_kit_sys::{
@@ -32,6 +32,33 @@ const APPLE: u16 = 0x05ac;
 const INSIDE: i64 = 2;
 
 pub struct This;
+
+#[link(name = "IOKit", kind = "framework")]
+extern "C" {
+    fn IOPMAssertionCreateWithName(kind: CFStringRef, level: u32, name: CFStringRef, id: *mut u32) -> i32;
+    fn IOPMAssertionRelease(id: u32) -> i32;
+}
+
+/// While a port is open the app is behind other windows, and macOS would slow it down (App Nap) or let the Mac go to
+/// sleep in the middle of writing to a chip. The screen may still turn off.
+struct Awake(u32);
+
+impl Awake {
+    fn new() -> Option<Awake> {
+        let (kind, name) = (CFString::from_static_string("PreventUserIdleSystemSleep"), CFString::from_static_string("AI CLI Hub: USB is in use"));
+        let mut id = 0;
+        // SAFETY: both texts live through the call, and 255 is kIOPMAssertionLevelOn.
+        let done = unsafe { IOPMAssertionCreateWithName(kind.as_concrete_TypeRef(), 255, name.as_concrete_TypeRef(), &mut id) };
+        (done == 0).then_some(Awake(id))
+    }
+}
+
+impl Drop for Awake {
+    fn drop(&mut self) {
+        // SAFETY: given to us, and let go of once.
+        unsafe { IOPMAssertionRelease(self.0) };
+    }
+}
 
 /// Something in the tree.
 struct Node(io_object_t);
@@ -306,7 +333,9 @@ impl Machine for This {
     }
 
     fn open(&self, place: &str, how: &Setup) -> Result<Arc<dyn Line>> {
-        Ok(Arc::new(Tty::open(place, how)?))
+        let mut port = Tty::open(place, how)?;
+        port.held = Awake::new().map(|a| Box::new(a) as Box<dyn Send + Sync>);
+        Ok(Arc::new(port))
     }
 
     fn media(&self, drive: &Found) -> Option<(String, u64)> {
@@ -322,7 +351,16 @@ impl Machine for This {
 
 #[cfg(test)]
 mod tests {
-    use super::disk_name;
+    use super::{disk_name, volume_id, Awake, This};
+    use crate::usb::core::Machine as _;
+
+    #[test]
+    fn the_system_answers() {
+        assert!(Awake::new().is_some());
+        assert!(!volume_id("/").is_empty());
+        assert!(This.found().iter().all(|f| f.place != "/"));
+    }
+
 
     #[test]
     fn the_disk_behind_what_is_mounted() {
