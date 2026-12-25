@@ -262,6 +262,14 @@ fn disks(devices: &HashMap<u32, Device>) -> HashMap<u32, u32> {
     all
 }
 
+/// The name, the number and the size of what is in a drive. Nothing when it is empty.
+fn volume(place: &str) -> Option<(String, String, u64)> {
+    let (root, mut label, mut number, mut size) = (HSTRING::from(place), [0u16; 261], 0u32, 0u64);
+    // SAFETY: the names and the room live through the calls. The first one fails when there is nothing in it.
+    let there = unsafe { GetVolumeInformationW(&root, Some(&mut label), Some(&mut number), None, None, None).is_ok() && GetDiskFreeSpaceExW(&root, None, Some(&mut size), None).is_ok() };
+    there.then(|| (chars(&label), format!("{number:08x}"), size))
+}
+
 fn drives(devices: &HashMap<u32, Device>) -> Vec<(u32, Found)> {
     let disks = disks(devices);
     if disks.is_empty() {
@@ -278,14 +286,10 @@ fn drives(devices: &HashMap<u32, Device>) -> Vec<(u32, Found)> {
         let Some((node, part)) = disk_number(&format!(r"\\.\{letter}")).and_then(|(disk, part)| Some((*disks.get(&disk)?, part))) else {
             continue;
         };
-        let (place, mut label, mut size) = (format!(r"{letter}\"), [0u16; 261], 0u64);
-        let root = HSTRING::from(place.as_str());
-        // SAFETY: the names and the room live through the calls. The first one fails when there is nothing in it.
-        let there = unsafe { GetVolumeInformationW(&root, Some(&mut label), None, None, None, None).is_ok() && GetDiskFreeSpaceExW(&root, None, Some(&mut size), None).is_ok() };
-        if there {
-            let label = chars(&label);
+        let place = format!(r"{letter}\");
+        if let Some((label, volume, size)) = volume(&place) {
             let product = if label.is_empty() { format!("USB-drev ({letter})") } else { format!("{label} ({letter})") };
-            all.push((node, Found { kind: Kind::Storage, place, part: part.to_string(), product, size, ..devices[&node].found.clone() }));
+            all.push((node, Found { kind: Kind::Storage, place, part: part.to_string(), product, size, volume, ..devices[&node].found.clone() }));
         }
     }
     all
@@ -318,6 +322,10 @@ impl Machine for This {
 
     fn open(&self, place: &str, how: &Setup) -> Result<Arc<dyn Line>> {
         Ok(Arc::new(Com::open(place, how)?))
+    }
+
+    fn media(&self, drive: &Found) -> Option<(String, u64)> {
+        volume(&drive.place).map(|(_, number, size)| (number, size))
     }
 
     fn eject(&self, drive: &Found) -> std::result::Result<(), String> {

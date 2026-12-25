@@ -50,6 +50,8 @@ pub struct Found {
     pub serial: String,
     /// Bytes on a drive
     pub size: u64,
+    /// The number of what is in the drive. Another card in the same reader has another one. Never sent.
+    pub volume: String,
 }
 
 /// The chip that sits between the USB and the rest, or the one that has USB itself.
@@ -66,6 +68,17 @@ fn chip(vid: u16, pid: u16) -> Option<&'static str> {
         (0x2341 | 0x2a03, _) => "Arduino",
         _ => return None,
     })
+}
+
+/// Small computers that turn into a drive to get a new program, and back again.
+fn turns(vid: u16) -> bool {
+    matches!(vid, 0x2e8a | 0x2341 | 0x2a03 | 0x239a | 0x303a)
+}
+
+/// A serial number that many chips come with from the factory, so it does not tell one from another.
+fn common(serial: &str) -> bool {
+    let first = serial.chars().next();
+    serial.chars().all(|c| Some(c) == first) || matches!(serial.trim_start_matches('0'), "" | "1") || ["0123456789abcdef", "123456789abcdef", "1234567890"].iter().any(|s| s.starts_with(&serial.to_ascii_lowercase()))
 }
 
 /// The part of an ESP32 that is reached without another chip has its own way to be started again.
@@ -116,28 +129,58 @@ impl Found {
 
     /// The same thing in the same place, for the list.
     pub fn is_still(&self, now: &Found) -> bool {
-        (self.kind, self.vid, self.pid) == (now.kind, now.vid, now.pid) && self.serial == now.serial && self.part == now.part && self.sits_with(now)
+        (self.kind, self.vid, self.pid) == (now.kind, now.vid, now.pid) && self.serial == now.serial && self.part == now.part && self.media() == now.media() && self.sits_with(now)
     }
 
-    fn sits_with(&self, now: &Found) -> bool {
+    pub fn media(&self) -> (String, u64) {
+        (self.volume.clone(), self.size)
+    }
+
+    pub fn sits_with(&self, now: &Found) -> bool {
         if self.socket.is_empty() && now.socket.is_empty() { self.place == now.place } else { self.socket == now.socket }
     }
 
-    /// Whether this one, which the user has said yes to, is the one that is here now. An ESP32 goes away and comes back
-    /// each time it starts, sometimes with another number. A drive holds someone's files, so there it has to be the
-    /// very same: another one in the same socket is not what was said yes to.
+    fn same_number(&self, now: &Found) -> bool {
+        (self.vid, &self.serial) == (now.vid, &now.serial)
+    }
+
+    /// Has a number that no other one can be expected to have, so it is also itself in another socket.
+    fn one_of_a_kind(&self, now: &Found) -> bool {
+        !common(&self.serial) && self.same_number(now) && self.pid == now.pid && self.part == now.part
+    }
+
+    /// The same drive or card reader, whatever is in it
+    fn same_reader(&self, now: &Found) -> bool {
+        self.same_number(now) && self.pid == now.pid && self.part == now.part && (self.sits_with(now) || self.one_of_a_kind(now))
+    }
+
+    /// The reader that was said yes to, but with another card or drive in it.
+    pub fn other_media(&self, now: &Found) -> bool {
+        (self.kind, now.kind) == (Kind::Storage, Kind::Storage) && self.same_reader(now) && self.media() != now.media()
+    }
+
+    /// Whether this one, which the user has said yes to, is the one that is here now. It is always what was said yes to
+    /// that is asked, with the socket it was last seen in. An ESP32 goes away and comes back each time it starts,
+    /// sometimes with another number. A drive holds someone's files, so there it has to be the very same: another one in
+    /// the same socket is not what was said yes to.
     pub fn returns_as(&self, now: &Found) -> bool {
-        let one_of_a_kind = !self.serial.is_empty() && self.vid == now.vid && self.serial == now.serial;
+        let same_socket = !self.socket.is_empty() && self.socket == now.socket;
         match (self.kind, now.kind) {
-            (Kind::Serial, Kind::Serial) => self.sits_with(now) || one_of_a_kind,
-            (Kind::Storage, Kind::Storage) => {
-                self.pid == now.pid && self.part == now.part && (one_of_a_kind || (self.vid == now.vid && self.serial.is_empty() && now.serial.is_empty() && self.sits_with(now)))
-            }
-            // Some small computers turn into a drive to get a new program, and back again
-            (a, b) if a != b && b != Kind::Other => self.vid == now.vid && !self.socket.is_empty() && self.socket == now.socket,
-            _ => self.sits_with(now) && (self.vid, self.pid) == (now.vid, now.pid),
+            (Kind::Serial, Kind::Serial) => self.sits_with(now) || self.one_of_a_kind(now),
+            (Kind::Storage, Kind::Storage) => self.same_reader(now) && self.media() == now.media(),
+            (Kind::Serial, Kind::Storage) | (Kind::Storage, Kind::Serial) => turns(self.vid) && self.vid == now.vid && same_socket,
+            // Seen, but with no port or drive (yet), so it counts as away
+            (Kind::Serial | Kind::Storage, Kind::Other) => false,
+            // It has got its driver
+            (Kind::Other, _) => self.sits_with(now) && self.same_number(now) && self.pid == now.pid,
         }
     }
+}
+
+/// Two with the same number have been there at once, so the number does not tell them apart.
+pub fn has_twin(mine: &Found, all: &[Found]) -> bool {
+    let alike: Vec<&Found> = all.iter().filter(|f| mine.same_number(f) && mine.part == f.part).collect();
+    alike.iter().any(|a| alike.iter().any(|b| !a.sits_with(b)))
 }
 
 /// The one among those that are plugged in now that is `mine`.
@@ -211,6 +254,30 @@ mod tests {
         let boot = found(Kind::Storage, "1-2", 0x2e8a, 0x0003, "E0C9");
         assert!(pico.returns_as(&boot) && boot.returns_as(&pico));
         assert!(!pico.returns_as(&found(Kind::Storage, "1-3", 0x2e8a, 0x0003, "E0C9")));
+    }
+
+    #[test]
+    fn a_common_number_does_not_move_the_yes() {
+        let mine = found(Kind::Serial, "1-2", 0x10c4, 0xea60, "0001");
+        assert!(!mine.returns_as(&found(Kind::Serial, "1-3", 0x10c4, 0xea60, "0001")));
+        assert!(["0001", "0000", "0123456789", "123456789", "FFFFFFFF", ""].iter().all(|s| common(s)) && !common("4C53") && !common("AA:BB:CC"));
+        let own = found(Kind::Serial, "1-2", 0x10c4, 0xea60, "5F3A");
+        assert!(own.returns_as(&found(Kind::Serial, "1-3", 0x10c4, 0xea60, "5F3A")));
+        assert!(!own.returns_as(&found(Kind::Serial, "1-3", 0x10c4, 0xea70, "5F3A")));
+        assert!(has_twin(&own, &[own.clone(), found(Kind::Serial, "1-3", 0x10c4, 0xea60, "5F3A")]) && !has_twin(&own, &[own.clone()]));
+    }
+
+    #[test]
+    fn another_card_or_a_drive_only_seen_is_not_the_drive() {
+        let mut mine = found(Kind::Storage, "1-2", 0x0781, 0x5581, "4C53");
+        (mine.volume, mine.size) = ("A".into(), 32);
+        let (mut card, mut bigger) = (mine.clone(), mine.clone());
+        (card.volume, bigger.size) = ("B".into(), 64);
+        assert!([&card, &bigger].iter().all(|c| !mine.returns_as(c) && mine.other_media(c)));
+        assert!(!mine.returns_as(&found(Kind::Other, "1-2", 0x0781, 0x5581, "4C53")));
+        // A yes to something only seen is not a yes to whatever comes in the same socket
+        let seen = found(Kind::Other, "1-2", 0x0781, 0x5581, "4C53");
+        assert!(seen.returns_as(&mine) && !seen.returns_as(&found(Kind::Storage, "1-2", 0x0781, 0x5581, "4C54")));
     }
 
     #[test]

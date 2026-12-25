@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{json, Value};
 
@@ -26,6 +26,11 @@ pub trait Machine: Send + Sync {
     /// Everything that is plugged in, without keyboards, mice, hubs and what is built in
     fn found(&self) -> Vec<Found>;
     fn open(&self, place: &str, how: &Setup) -> std::io::Result<Arc<dyn Line>>;
+    /// What is in the drive right now: its number and size. Nothing when it is not there.
+    /// Macs and Windows ask the drive itself, which is quicker than looking at everything.
+    fn media(&self, drive: &Found) -> Option<(String, u64)> {
+        self.found().into_iter().find(|f| f.kind == Kind::Storage && f.place == drive.place).map(|f| f.media())
+    }
     /// Makes a drive ready to be taken out
     fn eject(&self, drive: &Found) -> Result<(), String>;
 }
@@ -76,7 +81,12 @@ struct Use {
     grant: String,
     title: String,
     key: u32,
+    /// What was said yes to. Never changes.
+    yes: Found,
+    /// The way it is here now, or was last
     device: Found,
+    /// Another one with the same number has been there, so only the socket tells them apart
+    twins: bool,
     last: Instant,
     /// Since when it has been away
     absent: Option<Instant>,
@@ -110,9 +120,11 @@ struct Inner {
     handles: u32,
     /// Conversations that got a no or a stop, and when
     refused: HashMap<String, Instant>,
+    /// How many times the hub has said stop for each conversation
+    stops: HashMap<String, u64>,
     wire: Option<Wire>,
     /// Since when there has been no line to the hub
-    down: Option<Instant>,
+    down: Option<SystemTime>,
     /// What the hub has to know when it is there again
     unsent: Vec<Value>,
 }
@@ -240,23 +252,33 @@ impl Core {
 
     /// Closes the ports, without the lock because they may be in the middle of telling something.
     fn let_go(&self, uses: Vec<Use>, tell: bool) {
-        for old in uses {
-            drop(old.port);
-            if tell {
+        // Nothing more is sent from any of them, and the hub is told, before any of them is waited for
+        uses.iter().filter_map(|u| u.port.as_ref()).for_each(Port::halt);
+        if tell {
+            for old in &uses {
                 self.tell(json!({ "type": "event", "event": "stopped", "chat": old.chat, "grant": old.grant }), true);
             }
         }
+        drop(uses);
     }
 
     // --- The hub ---
 
     pub fn on(&self, wire: &Wire) {
-        let mut s = self.inner();
-        for old in std::mem::take(&mut s.unsent) {
-            wire.text(&old);
+        let old = {
+            let mut s = self.inner();
+            for old in std::mem::take(&mut s.unsent) {
+                wire.text(&old);
+            }
+            s.wire = Some(wire.clone());
+            // Also when the computer has slept, and nobody was awake to end it
+            let long = s.down.take().is_some_and(|t| t.elapsed().unwrap_or_default() >= self.times.down);
+            if long { std::mem::take(&mut s.uses) } else { vec![] }
+        };
+        if !old.is_empty() {
+            self.let_go(old, true);
+            self.face.changed();
         }
-        s.wire = Some(wire.clone());
-        s.down = None;
     }
 
     /// The line is gone. A question ends, but what is in use waits a little for it to come back.
@@ -264,7 +286,7 @@ impl Core {
         let asked = {
             let mut s = self.inner();
             s.wire = None;
-            s.down.get_or_insert_with(Instant::now);
+            s.down.get_or_insert_with(SystemTime::now);
             s.asked.take().is_some()
         };
         if asked {
@@ -303,12 +325,15 @@ impl Core {
         let core = self.clone();
         match action.as_str() {
             "ask" => {
-                std::thread::spawn(move || reply(core.ask(&chat, &grant, &args)));
+                // Noted here, where things come in order, so a stop right after is not lost
+                let stops = self.stops(&chat);
+                std::thread::spawn(move || reply(core.ask(&chat, &grant, &args, stops)));
             }
             "open" => {
                 std::thread::spawn(move || reply(core.open(&chat, &grant, &args)));
             }
             "stop" => {
+                *self.inner().stops.entry(chat.clone()).or_default() += 1;
                 std::thread::spawn(move || {
                     core.stop_chat(&chat);
                     reply(Ok(json!({})));
@@ -343,7 +368,11 @@ impl Core {
         }
     }
 
-    fn ask(&self, chat: &str, grant: &str, args: &Value) -> Done {
+    fn stops(&self, chat: &str) -> u64 {
+        self.inner().stops.get(chat).copied().unwrap_or(0)
+    }
+
+    fn ask(&self, chat: &str, grant: &str, args: &Value, stops: u64) -> Done {
         if chat.is_empty() || grant.len() < 16 {
             return Err(("denied", "Spørgsmålet mangler en samtale".into()));
         }
@@ -362,6 +391,9 @@ impl Core {
             if s.refused.get(chat).is_some_and(|t| t.elapsed() < self.times.refused) {
                 return Err(("denied", "Brugeren har lige sagt nej. Spørg ikke igen, før brugeren selv nævner det".into()));
             }
+            if s.stops.get(chat).copied().unwrap_or(0) != stops {
+                return Err(("denied", "Det blev stoppet".into()));
+            }
             if s.asked.is_some() {
                 return Err(("busy", "Der venter allerede et spørgsmål på computeren".into()));
             }
@@ -379,7 +411,7 @@ impl Core {
             let title = ours.map(|q| q.title).unwrap_or_default();
             match got {
                 // It may have been stopped or lost since the yes
-                Ok(_) if s.ends != ends || s.wire.is_none() => (Err(("denied", "Det blev stoppet".into())), None),
+                Ok(_) if s.ends != ends || s.wire.is_none() || s.stops.get(chat).copied().unwrap_or(0) != stops => (Err(("denied", "Det blev stoppet".into())), None),
                 Ok(None) => {
                     s.refused.insert(chat.into(), Instant::now());
                     (Err(("denied", "Brugeren sagde nej".into())), None)
@@ -391,7 +423,9 @@ impl Core {
                         // One thing at a time for each conversation
                         let old = s.uses.iter().position(|u| u.chat == chat).map(|i| s.uses.remove(i));
                         let told = device.told(key);
-                        s.uses.push(Use { chat: chat.into(), grant: grant.into(), title, key, device, last: Instant::now(), absent: None, missed: 0, port: None });
+                        let all: Vec<Found> = s.seen.iter().map(|(_, f)| f.clone()).collect();
+                        let (yes, twins) = (device.clone(), rules::has_twin(&device, &all));
+                        s.uses.push(Use { chat: chat.into(), grant: grant.into(), title, key, yes, device, twins, last: Instant::now(), absent: None, missed: 0, port: None });
                         (Ok(json!({ "device": told })), old)
                     }
                 },
@@ -477,11 +511,9 @@ impl Core {
     fn port_told(&self, handle: u32, chat: &str, grant: &str, told: Told) {
         match told {
             Told::Data(bytes) => {
-                let mut s = self.inner();
-                if let Some(u) = s.uses.iter_mut().find(|u| u.chat == chat && u.grant == grant) {
-                    u.last = Instant::now();
-                }
-                if let Some(wire) = &s.wire {
+                // What a device says on its own is not use, and after a stop nothing of it is passed on
+                let s = self.inner();
+                if let Some(wire) = s.wire.as_ref().filter(|_| s.uses.iter().any(|u| u.chat == chat && u.grant == grant)) {
                     wire.data(rules::pack(handle, &bytes));
                 }
             }
@@ -561,10 +593,30 @@ impl Core {
         if device.kind != Kind::Storage {
             return Err(("args", "Der er ingen filer på enheden. Det er ikke et drev".into()));
         }
+        // Looked at again right before, as another card may just have been put in
+        match self.machine.media(&device) {
+            Some(now) if now == device.media() => {}
+            Some(_) => {
+                self.end_one(chat, grant);
+                return Err(("gone", "Der sidder et andet drev eller kort nu. Spørg igen".into()));
+            }
+            None => return Err(("gone", "Drevet sidder ikke i computeren lige nu".into())),
+        }
         if action == "eject" {
             return self.machine.eject(&device).map(|()| json!({})).map_err(|e| ("failed", e));
         }
         Drive::new(&device.place)?.act(action, args)
+    }
+
+    fn end_one(&self, chat: &str, grant: &str) {
+        let old = {
+            let mut s = self.inner();
+            s.uses.iter().position(|u| u.chat == chat && u.grant == grant).map(|i| s.uses.remove(i))
+        };
+        if let Some(old) = old {
+            self.let_go(vec![old], true);
+            self.face.changed();
+        }
     }
 
     // --- What is plugged in ---
@@ -601,7 +653,7 @@ impl Core {
             let mut s = self.inner();
             let (now, times) = (Instant::now(), &self.times);
             s.refused.retain(|_, t| now.duration_since(*t) < times.refused);
-            let down = s.down.is_some_and(|t| now.duration_since(t) >= times.down);
+            let down = s.down.is_some_and(|t| t.elapsed().unwrap_or_default() >= times.down);
             let (over, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut s.uses).into_iter()
                 .partition(|u| down || now.duration_since(u.last) >= times.idle || u.absent.is_some_and(|t| now.duration_since(t) >= times.absent));
             s.uses = rest;
@@ -620,13 +672,20 @@ impl Core {
         }
         self.look();
         let mut news = Vec::new();
+        let mut changed = Vec::new();
         let away = {
             let mut s = self.inner();
             let Inner { uses, seen, .. } = &mut *s;
             let mut away = false;
-            for u in uses.iter_mut() {
-                let all: Vec<Found> = seen.iter().map(|(_, f)| f.clone()).collect();
-                match rules::find(&u.device, &all) {
+            for i in 0..uses.len() {
+                // What another conversation has is not for this one to move over to
+                let taken: Vec<u32> = uses.iter().enumerate().filter(|(j, o)| *j != i && o.absent.is_none()).map(|(_, o)| o.key).collect();
+                let u = &mut uses[i];
+                let everything: Vec<Found> = seen.iter().map(|(_, f)| f.clone()).collect();
+                u.twins |= rules::has_twin(&u.yes, &everything);
+                let mine = Found { socket: u.device.socket.clone(), place: u.device.place.clone(), ..u.yes.clone() };
+                let all: Vec<Found> = seen.iter().filter(|(key, f)| !taken.contains(key) && (!u.twins || f.sits_with(&mine))).map(|(_, f)| f.clone()).collect();
+                match rules::find(&mine, &all) {
                     Some(f) => {
                         u.missed = 0;
                         let moved = f.place != u.device.place;
@@ -654,6 +713,7 @@ impl Core {
                             None => {}
                         }
                     }
+                    None if all.iter().any(|f| mine.other_media(f)) => changed.push((u.chat.clone(), u.grant.clone())),
                     None => {
                         u.missed = u.missed.saturating_add(1);
                         if u.missed >= 2 && u.absent.is_none() {
@@ -670,6 +730,9 @@ impl Core {
             }
             away || s.asked.is_some()
         };
+        for (chat, grant) in changed {
+            self.end_one(&chat, &grant);
+        }
         for (chat, grant, here) in news {
             self.here(&chat, &grant, here, None);
         }

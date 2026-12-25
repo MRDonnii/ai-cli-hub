@@ -471,3 +471,39 @@ fn a_drive_gives_its_files_and_nothing_else() {
     assert_eq!(hub.code(A, "ls", json!({ "path": "" })), "gone");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_yes_does_not_go_over_to_another_drive_by_way_of_one_only_seen() {
+    let hub = Hub::new(Times::default());
+    let dir = std::env::temp_dir().join(format!("aihub-usb-swap-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let a = Found { kind: Kind::Storage, socket: "1-1".into(), place: dir.to_str().unwrap().into(), vid: 0x781, pid: 0x5581, serial: "S1".into(), volume: "AAAA".into(), size: 32, ..Found::default() };
+    let seen = |serial: &str| Found { kind: Kind::Other, place: String::new(), serial: serial.into(), ..a.clone() };
+    hub.fake.bench().found.push(a.clone());
+    hub.yes(A, 0);
+    hub.fake.bench().found = vec![seen("S1")];
+    assert_eq!(hub.event().0, "gone");
+    for next in [vec![], vec![seen("S2")], vec![Found { serial: "S2".into(), ..a.clone() }]] {
+        hub.fake.bench().found = next;
+        std::thread::sleep(Duration::from_millis(700));
+        assert_eq!(hub.code(A, "ls", json!({ "path": "" })), "gone");
+    }
+    // The same reader with another card ends it, also if nothing has looked yet
+    hub.fake.bench().found = vec![a.clone()];
+    assert_eq!(hub.event().0, "back");
+    hub.fake.bench().found[0].volume = "BBBB".into();
+    assert!(["gone", "denied"].contains(&hub.code(A, "ls", json!({ "path": "" }))));
+    assert_eq!(hub.event().0, "stopped");
+    assert_eq!(hub.code(A, "ls", json!({ "path": "" })), "denied");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_stop_right_after_a_question_takes_it_back() {
+    let hub = Hub::new(Times::default());
+    let _far = hub.fake.plug("1-1", 0x1001, "AA");
+    let asked = hub.send(A, "ask", json!({ "title": "En samtale" }));
+    hub.call(A, "stop", json!({})).unwrap();
+    assert_eq!(asked.recv_timeout(Duration::from_secs(3)).unwrap().unwrap_err().0, "denied");
+    assert!(hub.core.view().question.is_none() && hub.core.view().uses.is_empty());
+}

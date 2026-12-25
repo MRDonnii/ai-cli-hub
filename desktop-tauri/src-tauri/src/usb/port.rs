@@ -211,6 +211,12 @@ impl Port {
         self.give(Job::Lost(u64::MAX));
     }
 
+    /// Nothing more is read or sent from now on. Dropping it waits for the worker.
+    pub fn halt(&self) {
+        self.shared.stop.store(true, Ordering::Release);
+        self.give(Job::Close);
+    }
+
     /// Sends the last of it and lets go. What does not get away in a second is dropped.
     pub fn close(mut self) {
         self.give(Job::Close);

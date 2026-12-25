@@ -165,6 +165,7 @@ fn ports(devices: &HashMap<String, Device>) -> Vec<Found> {
             serial: or(usb.serial_number, device.map(|d| &d.serial)),
             socket,
             size: 0,
+            volume: String::new(),
         });
     }
     all
@@ -203,6 +204,34 @@ fn words(name: &[c_char]) -> String {
     String::from_utf8(bytes).unwrap_or_default()
 }
 
+fn bytes(disk: &libc::statfs) -> u64 {
+    disk.f_blocks.saturating_mul(u64::from(disk.f_bsize))
+}
+
+/// The number the volume has on it, so one card is told from another. Empty when it has none.
+fn volume_id(place: &str) -> String {
+    #[repr(C)]
+    struct Got {
+        length: u32,
+        id: [u8; 16],
+    }
+    let Ok(path) = std::ffi::CString::new(place) else {
+        return String::new();
+    };
+    let mut got = Got { length: 0, id: [0; 16] };
+    // SAFETY: the path and the rooms live through the call, and the answer is told how much there is room for.
+    let done = unsafe {
+        let mut want: libc::attrlist = std::mem::zeroed();
+        want.bitmapcount = libc::ATTR_BIT_MAP_COUNT;
+        want.volattr = libc::ATTR_VOL_INFO | libc::ATTR_VOL_UUID;
+        libc::getattrlist(path.as_ptr(), (&raw mut want).cast(), (&raw mut got).cast(), std::mem::size_of::<Got>(), 0)
+    };
+    if done != 0 {
+        return String::new();
+    }
+    got.id.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 fn drives(devices: &HashMap<String, Device>) -> Vec<Found> {
     let mut all = Vec::new();
     for disk in mounted() {
@@ -228,7 +257,8 @@ fn drives(devices: &HashMap<String, Device>) -> Vec<Found> {
             kind: Kind::Storage,
             part: name["disk".len()..].trim_start_matches(|c: char| c.is_ascii_digit()).into(),
             product: product.into(),
-            size: disk.f_blocks.saturating_mul(u64::from(disk.f_bsize)),
+            size: bytes(&disk),
+            volume: volume_id(&place),
             place,
             ..device.found.clone()
         });
@@ -277,6 +307,11 @@ impl Machine for This {
 
     fn open(&self, place: &str, how: &Setup) -> Result<Arc<dyn Line>> {
         Ok(Arc::new(Tty::open(place, how)?))
+    }
+
+    fn media(&self, drive: &Found) -> Option<(String, u64)> {
+        let disk = mounted().into_iter().find(|d| words(&d.f_mntonname) == drive.place)?;
+        Some((volume_id(&drive.place), bytes(&disk)))
     }
 
     fn eject(&self, drive: &Found) -> std::result::Result<(), String> {
