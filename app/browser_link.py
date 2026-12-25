@@ -639,7 +639,7 @@ class _FromExtension(APIRoute):
 
         async def handler(request: Request) -> Response:
             origin = request.headers.get("origin") or ""
-            if not open_to_it or not re.fullmatch(r"chrome-extension://[a-p]{32}", origin):
+            if not open_to_it or not re.fullmatch(r"(?:chrome-)?extension://[a-p]{32}", origin):
                 return await inner(request)
             try:
                 res = await inner(request)
@@ -647,6 +647,11 @@ class _FromExtension(APIRoute):
                 res = JSONResponse({"detail": exc.detail}, exc.status_code)
             except RequestValidationError:
                 res = JSONResponse({"detail": "Noget mangler i beskeden"}, 422)
+            except Exception:
+                import traceback
+
+                traceback.print_exc()
+                res = JSONResponse({"detail": "Intern fejl på hubben"}, 500)
             res.headers["Access-Control-Allow-Origin"] = origin
             res.headers["Vary"] = "Origin"
             return res
@@ -905,10 +910,10 @@ async def api_create(body: dict[str, Any], request: Request, b: dict = Depends(_
 
 
 @router.get("/api/browser/chats/{chat_id}")
-async def api_chat(chat_id: str, have: str = "", following: bool = False, b: dict = Depends(_browser)):
+async def api_chat(chat_id: str, request: Request, have: str = "", following: bool = False, b: dict = Depends(_browser)):
     from app import main
 
-    return await main.api_chats_get(chat_id, have, following, _user=b["name"])
+    return await main.api_chats_get(chat_id, request, have, following, _user=b["name"])
 
 
 @router.patch("/api/browser/chats/{chat_id}")
