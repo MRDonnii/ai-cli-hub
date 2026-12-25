@@ -177,10 +177,15 @@ mod tests {
         seen.iter().enumerate().map(|(i, s)| (s.0, s.1, (seen.get(i + 1).map_or(end, |n| n.2) - s.2).as_millis() as u32 / 45 * 45)).collect()
     }
 
-    /// A busy machine sleeps too long now and then, but never too short, so one of the tries has to be right.
+    /// A busy machine sleeps too long now and then. The chip does not mind a longer pause, but it does mind a shorter one.
     fn check(mode: Mode, jtag: bool, turn: u8, together: bool, want: &[(u8, u8, u32)]) {
-        let tries: Vec<_> = (0..if cfg!(target_os = "macos") { 12 } else { 3 }).map(|_| steps(mode, jtag, turn, together)).collect();
-        assert!(tries.iter().any(|t| t == want), "{want:?} is not in {tries:?}");
+        let seen = steps(mode, jtag, turn, together);
+        let pins = |steps: &[(u8, u8, u32)]| steps.iter().map(|s| (s.0, s.1)).collect::<Vec<_>>();
+        assert_eq!(pins(&seen), pins(want));
+        assert!(seen.iter().zip(want).all(|(s, w)| s.2 >= w.2), "{seen:?} is shorter than {want:?}");
+        if !cfg!(target_os = "macos") {
+            assert_eq!(seen, want);
+        }
     }
 
     #[test]
