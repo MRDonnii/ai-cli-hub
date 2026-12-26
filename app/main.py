@@ -80,7 +80,7 @@ from app.chat_manager import (
     update_chat_settings,
     upsert_chat_project,
 )
-from app import account_names, accounts, advisor, app_projects, backup, branch, browser_link, changes, chat_manager, claude_live, compact_advice, downloads, filer, gallery, guests, handover, links, listen, machines_api, media, ollama_manager, pictures, prefs, push, putaway, raad, ram_guard, reset_plan, rooms, rooms_api, search, since, speech, spoerg, sprog, static_cache, styring, tailscale_manager, usb_link, vms, voice_worker, waiting, watch, welcome, working
+from app import account_names, accounts, advisor, app_projects, backup, branch, browser_link, changes, chat_manager, claude_live, compact_advice, downloads, filer, gallery, guests, handover, links, listen, machines_api, media, ollama_manager, pictures, prefs, push, putaway, raad, ram_guard, reserve, reserve_api, reset_plan, rooms, rooms_api, search, since, speech, spoerg, sprog, static_cache, styring, tailscale_manager, usb_link, vms, voice_worker, waiting, watch, welcome, working
 from app.companion_manager import (
     close_logged_out,
     handle_companion_message,
@@ -215,6 +215,7 @@ async def start_background(first: bool = True) -> None:
     await usb_link.load()
     waiting.start()
     watch.start()
+    reserve_api.start()
     app.state.trim_logs_task = asyncio.create_task(_trim_logs_loop())
     await machines_api.startup(first)
     app.state.vm_task = asyncio.create_task(machines_api.turn_off_unused())
@@ -519,7 +520,8 @@ async def tray_page():
 
 @app.get("/api/health")
 async def health():
-    return {"ok": True, "version": APP_VERSION, "uptime_s": int(time.time() - BOOT_TIME)}
+    # reserve: denne udgave venter selv på reserven ved start. Uden det må reserven ikke tage over af sig selv.
+    return {"ok": True, "version": APP_VERSION, "uptime_s": int(time.time() - BOOT_TIME), **({"reserve": True} if reserve.config() else {})}
 
 
 # --- Auth ---
@@ -557,6 +559,7 @@ app.include_router(putaway.router)
 app.include_router(working.router)
 app.include_router(spoerg.router)
 app.include_router(reset_plan.router)
+app.include_router(reserve_api.router)
 app.include_router(guests.router)
 app.add_middleware(guests.GuestGate)
 app.add_middleware(OwnPageOnly)  # gælder alt, også gæster

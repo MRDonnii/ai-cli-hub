@@ -9,7 +9,7 @@
     ['Konti og kvote', [['usage', 'Forbrug', 'meter'], ['accounts', 'Konti', 'key'], ['models', 'Egne modeller', 'chip']]],
     ['Appen', [['look', 'Udseende', 'look'], ['push', 'Beskeder', 'bell'], ['appsync', 'Samtaler i Claude-appen', 'chat'], ['advisor', 'Rådgiver', 'share'], ['voice', 'Stemme', 'mic']]],
     ['Maskiner og adgang', [['machines', 'Maskiner', 'machines'], ['vmidle', 'Sluk testmaskiner efter', 'clock', () => window.__vmIdle.edit()], ['control', 'Styr din computer', 'screen', () => window.__styring.open()], ['browser', 'Browser', 'screen'], ['remote', 'Remote Control', 'remote'], ['access', 'Adgang udefra', 'globe']]],
-    ['Hubben', [['updates', 'Opdateringer', 'updates'], ['backup', 'Sikkerhedskopi', 'save'], ['memory', 'Hukommelse', 'chip'], ['about', 'Om', 'info']]],
+    ['Hubben', [['updates', 'Opdateringer', 'updates'], ['backup', 'Sikkerhedskopi', 'save'], ['memory', 'Hukommelse', 'chip'], ['reserve', 'Reserve', 'machines'], ['about', 'Om', 'info']]],
   ];
   const rows = {};
   const avatar = el('span', 'u-avatar');
@@ -57,6 +57,7 @@
     api('/api/machines').then((d) => ui.setValue('machines', String(d.machines?.length || 'Ingen'))).catch(() => {});
     window.__vmIdle.load().catch(() => {});
     loadMemory().catch(() => {});
+    loadReserve().catch(() => {});
     loadRemote().catch(() => {});
   }
   window.addEventListener('aihub-tema', () => ui.setValue('look', { auto: 'Automatisk', light: 'Lys', dark: 'Mørk' }[window.aihubTema?.get()] || ''));
@@ -751,6 +752,42 @@
   ui.onView('memory', () => loadMemory().catch(() => {}));
   setInterval(() => { if (!document.hidden && $('view-memory').classList.contains('active')) loadMemory().catch(() => {}); }, 5000);
   // Kun når hubben har grebet ind, og kun én gang på hver enhed
+  // --- Reserve: en anden maskine, der tager over, når denne er væk ---
+  rows.reserve.hidden = true;
+  let reserveBusy = false;
+  async function loadReserve(open = false) {
+    if (window.__me?.guest) return;
+    const d = await api('/api/reserve');
+    rows.reserve.hidden = !d.on;
+    if (!d.on) { if ($('view-reserve').classList.contains('active')) $('reserve-box').replaceChildren(note('Der er ingen reserve sat op.')); return; }
+    const s = d.state;
+    const raa = window.__raa || ((x) => x);
+    const old = s ? d.now - s.last_ok : Infinity;
+    const good = s && !s.ready && old < 3600;
+    const [word, tone] = d.here ? ['I brug nu', 'warn'] : !s ? ['Svarer ikke', 'warn'] : s.step ? ['Arbejder', ''] : good ? ['Klar', ''] : ['Ikke klar', 'warn'];
+    ui.setValue('reserve', word, tone);
+    if (open && d.here && s) ui.toast(`Du er på reserven, ${raa(s.name)}`, false, 'Vis', () => ui.open('reserve'));
+    if (!$('view-reserve').classList.contains('active')) return;
+    const swap = (to, title, text, yes) => ui.ask({ title, text, yes, submit: async () => { await api('/api/reserve', { to }); reserveBusy = true; setTimeout(() => { reserveBusy = false; }, 240000); setTimeout(() => loadReserve().catch(() => {}), 1500); } });
+    ui.draw($('reserve-box'), [d, reserveBusy], () => [
+      group('', [
+        row({ icon: 'machines', title: raa(d.name), value: word, tone }),
+        s && row({ title: 'Sidste kopi', value: s.last_ok ? ui.when(new Date(s.last_ok * 1000)) : 'Ingen endnu' }),
+        s?.step && row({ title: 'Lige nu', sub: s.step, wrap: true }),
+        s && !d.here && s.ready && row({ dot: 'warn', title: 'Kan ikke tage over endnu', sub: s.ready, wrap: true }),
+        s?.error && row({ dot: 'warn', title: 'Sidste fejl', sub: s.error, wrap: true }),
+      ].filter(Boolean), d.here ? 'Hubben kører på reserven. Når hovedserveren er tilbage, skifter hubben selv hjem med alt det nye.' : 'Reserven får en kopi hvert minut. Er hovedserveren væk i to minutter, tager reserven selv over på samme adresse.'),
+      s?.stash && group('', [row({ icon: 'save', title: 'Gamle udgaver er gemt', sub: `/data/${s.stash}`, wrap: true })], 'Filer, der var ændret begge steder ved sidste skift. Du kan slette mappen, når du ikke mangler noget.'),
+      group('', [d.here
+        ? row({ icon: 'refresh', title: 'Skift tilbage nu', arrow: false, run: () => swap('main', 'Skift tilbage?', 'Hovedserveren starter, og hubben er væk et par minutter imens.', 'Skift tilbage') })
+        : row({ icon: 'refresh', title: 'Skift til reserven nu', arrow: false, run: () => swap('reserve', 'Skift til reserven?', 'Godt, før du genstarter serveren. Svar, der er i gang, bliver afbrudt og fortsætter på reserven. Hubben er væk et par minutter imens.', 'Skift') }),
+      !d.here && row({ icon: 'save', title: 'Hent en ny kopi nu', arrow: false, run: async () => { await api('/api/reserve', { to: 'copy' }); ui.toast('Reserven henter en ny kopi'); } })].filter(Boolean)),
+    ].filter(Boolean));
+  }
+  ui.onView('reserve', () => loadReserve().catch(() => {}));
+  setInterval(() => { if (!document.hidden && $('view-reserve').classList.contains('active')) loadReserve().catch(() => {}); }, 5000);
+  setTimeout(() => loadReserve(true).catch(() => {}), 4000);
+
   window.__memoryNotice = (n) => {
     if (!n) return;
     let seen = 0;

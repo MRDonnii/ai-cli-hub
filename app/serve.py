@@ -8,7 +8,7 @@ import socket
 import sys
 from typing import Any
 
-from app import ram_guard
+from app import ram_guard, reserve
 
 ram_guard.supervised = True
 ram_guard.few_arenas()  # før der er tråde, og før noget tungt bliver hentet
@@ -70,7 +70,8 @@ class Hub:
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
 
-    async def run(self) -> None:
+    async def run(self, held: bool = False) -> None:
+        """held: vagten har allerede fået at vide, at hubben er i gang, mens der blev ventet på reserven."""
         self.link.setblocking(True)
         path = os.environ["AI_HUB_PRIVATE_SOCKET"]
         inner = socket.socket(socket.AF_UNIX)
@@ -84,7 +85,10 @@ class Hub:
         self.private = Server(_config(handover.Private(self.main.app)))
         await self.private.open(inner)
         handover.set_active(False)
-        self.tell("ready")
+        if held:
+            await self.activate("")
+        else:
+            self.tell("ready")
         reader = await asyncio.open_connection(sock=self.link.dup())
         while line := await reader[0].readline():
             msg = json.loads(line)
@@ -166,12 +170,15 @@ class Hub:
 
 
 async def _main() -> None:
+    link = socket.socket(fileno=os.dup(CTL))
+    held = await reserve.hold(link, LISTEN)
+    link.close()
     try:
         hub = Hub()
     except BaseException as exc:
         socket.socket(fileno=CTL).sendall((json.dumps({"event": "failed", "error": f"{type(exc).__name__}: {exc}"[:400]}) + "\n").encode())
         raise
-    await hub.run()
+    await hub.run(held)
 
 
 if __name__ == "__main__":

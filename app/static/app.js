@@ -94,10 +94,10 @@
     dashboard: 'Oversigt', chat: 'Samtale', history: 'Alle samtaler', usage: 'Forbrug', skills: 'Skills', mcp: 'Værktøjer',
     schedules: 'Planlagt', terminal: 'Terminal', remote: 'Remote Control', accounts: 'Konti', models: 'Egne modeller', updates: 'Opdateringer',
     projects: 'Mapper', machines: 'Maskiner', settings: 'Indstillinger', look: 'Udseende', push: 'Beskeder', appsync: 'Claude-appen', advisor: 'Rådgiver',
-    voice: 'Stemme', access: 'Adgang udefra', browser: 'Browser', login: 'Dit login', backup: 'Sikkerhedskopi', memory: 'Hukommelse', about: 'Om hubben',
+    voice: 'Stemme', access: 'Adgang udefra', browser: 'Browser', login: 'Dit login', backup: 'Sikkerhedskopi', memory: 'Hukommelse', reserve: 'Reserve', about: 'Om hubben',
   };
   // Undersiderne i Indstillinger. På computeren står rækkerne til venstre, så længe man er på en af dem.
-  const UNDER = ['usage', 'accounts', 'models', 'look', 'push', 'appsync', 'advisor', 'voice', 'remote', 'access', 'browser', 'login', 'updates', 'backup', 'memory', 'about'];
+  const UNDER = ['usage', 'accounts', 'models', 'look', 'push', 'appsync', 'advisor', 'voice', 'remote', 'access', 'browser', 'login', 'updates', 'backup', 'memory', 'reserve', 'about'];
   let lastUnder = UNDER[0];
   const trail = []; // vejen ind på telefonen, så tilbage-stryg fører samme vej ud
 
