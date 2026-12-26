@@ -19,7 +19,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
-from app import accounts, claude_live, flow, handover, resume, side, spoerg, styring, watch
+from app import accounts, agy_helpers, claude_live, flow, handover, resume, side, spoerg, styring, watch
 from app.auth import get_current_user
 from app.chat_manager import _ACTIVE_RUNS, RUN_HELPERS, cancel_and_wait, is_running, list_chats, list_row, load_chat, run_line
 
@@ -48,6 +48,14 @@ def _helpers(chat_id: str) -> list[dict[str, Any]]:
     return out
 
 
+def _gemini(chat_id: str, run: dict[str, Any], since: float) -> list[dict[str, Any]]:
+    """De hjælpere, et Gemini-svar selv har sat i gang."""
+    provider = str(run.get("provider") or "")
+    if not accounts.is_agy(provider):
+        return []
+    return [h for sid in list_row(chat_id).get("sids") or () if sid for h in agy_helpers.rows(provider, sid, since)]
+
+
 def _agents(chat_id: str, run: dict[str, Any]) -> list[dict[str, Any]]:
     """Dem, der arbejder på et svar, hubben selv har i gang."""
     out: list[dict[str, Any]] = []
@@ -62,7 +70,7 @@ def _agents(chat_id: str, run: dict[str, Any]) -> list[dict[str, Any]]:
             out.extend(_helpers(row.get("run") or ""))
     if all(a.get("wait") for a in out):
         out.insert(0, {"kind": "main", "provider": run.get("provider", ""), "model": run.get("used") or run.get("model", ""), "since": run["started_at"], **run_line(run)})
-    helpers = _helpers(chat_id)
+    helpers = _helpers(chat_id) or _gemini(chat_id, run, run["started_at"])
     if not helpers:  # de andre agenter melder ikke selv om deres hjælpere, men trinnet står åbent imens
         helpers = [{"kind": "helper", "name": s["label"], "model": "", "since": s.get("at"), "say": s.get("now") or ""}
                    for p in list(run.get("parts") or ()) for s in list(p.get("steps") or ()) if s["kind"] == "agent" and not s.get("done")]
@@ -149,6 +157,7 @@ def _build() -> list[dict[str, Any]]:
             r = old[cid]
             agents = [{"kind": "main", "provider": r.get("provider", ""), "model": r.get("model", ""), "say": str(r.get("status") or "").rstrip(".… "),
                        "since": int(time.time()) - int(r.get("elapsed_s") or 0)}]
+            agents += _gemini(cid, r, agents[0]["since"])
         elif there:
             agents = [_outside(there, elsewhere[there], c["provider"]), *_helpers(cid)]
         else:
@@ -189,7 +198,7 @@ def snapshot() -> list[dict[str, Any]]:
 
 
 def _number(chats: list[dict[str, Any]]) -> int:
-    return sum(1 for c in chats for a in c["agents"] if not a.get("wait") and not a.get("lead"))
+    return sum(1 for c in chats for a in c["agents"] if not a.get("wait") and not a.get("lead") and not a.get("done"))
 
 
 def count() -> int:

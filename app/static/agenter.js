@@ -119,14 +119,17 @@
   const doing = (a) => (a.other && a.name ? `${window.__raa(a.name)} · ${step(a)}` : step(a)); // det, den er sat til, og det, den gør lige nu
   function step(a) {
     if (a.wait) return 'Venter på sin tur';
+    if (a.done) return ['Færdig', progress(a)].filter(Boolean).join(' · ');
     if (a.lead) return [window.__raa(a.about), window.__raa(a.say)].filter(Boolean).join(' · ');
     if (a.stalled) return `Har stået stille i ${long((Date.now() / 1000 + skew) - (a.quiet || 0))}`;
     const now = a.step ? story.now(a.step) : window.__raa(a.say) || 'Tænker', quiet = a.at ? Date.now() / 1000 + skew - a.at : 0;
-    return quiet < 120 ? now : `${now} · i ${long(a.at)}`; // så man kan se, om den er i gang med noget langt
+    const doingNow = quiet < 120 ? now : `${now} · i ${long(a.at)}`; // så man kan se, om den er i gang med noget langt
+    return [doingNow, progress(a)].filter(Boolean).join(' · ');
   }
-  const since = (a) => (a.since ? long(a.since) : '');
-  function long(from) {
-    const s = Math.max(0, Math.round(Date.now() / 1000 + skew - from)), m = Math.floor(s / 60);
+  const progress = (a) => a.plan || (a.steps ? `${a.steps} trin` : ''); // hvor langt den er nået, når den skriver det ned
+  const since = (a) => (a.since ? long(a.since, a.done ? a.at : 0) : ''); // en færdig tæller ikke videre
+  function long(from, to) {
+    const s = Math.max(0, Math.round((to || Date.now() / 1000 + skew) - from)), m = Math.floor(s / 60);
     return s < 60 ? `${s} sek.` : m < 60 ? `${m} min.` : `${Math.floor(m / 60)} t. ${m % 60} min.`;
   }
   function openChat(id) {
@@ -147,7 +150,7 @@
   };
   function line(a, chat) {
     const top = el('span', 'ag-who', el('b', ''), el('span', ''), el('time', ''));
-    const node = el('div', `ag-line ag-${a.kind}${a.wait ? ' wait' : ''}${a.ask ? ' ask' : ''}${a.stalled ? ' stalled' : ''}`, el('i', 'ag-dot'), el('div', 'ag-text', top, el('span', 'ag-do', '')),
+    const node = el('div', `ag-line ag-${a.kind}${a.wait ? ' wait' : ''}${a.ask ? ' ask' : ''}${a.stalled ? ' stalled' : ''}${a.done ? ' done' : ''}`, el('i', 'ag-dot'), el('div', 'ag-text', top, el('span', 'ag-do', '')),
       a.task && chat.stop ? stop(`Stop hjælperen: ${a.other ? ui.agentName(a.provider) : a.name}`, chat, a.task) : null);
     node.firstChild.style.setProperty('--agent', color(a.provider || chat.provider));
     return node;
@@ -220,7 +223,7 @@
     setText(out, chat.outside && chat.agents.length ? 'Kører uden for hubben og kan kun stoppes dér' : '');
     setText(queue, !q ? '' : `${chat.next?.error ? 'Kunne ikke sendes' : chat.next?.hold ? 'Køen er på pause' : q === 1 ? '1 besked i kø' : `${q} beskeder i kø`}${text ? `: ${text}` : ''}`);
   }
-  const shape = (c) => JSON.stringify([c.title, c.stop, c.stalled, c.provider, c.agents.map((a) => [a.kind, a.provider, a.wait, a.ask, a.stalled, a.task, a.kind === 'helper' && a.name])]);
+  const shape = (c) => JSON.stringify([c.title, c.stop, c.stalled, c.provider, c.agents.map((a) => [a.kind, a.provider, a.wait, a.ask, a.stalled, a.done, a.task, a.kind === 'helper' && a.name])]);
   function draw() {
     if (!list) return;
     const here = list;
@@ -264,9 +267,11 @@
     if (!slot) return;
     const c = mine(), crew = crewOf(c);
     if (!crew.length) return;
-    const now = JSON.stringify([c.id, c.stop, crew.map((a) => [a.task, a.name, a.wait])]);
+    const now = JSON.stringify([c.id, c.stop, crew.map((a) => [a.task, a.name, a.wait, a.done])]);
     if (now !== crewFor) { crewFor = now; crewNode.lastChild.replaceChildren(...crew.map((a) => line(a, c))); }
-    setText(crewNode.firstChild, crew.length === 1 ? '1 hjælper arbejder' : `${crew.length} hjælpere arbejder`);
+    const done = crew.filter((a) => a.done).length, busy = crew.length - done;
+    const at = busy === 1 ? '1 hjælper arbejder' : `${busy} hjælpere arbejder`;
+    setText(crewNode.firstChild, !done ? at : busy ? `${at} · ${done} færdige` : `Alle ${done} hjælpere er færdige`);
     [...crewNode.lastChild.children].forEach((l, i) => fillLine(l, crew[i], c));
     if (crewNode.parentNode !== slot) slot.replaceChildren(crewNode);
   }

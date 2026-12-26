@@ -59,6 +59,8 @@
 .ag-who time { flex:none; color:var(--faint); font-size:.9em; font-variant-numeric:tabular-nums; }
 .ag-do { overflow:hidden; padding-right:8px; color:var(--muted); text-overflow:ellipsis; white-space:nowrap; }
 .ag-line.wait :is(b, .ag-do) { color:var(--faint); }
+.ag-line.done .ag-dot { background:var(--muted); animation:none; }
+.ag-line.done :is(b, .ag-do) { color:var(--muted); }
 .ag-note { overflow:hidden; margin:2px 14px 0; color:var(--faint); font-size:.93em; text-overflow:ellipsis; white-space:nowrap; }
 .ag-asked { display:-webkit-box; overflow:hidden; margin:-2px 14px 4px; color:var(--muted); font-size:.93em; -webkit-box-orient:vertical; -webkit-line-clamp:2; }
 .ag-helper .ag-do { display:-webkit-box; white-space:normal; -webkit-box-orient:vertical; -webkit-line-clamp:2; }

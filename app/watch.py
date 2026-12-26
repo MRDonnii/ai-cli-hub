@@ -131,6 +131,9 @@ def mark_stalled(working_chats: list[dict[str, Any]], now: float | None = None) 
         agents = []
         busy = 0
         for a in c.get("agents") or ():
+            if a.get("done"):  # en færdig hjælper er hverken i gang eller gået i stå
+                agents.append(a)
+                continue
             q = quiet_seconds(a, ts, str(c.get("id") or c.get("key") or ""))
             stalled = q >= (LONG_S if a.get("step") else STALL_S)
             busy += not stalled and not a.get("wait") and not a.get("lead") and a.get("say") != "Venter på sin hjælper"
