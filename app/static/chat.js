@@ -787,6 +787,32 @@
     while (kept.size > KEEP) kept.delete(kept.keys().next().value);
   }
   window.__forgetChat = (cid) => kept.delete(cid);
+  // Samtalen hentes let: udskrifterne i ældre svars sammenfoldede trin venter, til man folder ud eller søger (window.__full).
+  const whole = new Set(); // samtaler, hvor man har bedt om det hele
+  const chatUrl = (cid, ...more) => {
+    const query = [whole.has(cid) ? '' : 'light=1', ...more].filter(Boolean).join('&');
+    return `/api/chats/${cid}${query ? `?${query}` : ''}`;
+  };
+  const filling = new Map();
+  window.__full = () => {
+    const cid = chatState.activeChatId;
+    if (!chatState.activeChat?.messages?.some((m) => m.light)) return Promise.resolve(false);
+    if (filling.has(cid)) return filling.get(cid);
+    const done = api(`/api/chats/${cid}`, { signal: AbortSignal.timeout(20000) }).then((data) => {
+      whole.add(cid);
+      if (chatState.activeChatId !== cid) { kept.delete(cid); return false; }
+      // Kun de lette svar fyldes op. Resten af det, der vises, røres ikke.
+      const full = new Map(data.chat.messages.map((m, i) => [m.id || i, m]));
+      chatState.activeChat.messages.forEach((m, i) => {
+        const all = m.light && full.get(m.id || i);
+        if (all) { delete m.light; Object.assign(m, all); }
+      });
+      renderMessages();
+      return true;
+    }).finally(() => filling.delete(cid));
+    filling.set(cid, done);
+    return done;
+  };
   // Kun en samtale, der ligger stille, og som listen ikke siger er ændret siden, vises før hubben har svaret.
   function readyNow(cid) {
     const k = kept.get(cid);
@@ -799,12 +825,13 @@
 
   async function openChat(cid, isLatest, auto) {
     chatState.unreadChatIds.delete(cid);
+    if (cid !== chatState.activeChatId) whole.delete(cid); // næste gang man skifter til den, hentes den let igen
     const early = readyNow(cid);
     if (early) showChat(cid, { chat: early.chat, sig: early.sig, active_run: null, asks: early.asks, tip: window.__kortned?.tip(cid) }, auto);
     const have = kept.get(cid)?.sig === chatState.sigs[cid] ? chatState.sigs[cid] || '' : '';
     let data;
     try {
-      data = await api(`/api/chats/${cid}${have ? `?have=${encodeURIComponent(have)}` : ''}`);
+      data = await api(chatUrl(cid, have && `have=${encodeURIComponent(have)}`));
     } catch (err) {
       if (early) return; // den står der allerede, og poll prøver selv igen (og ser, hvis den er slettet)
       throw err;
@@ -813,7 +840,7 @@
     if (!data.chat) {
       const k = kept.get(cid);
       // Sjældent: det huskede er glemt imens. Så hentes den helt.
-      data = k?.sig === data.sig ? { ...data, chat: k.chat } : await api(`/api/chats/${cid}`);
+      data = k?.sig === data.sig ? { ...data, chat: k.chat } : await api(chatUrl(cid));
       if (!isLatest()) return;
     }
     keep(cid, data.chat, data.sig, data.asks);
@@ -1093,12 +1120,16 @@
   const PAGE = 200, FIRST = 24, STEP = 60;
   const older = { chat: null, shown: PAGE, filling: 0 };
   // Tegner de ældre beskeder frem i små bidder, efter menuen er lukket. Mens fingeren er på skærmen, venter det (renderMessages).
-  function fillOlder(cid) {
+  // Telefonen tegner kun et par skærme frem, så et skift er hurtigt. Resten kommer, når man ruller op mod det ældste.
+  const farFromTop = (box) => onPhone() && box.scrollTop > box.clientHeight * 1.5;
+  function fillOlder(cid, wait = 420) {
     clearTimeout(older.filling);
     const step = () => {
       if (older.chat !== cid || chatState.activeChatId !== cid || older.shown >= PAGE) return;
       if (!window.__story.still()) { older.filling = setTimeout(step, 250); return; }
-      if ($('chat-messages')?.querySelector('.older-btn')) {
+      const box = $('chat-messages');
+      if (box?.querySelector('.older-btn')) {
+        if (farFromTop(box)) return;
         const atEnd = window.__story.sticks();
         older.shown = Math.min(PAGE, older.shown + STEP);
         renderMessages();
@@ -1106,8 +1137,11 @@
         if (older.shown < PAGE) older.filling = setTimeout(step, 120);
       } else older.shown = Math.max(older.shown, PAGE); // alt er allerede vist
     };
-    older.filling = setTimeout(step, 420);
+    older.filling = setTimeout(step, wait);
   }
+  $('chat-messages')?.addEventListener('scroll', (e) => {
+    if (onPhone() && older.shown < PAGE && !farFromTop(e.currentTarget)) fillOlder(chatState.activeChatId, 60);
+  }, { passive: true });
   window.__showOlder = (target) => {
     if (!target) older.shown = Infinity;
     renderMessages(target);
@@ -1513,7 +1547,7 @@
       if (!loggedIn() || document.hidden || Date.now() - lastByte < 30000) return;
       if (!received) { ac.abort(); return; }
       try {
-        await api(`/api/chats/${runChatId}`, { signal: AbortSignal.timeout(8000) });
+        await api(`/api/chats/${runChatId}?light=1&have=${encodeURIComponent(chatState.sigs[runChatId] || '')}`, { signal: AbortSignal.timeout(8000) }); // kun for at se, om hubben svarer
         lost = true;
         ac.abort();
       } catch {}
@@ -2505,7 +2539,7 @@
         leaveQuiet(30000);
         const sent = chatState.sendCount[cid];
         const direct = following?.cid === cid;
-        const cdata = await api(`/api/chats/${cid}?have=${encodeURIComponent(chatState.sigs[cid] || '')}${direct ? '&following=1' : ''}`, { signal: AbortSignal.timeout(10000) })
+        const cdata = await api(chatUrl(cid, `have=${encodeURIComponent(chatState.sigs[cid] || '')}`, direct && 'following=1'), { signal: AbortSignal.timeout(10000) })
           .catch((err) => { if (err.status !== 404) throw err; return { chat: { deleted: 1, forGood: true } }; });
         // Er der sendt en besked eller åbnet en anden samtale imens, er svaret her forældet.
         if (chatState.activeChatId !== cid || chatState.streamingChats.has(cid) || chatState.sendCount[cid] !== sent) return;

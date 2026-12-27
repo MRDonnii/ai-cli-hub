@@ -535,6 +535,17 @@
     window.__sprog?.straks?.();
   }
 
+  // Ældre svar er hentet uden udskrifter. Folder man noget ud i et af dem, hentes det hele, og det åbnede tegnes om.
+  function complete(d) {
+    const rowEl = d.closest('.msg-row');
+    if (!(rowEl?.__row?.turn || [rowEl?.__row?.msg]).some((m) => m?.light)) return;
+    window.__full?.().then((ok) => {
+      if (!ok) return;
+      const redo = () => rowEl.querySelectorAll('details[data-k]:not([data-lazy])').forEach((n) => hydrate(n, true));
+      if (!later(`full ${d.dataset.k}`, redo)) redo(); // ruller man imens, tegnes rækken først bagefter
+    }).catch(() => {}); // uden forbindelse står trinene stadig der, og næste udfoldning prøver igen
+  }
+
   function revealLazy(scope, q) {
     if (!q || !scope) return;
     const norm = (s) => s.toLowerCase().replace(/\u00a0|\n/g, ' ');
@@ -1004,12 +1015,12 @@
   });
 
   box.addEventListener('click', (e) => {
-    const sum = e.target.closest?.('details[data-lazy] > summary');
-    if (sum && !sum.parentElement.open) hydrate(sum.parentElement);
+    const sum = e.target.closest?.('details[data-k] > summary');
+    if (sum && !sum.parentElement.open) { hydrate(sum.parentElement); complete(sum.parentElement); }
   });
   box.addEventListener('toggle', (e) => {
     const d = e.target;
-    if (d.matches?.('details[data-lazy]') && d.open) hydrate(d);
+    if (d.matches?.('details[data-lazy]') && d.open) { hydrate(d); complete(d); }
   }, true);
 
   window.__story = { copyText, keyOf, rows, paint, paintLive, revealLazy, finish, follow, sticks: () => stick, still: () => !moving(), later, calmly, steady, toEnd, letGo: () => { stick = false; if (moving()) settled(); }, spark, time, svg, ICON, COPY, doing, now, past, summary };

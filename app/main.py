@@ -81,7 +81,7 @@ from app.chat_manager import (
     update_chat_settings,
     upsert_chat_project,
 )
-from app import auth, headers, health, security_log, account_names, accounts, advisor, app_projects, backup, branch, browser_link, changes, chat_manager, claude_live, compact_advice, downloads, filer, gallery, guests, handover, links, listen, machines_api, media, ollama_manager, pictures, prefs, push, putaway, raad, ram_guard, reserve, reserve_api, reset_plan, rooms, rooms_api, search, since, speech, spoerg, sprog, static_cache, styring, tailscale_manager, usb_link, vms, voice_worker, waiting, watch, welcome, working
+from app import auth, headers, health, security_log, account_names, accounts, advisor, app_projects, backup, branch, browser_link, changes, chat_manager, claude_live, compact_advice, downloads, filer, gallery, guests, handover, links, listen, machines_api, media, ollama_manager, pictures, prefs, push, putaway, raad, ram_guard, reserve, reserve_api, reset_plan, rooms, rooms_api, search, since, slim, speech, spoerg, sprog, static_cache, styring, tailscale_manager, usb_link, vms, voice_worker, waiting, watch, welcome, working
 from app.companion_manager import (
     close_logged_out,
     handle_companion_message,
@@ -1157,7 +1157,7 @@ def api_chats_queue_move(chat_id: str, message_id: str, body: MoveBody, _user: s
 
 
 @app.get("/api/chats/{chat_id}")
-async def api_chats_get(chat_id: str, request: Request, have: str = "", following: bool = False, _user: str = Depends(get_current_user)):
+async def api_chats_get(chat_id: str, request: Request, have: str = "", following: bool = False, light: bool = False, _user: str = Depends(get_current_user)):
     try:
         chat = await asyncio.to_thread(load_chat, chat_id)
     except ValueError as exc:
@@ -1218,7 +1218,11 @@ async def api_chats_get(chat_id: str, request: Request, have: str = "", followin
     # Har siden allerede samtalen, sendes den ikke igen. Der spørges hvert halvandet sekund.
     asks = spoerg.view(chat_id)
     quiet = active or asks or guests.current(request) or chat_id in claude_live.at_work()
-    return {"chat": None if have and have == sig else chat, "sig": sig, "active_run": active, "asks": asks, "tip": None if quiet else compact_advice.for_chat(chat, time.time())}
+    if have and have == sig:
+        chat_out = None
+    else:
+        chat_out = await asyncio.to_thread(slim.light, chat) if light else chat
+    return {"chat": chat_out, "sig": sig, "active_run": active, "asks": asks, "tip": None if quiet else compact_advice.for_chat(chat, time.time())}
 
 
 @app.post("/api/chats/{chat_id}/compact-no")

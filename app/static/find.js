@@ -109,6 +109,8 @@
     const i = hit.message_id ? all.findIndex((m) => m.id === hit.message_id) : hit.message_index;
     const msg = all[i];
     if (!msg) return;
+    // Træffet kan stå i en udskrift, som endnu ikke er hentet.
+    if (msg.light) { window.__full().then((ok) => { if (ok && !msg.light) jump(hit); }).catch(() => {}); return; }
     const locate = () => [...list.children].find((r) => contains(r.__row, msg));
     if (!locate()) {
       const of = msg.alt_of || all.slice(0, i + 1).findLast((m) => m.role === 'user' && !m.alt_of)?.id;
@@ -136,6 +138,7 @@
   }
 
   function search() {
+    if (input.value.trim()) window.__full().then((ok) => { if (ok) search(); }).catch(() => {}); // udskrifterne skal også kunne findes
     if (input.value.trim() && box.querySelector('.older-btn')) window.__showOlder();
     found = scan();
     // Begynd med det nederste træf, man kan se, eller det nærmeste ovenover.
