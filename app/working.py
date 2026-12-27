@@ -174,7 +174,7 @@ def _tail(sid: str, config: str) -> dict[str, Any]:
         used = next((b for b in blocks if b.get("type") == "tool_use" and str(b.get("id")) not in done), None)
         if used and "say" not in out:
             step = flow.step(str(used.get("name")), used.get("input"))
-            out["step"] = {"kind": step["kind"], "label": step["label"]}
+            out["step"] = {"kind": step["kind"], "label": flow.words(step)}
         out.setdefault("say", "Skriver" if any(b.get("type") == "text" for b in blocks) else "Tænker")
         if message.get("model"):
             out["model"] = message["model"]

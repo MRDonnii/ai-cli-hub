@@ -6,6 +6,8 @@ import re
 import time
 from typing import Any
 
+from app import explain
+
 LABEL = 140
 DETAIL = 400
 OUT = 1500
@@ -39,7 +41,7 @@ def _base(path: Any) -> str:
     return str(path or "").rstrip("/").rsplit("/", 1)[-1]
 
 
-def _tool_name(name: str) -> str:
+def tool_name(name: str) -> str:
     """mcp__home-assistant__ha_get_state -> home assistant: get state"""
     parts = [p for p in name.split("__") if p and p != "mcp"]
     words = [re.sub(r"[_-]+", " ", p).strip() for p in parts]
@@ -52,18 +54,27 @@ def kind_of(name: str) -> str:
 
 def step(name: str, given: Any = None) -> dict[str, Any]:
     """Ét arbejdstrin med en tekst, man kan læse."""
+    if name == "call_mcp_tool" and isinstance(given, dict) and given.get("ToolName"):  # Geminis måde at bruge et andet programs værktøj på
+        name, given = f"mcp__{given.get('ServerName') or ''}__{given['ToolName']}", given.get("Arguments") or {}
     name = name.removeprefix("mcp__rum__")  # værktøjerne i en gæsts lukkede rum er de samme som de almindelige
     d = dict(given) if isinstance(given, dict) else {}
     for key in list(d):  # Gemini skriver navnene med stort
         d.setdefault({"Path": "path", "Pattern": "pattern", "Description": "description", "SearchPath": "path"}.get(key, key), d[key])
     kind = kind_of(name)
     label, detail = "", ""
+    own: dict[str, Any] = {}  # hubbens egen sætning, når AI'en ikke selv har beskrevet trinnet
     path = d.get("file_path") or d.get("path") or d.get("notebook_path") or d.get("AbsolutePath") or d.get("TargetFile")
     if kind == "command":
         detail = d.get("command") or d.get("CommandLine") or ""
-        label = d.get("description") or detail
+        label = d.get("description") or d.get("toolSummary") or ""
+        if not label:
+            own = explain.command(detail or (given if isinstance(given, str) else ""))
+            label = own.get("label") or detail
     elif kind in ("read", "edit"):
         label, detail = _base(path), str(path or "")
+    elif name.lower() == "toolsearch":
+        own = {**explain.tool(name, {}), "about": ""}
+        label, detail = own["label"], str(d.get("query") or "")
     elif kind == "search":
         label = d.get("pattern") or d.get("query") or d.get("Query") or _base(path)
         detail = " i ".join(str(x) for x in (label, path) if x)
@@ -83,17 +94,26 @@ def step(name: str, given: Any = None) -> dict[str, Any]:
         d = {}
         given = None
     elif kind == "tool":
-        label = _tool_name(name)
+        own = explain.tool(name, d)
+        label = own.get("label") or tool_name(name)
         detail = json.dumps(d, ensure_ascii=False) if d else ""
     if not d and given and not isinstance(given, dict) and str(given) != name and kind != "tool":
-        label = detail = str(given)
+        detail = str(given)
+        label = own.get("label") or detail
     elif not d and given and str(given) != name:
         detail = str(given)
     return {
         "kind": kind,
         "label": _one_line(label, LABEL) or _GENERIC[kind],
         "detail": str(detail)[:DETAIL] if kind == "plan" else _one_line(detail, DETAIL),
+        **({"plain": True} if own.get("plain") else {}),
+        **({"about": own["about"]} if own.get("about") else {}),
     }
+
+
+def words(item: dict[str, Any]) -> str:
+    """Trinnet som én linje, til lister og beskeder."""
+    return f"{item['label']}: {item['about']}" if item.get("about") else item["label"]
 
 
 def result_text(content: Any) -> str:
@@ -147,6 +167,8 @@ class Flow:
         now = time.time()
         if key and key in self._where:
             at, item = self._where[key]
+            item.pop("plain", None)
+            item.pop("about", None)
             item.update(step(name, given))
             self._newest = item
             return at
@@ -166,6 +188,14 @@ class Flow:
         if key:
             self._where[key] = (at, item)
         return at
+
+    def describe(self, key: str, said: str) -> None:
+        """AI'ens egen forklaring på et trin, når den kommer et andet sted fra end selve trinnet."""
+        if said and key in self._where:
+            item = self._where[key][1]
+            item["label"] = _one_line(said, LABEL)
+            item.pop("plain", None)
+            item.pop("about", None)
 
     def end(self, key: str, out: Any = None, bad: bool = False, told: dict[str, Any] | None = None) -> int | None:
         """told er spørgsmål og svar. Så siger de det hele, og værktøjets egen tekst er kun til Claude."""
@@ -190,7 +220,7 @@ class Flow:
         at, item = self._where[key]
         self._newest = item
         item["sub"] = item.get("sub", 0) + 1
-        item["now"] = step(name, given)["label"]
+        item["now"] = words(step(name, given))
         return at
 
     def news(self, at: int) -> dict[str, Any] | None:
@@ -221,7 +251,7 @@ class Flow:
         for part in reversed(self.parts):
             for item in reversed(part.get("steps", ())):
                 if not item.get("done"):
-                    return item.get("now") or item["label"]
+                    return item.get("now") or words(item)
         return ""
 
     def saved(self) -> list[dict[str, Any]]:

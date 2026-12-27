@@ -1174,7 +1174,7 @@ async def api_chats_get(chat_id: str, request: Request, have: str = "", followin
         open_step = next((s for s in reversed(msgs[-1].get("work") or [] if msgs else []) if not s.get("done")), None)
         active = {
             "provider": chat.get("provider", ""), "model": chat.get("model", ""), "mode": chat.get("mode", "auto"), "external": True,
-            "started_at": asked.get("created_at") or time.time(), "status": open_step["label"] if open_step else "Tænker...",
+            "started_at": asked.get("created_at") or time.time(), "status": flow.words(open_step) if open_step else "Tænker...",
             "thinking": "", "phases": [], "tasks": [], "parts": [], "partial_text": "",
         }
     if not active and chat.get("source_path"):

@@ -17,7 +17,7 @@ from typing import Any, AsyncGenerator, Callable
 
 from app import media, usage_manager
 from app import changes as file_changes
-from app import account_names, accounts, afvist, branch, claude_live, compact_advice, filer, flow, handover, ollama_manager, plain_text, programs, push, ram_guard, smart, spar, speech, spoerg, sprog, usage_manager
+from app import account_names, accounts, afvist, agy_helpers, branch, claude_live, compact_advice, filer, flow, handover, ollama_manager, plain_text, programs, push, ram_guard, smart, spar, speech, spoerg, sprog, usage_manager
 from app.context_use import ContextUse
 from app.helpers import Helpers
 from app.ollama_chat import OllamaError
@@ -1093,7 +1093,7 @@ def run_doing(run: dict[str, Any]) -> str:
     for part in reversed(run.get("parts") or []):
         for step in reversed(part.get("steps") or []):
             if not step.get("done"):
-                return step.get("now") or step["label"]
+                return step.get("now") or flow.words(step)
     return str(run.get("status") or "")
 
 
@@ -2212,6 +2212,8 @@ async def stream_chat_turn(
             can_control = "\n\n".join(t for t in (can_control, media.HELPERS) if t)
         elif media.HELPERS in str(chat.get("told_control")):
             can_control = "\n\n".join(t for t in (can_control, media.HELPERS_OFF) if t)
+    if not is_chat and not merging and hub_command != "compact" and (way := media.DESCRIBE.get(accounts.family(active_provider))):
+        can_control = "\n\n".join(t for t in (can_control, way) if t)
     told_control = f"{active_provider}:{can_control}"
     if can_control and (switched_provider or not existing_session_id or chat.get("told_control") != told_control):
         final_prompt += plain_text.note(can_control)
@@ -3194,7 +3196,11 @@ async def stream_chat_turn(
                                     _add_tool(titem)
                                     icon, cat_label, st_txt = _classify_tool_step(stype, detail)
                                     _push_run_task(detail or cat_label, st_txt, icon=icon, name=stype, detail=detail[:140])
-                                    _show_part(story.begin(agy_step, tool, info.get("parameters") or detail))
+                                    at = story.begin(agy_step, tool, info.get("parameters") or detail)
+                                    # Geminis egen forklaring på en kommando er ikke med her, kun i dens egen fil
+                                    if tool == "run_command":
+                                        story.describe(agy_step, await asyncio.to_thread(agy_helpers.said, active_provider, new_session_id, (info.get("parameters") or {}).get("CommandLine")))
+                                    _show_part(at)
                                     _broadcast({"type": "tool", "tool": titem})
                                 elif sstate in ("DONE", "COMPLETED", "ERROR", "FAILED"):
                                     _finish_open_steps()

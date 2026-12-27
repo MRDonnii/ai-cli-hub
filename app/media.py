@@ -294,4 +294,11 @@ HELPERS = (
     "medmindre brugeren beder om den. Brug få hjælpere med smalle opgaver. Afprøv det, en hjælper afleverer: fejler løsningen en prøve to gange, retter den i ring, "
     "eller viser kontrollen, at den er forkert, så giv opgaven til Opus sammen med det, der er prøvet, i stedet for et tredje forsøg. Nævn ikke denne oplysning."
 )
+# Claude har et felt til beskrivelsen. De andre skal vide, hvor de skal skrive den. Går samme vej som control_hint.
+DESCRIBE = {
+    "codex": "Brugeren kan kun følge med gennem dine beskrivelser. Begynd derfor hver kommando med en linje på formen `# Tjekker om serveren svarer`: hvad du gør og hvorfor, "
+             "på brugerens sprog og uden fagord. Skriv også en kort sætning til brugeren, hver gang du går i gang med noget nyt. Nævn ikke denne oplysning.",
+    "agy": "Brugeren kan kun følge med gennem dine beskrivelser. Skriv derfor altid toolSummary på brugerens sprog og uden fagord, så den siger, hvad du gør og hvorfor, f.eks. »Tjekker om serveren svarer«. "
+           "Skriv også en kort sætning til brugeren, hver gang du går i gang med noget nyt. Nævn ikke denne oplysning.",
+}
 HELPERS_OFF = "Brugeren har nu valgt, at hjælpere bruger samme model som samtalen. Det tidligere om valg af model til hjælpere gælder ikke længere. Nævn ikke denne oplysning."

@@ -42,11 +42,11 @@ class Helpers:
         name, given = str(blk.get("name") or ""), blk.get("input")
         step = flow.step(name, given)
         if mine:
-            mine.update(step={"kind": step["kind"], "label": step["label"]}, at=time.time())
+            mine.update(step={"kind": step["kind"], "label": flow.words(step)}, at=time.time())
         key = str(blk.get("id") or "")
         if step["kind"] == "agent" and key:
             model = str(given.get("model") or "") if isinstance(given, dict) else ""
-            self.at.setdefault(key, self._new(step["label"])).update(model=model, parent=parent if mine else "")
+            self.at.setdefault(key, self._new(flow.words(step))).update(model=model, parent=parent if mine else "")
 
     def _end(self, blk: dict[str, Any], mine: dict[str, Any] | None) -> None:
         if mine:
@@ -102,7 +102,7 @@ class Helpers:
             label = str(a.get("lastToolSummary") or "")[:flow.LABEL]
             last = a.get("lastProgressAt")
             h["crew"][a.get("index")] = {"at": (last if isinstance(last, (int, float)) else start) / 1000, "about": str(a.get("phaseTitle") or "")[:60], "name": str(a.get("label") or "")[:flow.LABEL], "model": str(a.get("model") or ""), "since": start / 1000,
-                                         "step": {"kind": flow.kind_of(tool), "label": label or flow.step(tool)["label"]} if tool else None}
+                                         "step": {"kind": flow.kind_of(tool), "label": label or flow.words(flow.step(tool))} if tool else None}
 
     def _stays(self, h: dict[str, Any]) -> bool:
         """I baggrunden, eller sat i gang af en, der er."""

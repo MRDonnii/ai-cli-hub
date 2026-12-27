@@ -211,9 +211,14 @@ def _wants(tool: str, given: dict[str, Any], req: dict[str, Any]) -> dict[str, A
     said = str(req.get("description") or given.get("description") or "")
     changes, scope = _always(tool, given, req)
     return {
-        "title": _WANTS.get(kind) or f"bruge {step['label']}", "tool": kind, "said": said[:300] if said != text else "", "detail": _shown(text),
+        "title": _WANTS.get(kind) or f"bruge {flow.tool_name(tool)}", "tool": kind, "said": said[:300] if said != text else "", "detail": _shown(text),
         "always": _shown(scope, 4000), "_always": changes,
     }
+
+
+def _named(tool: str) -> str:
+    """Det, der siges ja til, skal hedde præcis det, det er."""
+    return flow.tool_name(tool) if flow.kind_of(tool) == "tool" else flow.step(tool, {})["label"]
 
 
 def _always(tool: str, given: dict[str, Any], req: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
@@ -225,7 +230,7 @@ def _always(tool: str, given: dict[str, Any], req: dict[str, Any]) -> tuple[list
     if not rules:
         rule = {"toolName": tool, **({"ruleContent": str(given["command"])} if given.get("command") else {})}
         rules = [{"type": "addRules", "rules": [rule], "behavior": "allow", "destination": "session"}]
-    names = [str(r.get("ruleContent") or flow.step(str(r.get("toolName")), {})["label"]) for s in rules for r in s.get("rules") or [] if isinstance(r, dict)]
+    names = [str(r.get("ruleContent") or _named(str(r.get("toolName")))) for s in rules for r in s.get("rules") or [] if isinstance(r, dict)]
     return [*rules, *(s for s in offered if s.get("type") == "addDirectories")], ", ".join(names)
 
 

@@ -1096,13 +1096,14 @@
     $('chat-main')?.classList.remove('chat-is-empty');
     // En meget lang samtale tegnes ikke på én gang. De ældre hentes frem med knappen øverst.
     // En anden samtale tegnes først med de nyeste (FIRST), så skiftet er hurtigt. Resten op til PAGE kommer lidt efter.
-    if (older.chat !== chatState.activeChatId) { Object.assign(older, { chat: chatState.activeChatId, shown: FIRST }); fillOlder(older.chat); }
+    if (older.chat !== chatState.activeChatId) { Object.assign(older, { chat: chatState.activeChatId, shown: FIRST, hidden: null }); fillOlder(older.chat); }
     const rows = window.__story.rows(chatState.activeChat?.messages || [], {
       run: activeRun, queue: waiting, info: providerInfo, cwd: chatState.chats.find((c) => c.id === chatState.activeChatId)?.cwd || '', surface: chatState.activeChat?.surface, resume: chatState.activeChat?.resume,
-      limit: older.shown, target,
+      limit: older.shown, keep: older.hidden, target,
     });
     older.shown = rows.shown;
     const hidden = rows.hidden;
+    older.hidden = chatState.activeChat?.messages?.length ? hidden : null; // er beskederne ikke hentet endnu, siger tallet ikke noget
     const ask = window.__spoerg?.row(chatState.activeChatId);
     if (ask) rows.splice(rows.findIndex((r) => r.q) < 0 ? rows.length : rows.findIndex((r) => r.q), 0, ask);
     const crew = window.__agenter?.row();
@@ -1118,7 +1119,7 @@
     window.__kortned?.fill();
   }
   const PAGE = 200, FIRST = 24, STEP = 60;
-  const older = { chat: null, shown: PAGE, filling: 0 };
+  const older = { chat: null, shown: PAGE, hidden: null, filling: 0 }; // hidden: så mange er gemt væk. Kun et tryk eller rulning ændrer det
   // Tegner de ældre beskeder frem i små bidder, efter menuen er lukket. Mens fingeren er på skærmen, venter det (renderMessages).
   // Telefonen tegner kun et par skærme frem, så et skift er hurtigt. Resten kommer, når man ruller op mod det ældste.
   const farFromTop = (box) => onPhone() && box.scrollTop > box.clientHeight * 1.5;
@@ -1131,7 +1132,7 @@
       if (box?.querySelector('.older-btn')) {
         if (farFromTop(box)) return;
         const atEnd = window.__story.sticks();
-        older.shown = Math.min(PAGE, older.shown + STEP);
+        older.shown = Math.min(PAGE, older.shown + STEP); older.hidden = null;
         renderMessages();
         if (atEnd && window.__story.still()) window.__story.toEnd(); // indholdet kom ovenover, så bunden bliver stående
         if (older.shown < PAGE) older.filling = setTimeout(step, 120);
@@ -1143,12 +1144,12 @@
     if (onPhone() && older.shown < PAGE && !farFromTop(e.currentTarget)) fillOlder(chatState.activeChatId, 60);
   }, { passive: true });
   window.__showOlder = (target) => {
-    if (!target) older.shown = Infinity;
+    if (!target) { older.shown = Infinity; older.hidden = null; }
     renderMessages(target);
   };
   document.addEventListener('click', (e) => {
     if (!e.target.closest?.('.older-btn')) return;
-    older.shown += PAGE;
+    older.shown += PAGE; older.hidden = null;
     renderMessages();
   });
   window.__repaint = () => { syncComposerControls(); renderMessages(); };

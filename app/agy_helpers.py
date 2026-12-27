@@ -18,6 +18,7 @@ MOST = 24
 MAX_DEPTH = 3
 CACHE_MAX = 250
 RECENT_STEPS = 3
+TAIL = 262_144  # så langt tilbage i filen ledes der efter en forklaring
 SLACK_S = 5  # filen kan være skrevet lige inden, hubben noterede, at svaret var begyndt
 
 _lock = threading.Lock()
@@ -40,12 +41,33 @@ def _plain(value: Any) -> Any:
 
 def _step(call: dict[str, Any]) -> dict[str, Any]:
     args = {k: _plain(v) for k, v in (call.get("args") or {}).items()}
-    name = str(call.get("name") or "")
-    if name == "call_mcp_tool":
-        name, args = f"mcp__{args.get('ServerName') or ''}__{args.get('ToolName') or ''}", args.get("Arguments")
-    step = flow.step(name, args)
-    said = str(args.get("toolSummary") or "") if isinstance(args, dict) else ""
-    return {"kind": step["kind"], "label": said[:flow.LABEL] or step["label"]}
+    step = flow.step(str(call.get("name") or ""), args)
+    said = str(args.get("toolSummary") or "")
+    return {"kind": step["kind"], "label": said[:flow.LABEL] or flow.words(step)}
+
+
+def said(provider: str, session: str, command: Any) -> str:
+    """Geminis egen forklaring på den kommando, den lige er gået i gang med. Den nyeste med samme kommando gælder."""
+    if not command or not re.fullmatch(r"[\w-]{6,64}", session or ""):
+        return ""
+    try:
+        with (_brain(provider) / session / ".system_generated" / "logs" / "transcript.jsonl").open("rb") as f:
+            f.seek(max(0, f.seek(0, 2) - TAIL))
+            lines = f.read().splitlines()
+    except OSError:
+        return ""
+    for line in reversed(lines):
+        if b"toolSummary" not in line:
+            continue
+        try:
+            calls = json.loads(line).get("tool_calls") or []
+        except (ValueError, AttributeError):  # den første linje er skåret over, og den sidste kan være halvt skrevet
+            continue
+        for call in reversed(calls):
+            args = {k: _plain(v) for k, v in (call.get("args") or {}).items()} if isinstance(call, dict) else {}
+            if str(args.get("CommandLine") or "").strip() == str(command).strip():
+                return " ".join(str(args.get("toolSummary") or "").split())[:flow.LABEL]
+    return ""
 
 
 def _plan(calls: list[dict[str, Any]]) -> str:

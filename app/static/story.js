@@ -59,8 +59,10 @@
     return out;
   }
   const generic = (s) => /^(Kører en|Læser en|Retter en|Sætter en|Opdaterer planen|Har et|Bruger et|Søger$|Søger på nettet$)/.test(s.label);
-  const now = (s) => (s.now ? `${s.label}: ${s.now}` : generic(s) ? s.label : (NOW[s.kind] || NOW.tool)(s));
-  const past = (s) => (generic(s) ? s.label.replace(/^Kører/, 'Kørte').replace(/^Læser/, 'Læste').replace(/^Retter/, 'Rettede').replace(/^Sætter/, 'Satte').replace(/^Opdaterer/, 'Opdaterede').replace(/^Bruger/, 'Brugte').replace(/^Søger/, 'Søgte')
+  // Hubbens egen sætning om et trin. Den kan oversættes, men navnet bagefter bliver, som det er.
+  const plain = (s) => (s.about ? `${window.__t(s.label)}: ${window.__raa(s.about)}` : s.label);
+  const now = (s) => (s.now ? `${s.label}: ${s.now}` : s.plain ? plain(s) : generic(s) ? s.label : (NOW[s.kind] || NOW.tool)(s));
+  const past = (s) => (s.plain ? plain(s) : generic(s) ? s.label.replace(/^Kører/, 'Kørte').replace(/^Læser/, 'Læste').replace(/^Retter/, 'Rettede').replace(/^Sætter/, 'Satte').replace(/^Opdaterer/, 'Opdaterede').replace(/^Bruger/, 'Brugte').replace(/^Søger/, 'Søgte')
     : (PAST[s.kind] || PAST.tool)(1, s));
 
   function summary(steps, cut = 0) {
@@ -81,10 +83,11 @@
   function stepHtml(s, key, live) {
     const running = live && !s.done;
     const detail = s.detail && s.detail !== s.label ? String(s.detail) : '';
-    const long = detail.length > 60 || detail.includes('\n');
+    const raw = s.plain && detail.startsWith('{'); // værktøjets egne felter. De kan foldes ud
+    const long = raw || detail.length > 60 || detail.includes('\n');
     const hasBody = long || Boolean(s.out);
     const meta = s.sub ? `${s.sub} trin` : s.ms >= 1000 ? time(s.ms) : '';
-    const row = `<span class="wk-ic">${svg(ICON[s.kind] || ICON.tool)}</span><span class="wk-txt">${esc(running ? now(s) : past(s))}${detail ? `<span class="wk-sub">${esc(detail.split('\n')[0])}</span>` : ''}</span>`
+    const row = `<span class="wk-ic">${svg(ICON[s.kind] || ICON.tool)}</span><span class="wk-txt">${esc(running ? now(s) : past(s))}${detail && !raw ? `<span class="wk-sub">${esc(detail.split('\n')[0])}</span>` : ''}</span>`
       + `<span class="wk-meta">${meta}</span>${running ? '' : s.bad ? '<span class="wk-bad">fejlede</span>' : `<span class="wk-ok">${DONE}</span>`}`;
     if (!hasBody) return `<div class="wk-step${running ? ' run' : ''}" data-k="${esc(key)}">${row}</div>`;
     const bodyHtml = () => `<div class="wk-body">${long ? `<pre class="wk-in">${esc(detail)}</pre>` : ''}${s.out ? `<pre class="wk-out${s.bad ? ' bad' : ''}">${esc(s.out)}</pre>` : ''}</div>`;
@@ -256,7 +259,7 @@
   const keyOf = (m, i) => (m.role === 'user' ? `u${m.mid || m.id || i}` : `a${m.id || i}`);
 
   // Samtalen som rækker. Kun de rækker, der er ændret, tegnes igen, så åbne trin, billeder og markeret tekst får lov at blive.
-  function rows(all, { run, queue, info, cwd, surface, resume, limit, target } = {}) {
+  function rows(all, { run, queue, info, cwd, surface, resume, limit, keep, target } = {}) {
     const acts = window.__actions;
     // Er der flere svar på et spørgsmål, er kun det valgte med her. Et svar, der er på vej, kan stå midt i samtalen.
     const messages = acts?.path(all, run) || all;
@@ -290,7 +293,9 @@
     });
 
     const total = (hasOrigin ? 1 : 0) + groups.length + qCount;
-    let shownLimit = limit == null ? total : limit;
+    // keep er det antal ældre, der allerede er gemt væk. Kommer der nyt til forneden, må der ikke forsvinde noget foroven:
+    // så bliver samtalen pludselig kortere, og en iPhone viser en tom skærm, til man ruller.
+    let shownLimit = limit == null ? total : keep == null ? limit : Math.max(Math.min(limit, 24), total - keep);
     if (target) {
       const gIdx = groups.findIndex((g) => {
         if (g.kind === 'user') return g.m === target || (target.id && g.m?.id === target.id);
@@ -668,7 +673,12 @@
   }, { passive: true });
   for (const ev of ['touchend', 'touchcancel']) box.addEventListener(ev, lifted, { passive: true });
   document.addEventListener('visibilitychange', () => { if (document.hidden && moving()) settled(); });
-  new ResizeObserver(() => { if (stick) { note(); follow(); } }).observe(box);
+  let tall = 0;
+  new ResizeObserver(() => {
+    if (stick) { note(); follow(); }
+    if (Math.abs(box.clientHeight - tall) > 100) wake(); // tastaturet
+    tall = box.clientHeight;
+  }).observe(box);
 
   // Ændrer noget højde, fordi man trykkede på det, bliver toppen af det stående. Med show kommer toppen frem, hvis den er rullet forbi.
   function steady(el, change, show) {
@@ -723,7 +733,31 @@
     if (back) back(); else follow();
   }
 
+  // En iPhone kan blive ved med at vise et sted, der ikke er der mere, når samtalen bliver kortere, eller tastaturet lukker.
+  // Den tegner først igen, når der bliver rullet. Derfor rulles der et enkelt punkt frem og tilbage.
+  const finger = matchMedia('(pointer:coarse)');
+  let waking = 0;
+  function wake() {
+    if (!finger.matches || waking) return;
+    waking = requestAnimationFrame(() => {
+      const top = box.scrollTop;
+      if (moving() || top < 2) { waking = 0; return; }
+      box.scrollTop = top - 1;
+      note();
+      waking = requestAnimationFrame(() => {
+        waking = 0;
+        if (moving()) return;
+        if (stick) toEnd(); else { box.scrollTop = top; note(); }
+      });
+    });
+  }
+
   function paint(list) {
+    const before = box.scrollHeight;
+    paintRows(list);
+    if (box.scrollHeight < before - 1) wake();
+  }
+  function paintRows(list) {
     const still = stick ? null : hold();
     const have = new Map([...box.children].filter((n) => n.dataset?.key).map((n) => [n.dataset.key, n]));
     // Er svaret lige blevet færdigt, bliver rækken, det blev skrevet i, til det færdige svar.
