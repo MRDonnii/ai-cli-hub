@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import os
 import re
 import shlex
@@ -82,7 +83,7 @@ def _discover_services() -> list[dict[str, Any]]:
             raw_name = env_data.get("RC_NAME", env_file.stem)
             rc_name = f"{raw_name} · AI CLI Hub" if "AI CLI Hub" not in raw_name else raw_name
             sid = env_file.stem
-            hub_account = "claude-secondary" if rc_account == "secondary" else "claude-primary"
+            hub_account = f"claude-{rc_account}" if accounts.get(f"claude-{rc_account}") else "claude-primary"
             if (accounts.get(hub_account) or {}).get("removed"):
                 continue
             cmd = spar.export(hub_account) + accounts.shell(hub_account, (
@@ -142,15 +143,28 @@ KEEP_LOG_BYTES = 1_000_000
 def trim_logs() -> None:
     """Holder tjenesternes logs små. Remote Control tegner skærmen løbende og fylder ellers flere GB om måneden."""
     for path in LOG_DIR.glob("*.log"):
+        lock_path = path.with_name(f"{path.name}.trim.lock")
         try:
             if path.stat().st_size <= MAX_LOG_BYTES:
                 continue
-            with path.open("r+b") as f:
-                f.seek(-KEEP_LOG_BYTES, os.SEEK_END)
-                tail = f.read()
-                f.seek(0)
-                f.write(tail)
-                f.truncate(len(tail))
+            with open(lock_path, "a") as lock_fh:
+                fcntl.flock(lock_fh, fcntl.LOCK_EX)
+                with path.open("r+b") as f:
+                    f.seek(0, os.SEEK_END)
+                    size = f.tell()
+                    if size <= MAX_LOG_BYTES:
+                        continue
+                    f.seek(size - KEEP_LOG_BYTES, os.SEEK_SET)
+                    tail = f.read()
+                    end = f.tell()
+                    f.seek(0)
+                    f.write(tail)
+                    # Det, pipe-pane har skrevet imens, flyttes med, før filen kortes af.
+                    f.seek(end)
+                    extra = f.read()
+                    f.seek(len(tail))
+                    f.write(extra)
+                    f.truncate(len(tail) + len(extra))
         except OSError:
             continue
 
@@ -412,6 +426,91 @@ def restart_running_services() -> dict[str, Any]:
     return {"restarted": restarted, "failed": failed}
 
 
+def _has_live_children(pids: list[int]) -> bool:
+    """True hvis en af processerne har levende underprocesser (aktivt agentarbejde)."""
+    if not pids:
+        return False
+    parent_set = set(pids)
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            parts = stat.read_text(errors="replace").rsplit(")", 1)[1].split()
+            state, ppid = parts[0], int(parts[1])
+            if ppid in parent_set and state != "Z":
+                return True
+        except (OSError, IndexError, ValueError):
+            continue
+    return False
+
+
+def _service_busy(svc: dict[str, Any]) -> bool:
+    """True hvis RC-tjenesten har aktivt arbejde eller venter på brugersvar."""
+    if svc.get("connection") == "waiting":
+        return True
+    tmux_name = f"{RC_PREFIX}{svc['id']}"
+    pids = _agent_pids(tmux_name)
+    return _has_live_children(pids)
+
+
+def restart_idle_services() -> dict[str, Any]:
+    """Genstarter kun kørende Claude-sessioner, hvor intet arbejder. Antigravity kører uden for tmux, så den kan ikke ses og røres ikke."""
+    with _lock:
+        if _done():
+            raise RuntimeError("Hubben er ved at skifte version. Prøv igen.")
+        idle: list[dict[str, Any]] = []
+        skipped: list[str] = []
+        for svc in list_rc_services():
+            if svc["running"] and svc["installed"] and svc["kind"] == "claude-rc":
+                if _service_busy(svc):
+                    skipped.append(svc["name"])
+                else:
+                    idle.append(svc)
+        if idle:
+            with ThreadPoolExecutor(max_workers=len(idle)) as pool:
+                list(pool.map(lambda s: _stop_session(f"{RC_PREFIX}{s['id']}"), idle))
+        restarted: list[str] = []
+        failed: list[str] = []
+        for svc in idle:
+            try:
+                _start_rc_service(svc["id"])
+                restarted.append(svc["name"])
+            except Exception as exc:
+                failed.append(f"{svc['name']}: {exc}")
+    return {"restarted": restarted, "failed": failed, "skipped": skipped}
+
+
+def health_summary() -> dict[str, Any]:
+    """Sammendrag af RC-tjenester, fejltællere og ventende sessioner til driftshelbred."""
+    try:
+        services = list_rc_services()
+    except Exception as exc:
+        return {
+            "total": 0,
+            "running": 0,
+            "autostart": 0,
+            "waiting": [],
+            "lost": [],
+            "errors": [],
+            "fails": {k: dict(v) for k, v in _fails.items()},
+            "error": str(exc),
+        }
+    waiting = [s["id"] for s in services if s.get("connection") == "waiting"]
+    lost = [s["id"] for s in services if s.get("connection") == "lost"]
+    errors = [
+        {"id": s["id"], "name": s["name"], "error": s["error"], "attempts": s["attempts"]}
+        for s in services
+        if s.get("error")
+    ]
+    return {
+        "total": len(services),
+        "running": sum(1 for s in services if s.get("running")),
+        "autostart": sum(1 for s in services if s.get("autostart")),
+        "waiting": waiting,
+        "lost": lost,
+        "errors": errors,
+        "fails": {k: dict(v) for k, v in _fails.items()},
+    }
+
+
 def set_rc_autostart(service_id: str, enabled: bool) -> dict[str, Any]:
     if enabled:
         # Slår man autostart til, skal agenten også starte, selv om man tidligere har stoppet den.
@@ -559,6 +658,8 @@ def shutdown_rc_services() -> None:
     """Lukker hubbens egne agenter pænt samtidig, når hubben selv lukkes. Autostart ændres ikke."""
     _shutdown.set()
     with _lock:
+        if shutil.which("agy"):
+            _agy_stop()
         names = _own_sessions()
         if names:
             with ThreadPoolExecutor(max_workers=len(names)) as pool:

@@ -7,6 +7,7 @@ Vagten og udgaven taler sammen med JSON-linjer over et socketpar:
 """
 from __future__ import annotations
 
+import hashlib
 import http.client
 import json
 import os
@@ -57,6 +58,13 @@ def base_of(slot: Path) -> int:
         return int((slot / "BASE").read_text().strip())
     except (OSError, ValueError):
         return 0
+
+
+def _supervisor_hash() -> str:
+    try:
+        return hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:12]
+    except OSError:
+        return ""
 
 
 def get(address, path: str, timeout: float = 5) -> tuple[int, bytes]:
@@ -138,7 +146,8 @@ class App:
         mine, theirs = socket.socketpair()
         env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(slot), *([str(slot / "deps")] if (slot / "deps").is_dir() else [])]),
                "PYTHONDONTWRITEBYTECODE": "1", "AI_HUB_CONTROL_FD": str(theirs.fileno()), "AI_HUB_LISTEN_FD": str(listen.fileno()),
-               "AI_HUB_PRIVATE_SOCKET": str(self.private), "AI_HUB_FIRST_START": "1" if first else "0"}
+               "AI_HUB_PRIVATE_SOCKET": str(self.private), "AI_HUB_FIRST_START": "1" if first else "0",
+               "AI_HUB_SUPERVISOR_HASH": _supervisor_hash(), "AI_HUB_BASE_VERSION": str(base_of(IMAGE))}
         # Egen session: et signal til vagten rammer ikke udgaven, før vagten selv siger til.
         self.proc = subprocess.Popen([str(IMAGE / "venv/bin/python"), "-P", "-m", "app.serve"], cwd=str(slot), env=env,
                                      pass_fds=(theirs.fileno(), listen.fileno()), stdin=subprocess.DEVNULL, start_new_session=True)
@@ -370,7 +379,8 @@ class Supervisor:
                 log(f"{old.version} {'svarer ikke længere' if misses == 5 else 'blev ikke færdig i tide'}. Den lukkes, og dens svar fortsætter.")
                 if misses == 5:
                     old.proc.kill()
-                old.send("stop")  # den gemmer det halve svar først
+                else:
+                    old.send("stop")  # den gemmer det halve svar først
                 old.end(STOP_S)
         old.proc.wait()
         old.end(1)

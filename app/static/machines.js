@@ -439,6 +439,7 @@
           made && !v.busy && (on ? row({ icon: 'power', title: 'Sluk', arrow: false, run: () => act(v, 'stop') }) : row({ icon: 'play', title: 'Start', arrow: false, run: () => act(v, 'start') })),
           made && !v.busy && on && row({ icon: 'refresh', title: 'Genstart', arrow: false, run: () => act(v, 'restart') }),
           made && row({ icon: 'key', title: 'Vis login', run: () => showLogin(v, title) }),
+          made && !v.inside && row({ icon: 'box', title: 'USB-stik', run: () => window.__usb.open(vmUrl(v), title, on) }),
         ].filter(Boolean), facts),
         made && group('', [row({ icon: 'clock', title: 'Slukker selv', value: v.idle ? `Efter ${idleText(v.idle)}` : 'Aldrig', run: () => editIdle(v) })],
           v.idle ? `Den tænder, når du eller en agent skal bruge den, og slukker selv, når den ikke har været brugt i ${idleText(v.idle)}.` : 'Den tænder, når du eller en agent skal bruge den. Du skal selv slukke den igen.'),

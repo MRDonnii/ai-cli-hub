@@ -280,7 +280,7 @@
     const pinRow = btn('sh-row', 'Fastgør', null, () => window.__pages.pin(st.activeChatId, !live()?.pinned));
     const awayRow = btn('sh-row', 'Arkivér', null, () => window.__away.toggle(live() || st.activeChat));
     moreMenu.append(btn('sh-row', 'Find i samtalen', null, () => window.__find.open()), pinRow, btn('sh-row', 'Flyt til projekt', null, () => window.__pages.moveMenu(under(moreBtn), st.activeChat)), el('hr', ''),
-      asRow('chat-quota-btn', 'Forbrug lige nu'), asRow('chat-open-term-btn', 'Åbn mappen i terminal'), asRow('chat-export-btn', 'Hent samtalen'),
+      asRow('chat-quota-btn', 'Forbrug lige nu'), asRow('chat-open-term-btn', 'Åbn mappen i terminal'), asRow('chat-export-btn', 'Hent samtalen'), btn('sh-row', 'Loft for samtalen', null, () => window.__loft.open(st.activeChatId)),
       el('hr', ''), awayRow, btn('sh-row', 'Slet', null, () => window.__away.remove(live() || st.activeChat)));
     const selects = Object.fromEntries(['project-sel', 'provider', 'model', 'effort', 'ultracode', 'mode', 'cwd'].map((k) => [k, $(`chat-${k}`)]));
     const surfaceSwitch = $('chat-surface');
@@ -558,7 +558,7 @@
     const redraw = () => $('chat-search-input').dispatchEvent(new Event('input', { bubbles: true }));
     listEl.addEventListener('tegn', redraw);
     // "I går" og de andre overskrifter flytter sig ved midnat
-    setInterval(redraw, 60000);
+    window.__every(redraw, 60000);
 
     function viewMenu(at) {
       const pills = [...$('chat-prov-pills').querySelectorAll('.prov-pill')];
@@ -726,7 +726,7 @@
     const d = el('dialog', 'sh-keys');
     const list = el('dl', '');
     for (const [label, ...combo] of [
-      ['Søg i alt', KEY, 'K'], ['Find i samtalen', KEY, 'F'], ['Ny samtale', KEY, 'Skift', 'O'], ['Skjul eller vis siden', KEY, 'B'],
+      ['Søg i alt', KEY, 'K'], ['Agenter i gang', KEY, 'Skift', 'A'], ['Find i samtalen', KEY, 'F'], ['Ny samtale', KEY, 'Skift', 'O'], ['Skjul eller vis siden', KEY, 'B'],
       ['Send', 'Enter'], ['Ny linje', 'Skift', 'Enter'], ['Send med det samme, mens der svares', KEY, 'Enter'], ['Stop svaret', 'Esc'],
       ['Indsæt et billede', KEY, 'V'], ['Brug en skill', '/'], ['Kort samtalen ned, når det foreslås', KEY === '⌘' ? '⌥' : 'Alt', 'K'], ['Vis genveje', '?'],
     ]) list.append(el('dt', '', label), el('dd', '', ...combo.map((k) => el('kbd', '', k))));
@@ -975,6 +975,7 @@
       holding = on;
       if (on) document.addEventListener('touchmove', hold, { passive: false }); else document.removeEventListener('touchmove', hold);
     }
+    const tallest = {}; // vinduets største højde, stående og liggende
     function fitApp() {
       const vv = window.visualViewport;
       if (!phone.matches || !vv) {
@@ -986,7 +987,10 @@
       const full = window.innerHeight;
       const short = navigator.standalone && upright ? Math.max(0, screen.height - full) : 0;
       const typing = document.activeElement?.matches?.('textarea, input, [contenteditable="true"]');
-      const keyboard = !!typing && full - vv.height > 150;
+      // Android gør også selve vinduet lavere, og liggende fylder tastaturet mindre. Derfor måles der mod den største højde.
+      const way = upright ? 'up' : 'side';
+      tallest[way] = Math.max(tallest[way] || 0, full);
+      const keyboard = !!typing && tallest[way] - vv.height > Math.min(150, tallest[way] * 0.3);
       if (keyboard && !page.classList.contains('kbd')) came = performance.now();
       page.classList.toggle('kbd', keyboard);
       holdStill(full - vv.height > 1 && vv.scale <= 1.01);

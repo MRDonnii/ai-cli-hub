@@ -38,7 +38,7 @@
     if (popClose) { e.stopImmediatePropagation(); popClose(true); }
   });
 
-  window.__openLightbox = (url) => window.__viewPictures([{ url, name: decodeURIComponent(url.split('?')[0].split('/').pop() || 'Billede') }], 0, window.event?.target);
+  window.__openLightbox = (url, from) => window.__viewPictures([{ url, name: decodeURIComponent(url.split('?')[0].split('/').pop() || 'Billede') }], 0, from);
 
   window.__viewPictures = (list, index = 0, fromEl = null) => {
     const items = list.map((i) => ({ kind: 'image', name: 'Billede', ...i }));

@@ -136,7 +136,7 @@
     if (guest.chat) setTimeout(() => window.__openChat?.(guest.chat)?.catch?.(() => {}), 1000);
     paint();
     check();
-    setInterval(check, 10000);
+    window.__every(check, 10000, { awake: true });
     addEventListener('visibilitychange', () => { if (!document.hidden) check(); });
   }
 
@@ -300,7 +300,7 @@
     new MutationObserver(place).observe(document.getElementById('app-shell'), { childList: true, subtree: true });
     place();
     load();
-    setInterval(() => { if (!document.hidden) load(); }, 8000);
+    window.__every(() => { if (!document.hidden) load(); }, 8000);
   }
 
   let started = false;
@@ -308,7 +308,7 @@
     if (started || !me) return;
     started = true;
     if (me.guest) asGuest(me.guest);
-    else { ownSwitcher(); setInterval(ownSwitcher, 30000); asOwner(); }
+    else { ownSwitcher(); window.__every(ownSwitcher, 30000); asOwner(); }
   };
   addEventListener('aihub-login', (e) => start(e.detail));
   start(window.__me);

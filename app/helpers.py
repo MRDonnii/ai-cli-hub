@@ -63,11 +63,14 @@ class Helpers:
             flow_run = "workflow" in str(ev.get("task_type"))  # et hold arbejder altid videre i baggrunden
             h.update(task=task, bg=bool(ev.get("is_backgrounded")) or flow_run or task in self.behind)
             h["name"] = h["name"] or str(ev.get("workflow_name") or "")
-        elif sub == "task_progress" and isinstance(ev.get("workflow_progress"), list):
+        elif sub == "task_progress":
+            now = time.time()
             for h in self.list():
                 if h["task"] == task:
+                    h["at"] = now
                     h["about"] = str(ev.get("summary") or h["about"])[:flow.LABEL]
-                    self._crew(h, ev["workflow_progress"])
+                    if isinstance(ev.get("workflow_progress"), list):
+                        self._crew(h, ev["workflow_progress"])
         elif sub == "task_updated":
             patch = ev.get("patch") or {}
             if patch.get("status") in ENDED:
@@ -103,7 +106,11 @@ class Helpers:
 
     def _stays(self, h: dict[str, Any]) -> bool:
         """I baggrunden, eller sat i gang af en, der er."""
+        seen: set[int] = set()
         while not h["bg"] and h["parent"] in self.at:
+            if id(h) in seen:
+                return False
+            seen.add(id(h))
             h = self.at[h["parent"]]
         return h["bg"]
 

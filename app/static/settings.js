@@ -651,7 +651,7 @@
       throw new Error(window.__lyd.DENIED);
     }
     try {
-      const chunks = [], rec = new MediaRecorder(stream);
+      const chunks = [], rec = new MediaRecorder(stream); // Safari optager MP4 og siger det ikke altid
       rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
       const done = new Promise((ok) => { rec.onstop = ok; });
       rec.start();
@@ -661,8 +661,8 @@
       await done;
       stream.getTracks().forEach((t) => t.stop()); // mikrofonen skal ikke være åben, mens der skrives ned
       label.textContent = 'Skriver det ned …';
-      const type = rec.mimeType || 'audio/webm', data = new FormData();
-      data.append('file', new Blob(chunks, { type }), `prove.${type.includes('mp4') ? 'mp4' : 'webm'}`);
+      const type = rec.mimeType || chunks[0]?.type || (MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : 'audio/mp4'), data = new FormData();
+      data.append('file', new Blob(chunks, { type }), `prove.${/mp4|aac|m4a/.test(type) ? 'mp4' : 'webm'}`);
       const res = await fetch('/api/voice/transcribe?final=true', { method: 'POST', credentials: 'same-origin', body: data, signal: AbortSignal.timeout(60000) })
         .catch(() => { throw new Error('Hubben svarede ikke. Prøv igen om lidt.'); });
       const text = res.ok ? String((await res.json()).text || '').trim() : '';
@@ -750,7 +750,7 @@
     ].filter(Boolean));
   }
   ui.onView('memory', () => loadMemory().catch(() => {}));
-  setInterval(() => { if (!document.hidden && $('view-memory').classList.contains('active')) loadMemory().catch(() => {}); }, 5000);
+  window.__every(() => { if (!document.hidden && $('view-memory').classList.contains('active')) loadMemory().catch(() => {}); }, 5000);
   // Kun når hubben har grebet ind, og kun én gang på hver enhed
   // --- Reserve: en anden maskine, der tager over, når denne er væk ---
   rows.reserve.hidden = true;
@@ -785,7 +785,7 @@
     ].filter(Boolean));
   }
   ui.onView('reserve', () => loadReserve().catch(() => {}));
-  setInterval(() => { if (!document.hidden && $('view-reserve').classList.contains('active')) loadReserve().catch(() => {}); }, 5000);
+  window.__every(() => { if (!document.hidden && $('view-reserve').classList.contains('active')) loadReserve().catch(() => {}); }, 5000);
   setTimeout(() => loadReserve(true).catch(() => {}), 4000);
 
   window.__memoryNotice = (n) => {
@@ -821,10 +821,14 @@
   // Login gennem en anden side
   $('access-more').append(el('details', 'u-fold', el('summary', '', 'Log ind gennem en anden side'),
     note('Står hubben bag Caddy, Cloudflare eller Nginx, kan den stole på det login, du allerede har dér. Sæt disse to på hubbens container:'),
-    el('pre', 'u-log', 'AI_HUB_TRUSTED_PROXY_HEADER=X-Remote-User\nAI_HUB_TRUSTED_PROXY_SECRET=<en lang hemmelig tekst>')));
+    el('pre', 'u-log', 'AI_HUB_TRUSTED_PROXY_HEADER=X-Remote-User\nAI_HUB_TRUSTED_PROXY_SECRET=<en lang hemmelig tekst>'),
+    note('Står proxyen på en anden maskine, skal hubben have dens adresse:'),
+    el('pre', 'u-log', 'AI_HUB_TRUSTED_PROXIES=<proxyens adresse>'),
+    note('Skal hubben vises inde i en anden side, fx et dashboard, skal sidens adresse være tilladt:'),
+    el('pre', 'u-log', 'AI_HUB_FRAME_ANCESTORS=https://din-side.example')));
 
   window.addEventListener('aihub-login', () => { for (const run of [() => loadHub(false), () => loadClis(false), loadRemote, loadAccounts]) run().catch(() => {}); });
-  setInterval(() => {
+  window.__every(() => {
     if (!document.hidden && $('view-remote').classList.contains('active')) loadRemote().catch(() => {});
   }, 15000);
 })();

@@ -85,11 +85,20 @@ def process(pid: int) -> list[Any]:
 def _still_there(rec: dict[str, Any]) -> bool:
     """Går hubben ned alene, kan agentens program leve lidt endnu. To må ikke arbejde på det samme."""
     pid, ticks = rec.get("pid") or (0, "")
+    key = (pid, ticks)
     if not ticks or claude_live._start_ticks(pid) != ticks or any(live.proc and live.proc.pid == pid for live in list(claude_live._live.values())):
+        _orphans.pop(key, None)
         return False  # er det hubbens egen, holder claude_live styr på den
-    since = _orphans.setdefault((pid, ticks), time.monotonic())
-    if time.monotonic() - since > ORPHAN_S:  # ingen kan høre, hvad det siger, så det kan ikke blive færdigt
+    now = time.monotonic()
+    since = _orphans.setdefault(key, now)
+    age = now - since
+    if age > ORPHAN_S + 15:  # nægtede at stoppe på SIGTERM -> eskalér til SIGKILL
+        programs.send(programs.family(pid), signal.SIGKILL)
+    elif age > ORPHAN_S:  # ingen kan høre, hvad det siger, så det kan ikke blive færdigt
         programs.send(programs.family(pid), signal.SIGTERM)
+    if len(_orphans) > 100:
+        for old_key in sorted(_orphans, key=lambda k: _orphans[k])[:50]:
+            _orphans.pop(old_key, None)
     return True
 
 
@@ -114,8 +123,11 @@ def state(chat: dict[str, Any], busy: bool) -> str:
 
 def drop(chat_id: str, failed: bool = False) -> None:
     """Fortsætter ikke alligevel. Samtalen står, som den gør efter et afbrudt svar."""
-    if rec := (chats.load_chat(chat_id) or {}).get("resume"):
-        chats.save_changes(chat_id, {"resume": None})
+    with chats.CHAT_LOCK:
+        rec = (chats.load_chat(chat_id) or {}).get("resume")
+        if rec:
+            chats.save_changes(chat_id, {"resume": None})
+    if rec:
         from app import scheduler_manager
 
         if rec["why"] == "smart":  # svaret fra den lille model er helt og bliver stående

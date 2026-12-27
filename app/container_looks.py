@@ -200,7 +200,7 @@ def picture(icon: str) -> Path | None:
         if time.monotonic() < _missing.get(icon, 0):
             return None
         try:
-            res = httpx.get(f"{_CDN}{icon}.png", timeout=6, headers={"User-Agent": "AI-CLI-Hub"})
+            res = httpx.get(f"{_CDN}{icon}.png", timeout=6, follow_redirects=True, headers={"User-Agent": "AI-CLI-Hub"})
             if res.status_code == 200 and _kind(res.content) == "png" and len(res.content) <= _MAX:
                 _write(path, res.content)
                 return path

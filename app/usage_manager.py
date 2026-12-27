@@ -4,8 +4,10 @@ import asyncio
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -44,6 +46,16 @@ def _safe_count(val: Any) -> int:
         return max(0, int(val))
     except (TypeError, ValueError):
         return 0
+
+
+def _grant_resets_left(g: dict[str, Any]) -> int:
+    raw = next(
+        (g[k] for k in ("resets_left", "resets_left_total", "remaining", "available_count") if g.get(k) is not None),
+        None,
+    )
+    if raw is not None:
+        return _safe_count(raw)
+    return 1 if g.get("usable_now") else 0
 
 
 def _parse_expiry_value(val: Any) -> tuple[float, str] | None:
@@ -129,11 +141,7 @@ def _parse_claude_resets(u: dict[str, Any]) -> dict[str, Any]:
         for g in grants:
             if not isinstance(g, dict):
                 continue
-            left = _safe_count(
-                g.get("resets_left", g.get("resets_left_total", g.get("remaining", g.get("available_count"))))
-            )
-            if left == 0 and g.get("usable_now"):
-                left = 1
+            left = _grant_resets_left(g)
             if left <= 0:
                 continue
             available += left
@@ -274,35 +282,56 @@ CLAUDE_SEEN: dict[str, tuple[float, dict[str, Any]]] = {}  # sidste hele svar, o
 _HEARD_FRESH = 300
 _RESETS: dict[str, int] = {}  # tæller nulstillinger, så et opslag fra før en af dem ikke tæller
 _loaded = False
+_STATE_LOCK = threading.Lock()
+_CHAT_STAT_LOCK = threading.Lock()
+_CHAT_STAT_CACHE: dict[str, tuple[int, int, int, dict[str, dict[str, int]], dict[str, dict[str, int]]]] = {}
 
 
 def _load() -> None:
     global _loaded
-    if _loaded:
-        return
-    _loaded = True
-    try:
-        data = json.loads(LAST_FILE.read_text(encoding="utf-8"))
-        for acc, (at, sub) in data["good"].items():
-            _LAST_GOOD.setdefault(acc, (float(at), sub))
-        for acc, h in data["heard"].items():
-            _HEARD.setdefault(acc, {"at": float(h["at"]), "windows": dict(h["windows"])})
-        for acc, until in data["blocked"].items():
-            _BLOCKED.setdefault(acc, float(until))
-        for acc, (at, seen) in data["seen"].items():
-            CLAUDE_SEEN.setdefault(acc, (float(at), dict(seen)))
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        pass  # kun en hjælp. Uden den hentes tallene bare forfra
+    with _STATE_LOCK:
+        if _loaded:
+            return
+        _loaded = True
+        try:
+            data = json.loads(LAST_FILE.read_text(encoding="utf-8"))
+            for acc, (at, sub) in data["good"].items():
+                _LAST_GOOD.setdefault(acc, (float(at), sub))
+            for acc, h in data["heard"].items():
+                _HEARD.setdefault(acc, {"at": float(h["at"]), "windows": dict(h["windows"])})
+            for acc, until in data["blocked"].items():
+                _BLOCKED.setdefault(acc, float(until))
+            for acc, (at, seen) in data["seen"].items():
+                CLAUDE_SEEN.setdefault(acc, (float(at), dict(seen)))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass  # kun en hjælp. Uden den hentes tallene bare forfra
 
 
 def _save() -> None:
-    try:
-        tmp = LAST_FILE.with_name(f"{LAST_FILE.name}.{os.getpid()}")
-        seen = {a: (at, {k: d.get(k) for k in ("cedar_ember", "five_hour", "seven_day")}) for a, (at, d) in CLAUDE_SEEN.items()}
-        tmp.write_text(json.dumps({"good": _LAST_GOOD, "heard": _HEARD, "blocked": _BLOCKED, "seen": seen}, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(LAST_FILE)
-    except (OSError, TypeError, ValueError):
-        pass
+    with _STATE_LOCK:
+        tmp = LAST_FILE.with_name(f"{LAST_FILE.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+        try:
+            LAST_FILE.parent.mkdir(parents=True, exist_ok=True)
+            seen = {
+                a: (at, {k: d.get(k) for k in ("cedar_ember", "five_hour", "seven_day")})
+                for a, (at, d) in list(CLAUDE_SEEN.items())
+            }
+            payload = json.dumps(
+                {
+                    "good": dict(_LAST_GOOD),
+                    "heard": dict(_HEARD),
+                    "blocked": dict(_BLOCKED),
+                    "seen": seen,
+                },
+                ensure_ascii=False,
+            )
+            with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as fh:
+                fh.write(payload)
+            tmp.replace(LAST_FILE)
+        except (OSError, TypeError, ValueError):
+            pass
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
 def blocked_until(account: str) -> float:
@@ -672,47 +701,81 @@ def _model_bucket(provider: str, model: str) -> str:
     return f"{fam}:{m}"
 
 
+def _parse_chat_file_stats(f: Path) -> tuple[int, dict[str, dict[str, int]], dict[str, dict[str, int]]]:
+    c = json.loads(f.read_text(encoding="utf-8"))
+    msgs = c.get("messages", [])
+    before: dict[str, int] = {}
+    file_prov: dict[str, dict[str, int]] = {}
+    file_model: dict[str, dict[str, int]] = {}
+    for m in msgs:
+        if m.get("role") == "assistant":
+            p = m.get("provider") or "ukendt"
+            u = m.get("usage") or {}
+            in_t = int(u.get("input_tokens") or 0) + int(u.get("cache_read_input_tokens") or 0) + int(u.get("cache_creation_input_tokens") or 0)
+            out_t = int(u.get("output_tokens") or 0)
+            think_t = int(u.get("thinking_tokens") or 0)
+            raw_total = int(u.get("total_tokens") or 0) or (in_t + out_t + think_t)
+            if p.startswith("codex") or u.get("total_tokens") or (p == "ollama" and m.get("surface") != "chat"):
+                skey = f"{p}:{m.get('sid') or ''}"
+                prev = before.get(skey, 0)
+                delta = raw_total - prev if raw_total >= prev else raw_total
+                before[skey] = raw_total
+            else:
+                delta = raw_total
+            st = file_prov.setdefault(p, {"turns": 0, "input_tokens": 0, "output_tokens": 0, "total_tokens": 0})
+            st["turns"] += 1
+            st["input_tokens"] += int(u.get("input_tokens") or 0)
+            st["output_tokens"] += out_t
+            st["total_tokens"] += max(0, delta)
+            bkey = _model_bucket(p, str(m.get("model") or ""))
+            if bkey:
+                bm = file_model.setdefault(bkey, {"turns": 0, "total_tokens": 0, "output_tokens": 0})
+                bm["turns"] += 1
+                bm["total_tokens"] += max(0, delta)
+                bm["output_tokens"] += out_t
+    return len(msgs), file_prov, file_model
+
+
 def _local_chat_stats() -> dict[str, Any]:
     chats_dir = DATA_DIR / "chats"
     total_chats = 0
     total_msgs = 0
     by_provider: dict[str, dict[str, int]] = {}
     by_model: dict[str, dict[str, int]] = {}
+    seen_keys: set[str] = set()
     if chats_dir.exists():
         for f in chats_dir.glob("*.json"):
+            key = str(f)
             try:
-                c = json.loads(f.read_text(encoding="utf-8"))
+                st_res = f.stat()
+                sig = (st_res.st_mtime_ns, st_res.st_size)
+                with _CHAT_STAT_LOCK:
+                    cached = _CHAT_STAT_CACHE.get(key)
+                if cached and cached[0] == sig[0] and cached[1] == sig[1]:
+                    msg_cnt, file_prov, file_model = cached[2], cached[3], cached[4]
+                else:
+                    msg_cnt, file_prov, file_model = _parse_chat_file_stats(f)
+                    with _CHAT_STAT_LOCK:
+                        _CHAT_STAT_CACHE[key] = (sig[0], sig[1], msg_cnt, file_prov, file_model)
+                seen_keys.add(key)
                 total_chats += 1
-                before: dict[str, int] = {}
-                for m in c.get("messages", []):
-                    total_msgs += 1
-                    if m.get("role") == "assistant":
-                        p = m.get("provider") or "ukendt"
-                        u = m.get("usage") or {}
-                        in_t = int(u.get("input_tokens") or 0) + int(u.get("cache_read_input_tokens") or 0) + int(u.get("cache_creation_input_tokens") or 0)
-                        out_t = int(u.get("output_tokens") or 0)
-                        think_t = int(u.get("thinking_tokens") or 0)
-                        raw_total = int(u.get("total_tokens") or 0) or (in_t + out_t + think_t)
-                        if p.startswith("codex") or u.get("total_tokens") or (p == "ollama" and m.get("surface") != "chat"):
-                            skey = f"{p}:{m.get('sid') or ''}"
-                            prev = before.get(skey, 0)
-                            delta = raw_total - prev if raw_total >= prev else raw_total
-                            before[skey] = raw_total
-                        else:
-                            delta = raw_total
-                        st = by_provider.setdefault(p, {"turns": 0, "input_tokens": 0, "output_tokens": 0, "total_tokens": 0})
-                        st["turns"] += 1
-                        st["input_tokens"] += int(u.get("input_tokens") or 0)
-                        st["output_tokens"] += out_t
-                        st["total_tokens"] += max(0, delta)
-                        bkey = _model_bucket(p, str(m.get("model") or ""))
-                        if bkey:
-                            bm = by_model.setdefault(bkey, {"turns": 0, "total_tokens": 0, "output_tokens": 0, "avg_tokens": 0})
-                            bm["turns"] += 1
-                            bm["total_tokens"] += max(0, delta)
-                            bm["output_tokens"] += out_t
+                total_msgs += msg_cnt
+                for p, pst in file_prov.items():
+                    dst = by_provider.setdefault(p, {"turns": 0, "input_tokens": 0, "output_tokens": 0, "total_tokens": 0})
+                    dst["turns"] += pst["turns"]
+                    dst["input_tokens"] += pst["input_tokens"]
+                    dst["output_tokens"] += pst["output_tokens"]
+                    dst["total_tokens"] += pst["total_tokens"]
+                for bkey, bm in file_model.items():
+                    dst_m = by_model.setdefault(bkey, {"turns": 0, "total_tokens": 0, "output_tokens": 0, "avg_tokens": 0})
+                    dst_m["turns"] += bm["turns"]
+                    dst_m["total_tokens"] += bm["total_tokens"]
+                    dst_m["output_tokens"] += bm["output_tokens"]
             except Exception:
                 continue
+    with _CHAT_STAT_LOCK:
+        for stale in [k for k in _CHAT_STAT_CACHE if k not in seen_keys]:
+            _CHAT_STAT_CACHE.pop(stale, None)
     for bm in by_model.values():
         bm["avg_tokens"] = round(bm["total_tokens"] / bm["turns"]) if bm["turns"] else 0
     return {"total_chats": total_chats, "total_messages": total_msgs, "by_provider": by_provider, "by_model": by_model}

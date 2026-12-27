@@ -21,7 +21,7 @@
   }
   const rowFor = (a) => {
     const title = a.title && a.title !== 'Ny opgave' ? window.__raa(a.title) : 'Ny samtale';
-    const r = ui.row({ dot: a.kind === 'stalled' || a.kind === 'paused' ? 'warn' : 'err', title, sub: window.__raa(a.line), wrap: true, run: a.chat_id ? () => window.__openChat?.(a.chat_id) && document.querySelector('.nav-item[data-view="chat"]')?.click() : undefined });
+    const r = ui.row({ dot: a.kind === 'stalled' || a.kind === 'paused' ? 'warn' : 'err', title, sub: window.__raa(a.line), wrap: true, run: a.chat_id ? () => (window.__mobile ? window.__mobile.openChat(a.chat_id) : (document.querySelector('.nav-item[data-view="chat"]')?.click(), window.__openChat?.(a.chat_id))) : undefined });
     if (!a.actions?.length) return r;
     return el('div', 'as-item', r, el('div', 'since-acts', ...a.actions.map((x) => ui.button(x.label, () => act(x), { cls: 'since-act' }))));
   };
@@ -34,12 +34,14 @@
     ]);
     ui.draw(host, [alerts, n, failedLoad], () => g);
   }
+  const loggedIn = () => !document.getElementById('app-shell').classList.contains('hidden');
   async function load() {
+    if (document.hidden || !loggedIn()) return;
     try { const d = await ui.api('/api/watch'); alerts = d.alerts || []; failedLoad = false; } catch { failedLoad = true; }
     paint();
   }
   ui.onView('dashboard', load);
   window.addEventListener('aihub-login', load);
-  setInterval(() => { if (document.getElementById('view-dashboard')?.classList.contains('active')) load(); }, 20000);
+  window.__every(() => { if (document.getElementById('view-dashboard')?.classList.contains('active')) load(); }, 20000);
   load();
 })();

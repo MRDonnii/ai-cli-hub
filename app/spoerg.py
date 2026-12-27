@@ -21,6 +21,7 @@ WAIT = "Venter på dit svar"
 Ask = dict[str, Any]
 _open: dict[str, list[Ask]] = {}  # det, der venter i hver samtale, det ældste først
 _told: dict[str, dict[str, Any]] = {}  # hvad der blev svaret på et trin, til Claude selv melder det færdigt
+_told_chat: dict[str, str] = {}  # step -> chat_id, så drop() kan rydde op efter chatten
 
 # Til dem, der ikke har værktøjet til at spørge. Siden viser blokken som den samme boks.
 HINT = (
@@ -154,9 +155,11 @@ def _nobody(live: Any, ask: Ask) -> None:
     step, kind = str(ask["_req"].get("tool_use_id") or ""), ask["kind"]
     if kind == "question":
         _told[step] = {"qa": [{"q": q["question"], "a": "Ingen svarede, for det er en planlagt opgave"} for q in ask["questions"]]}
+        _told_chat[step] = live.chat_id
         what = "Choose the safest option yourself and carry on. If you cannot, stop and end your answer with the question."
     elif kind == "plan":
         _told[step] = {"plan": ask["plan"][:20_000], "qa": [{"q": "Planen er ikke godkendt endnu", "a": ""}]}
+        _told_chat[step] = live.chat_id
         what = "The plan is not approved. Write it in your answer and stop."
     else:
         what = "This is not allowed. Find another way, or say in your answer what you need permission for."
@@ -293,6 +296,9 @@ def drop(live: Any) -> None:
     """Claude er stoppet, så ingen venter på svaret længere."""
     for ask in [a for a in _open.get(live.chat_id) or () if a["_live"] is live]:
         _close(live.chat_id, ask["id"])
+    for step in [s for s, cid in list(_told_chat.items()) if cid == live.chat_id]:
+        _told_chat.pop(step, None)
+        _told.pop(step, None)
 
 
 # --- Svaret ---
@@ -333,6 +339,7 @@ def answer(chat_id: str, body: Answer) -> None:
         reply = {"behavior": "allow", "updatedInput": given, "updatedPermissions": [{"type": "setMode", "mode": _name(live, mode), "destination": "session"}]}
     elif act == "plan":
         _told[step] = {"plan": ask["plan"][:20_000], "qa": [{"q": "Planen skal rettes", "a": text}]}
+        _told_chat[step] = chat_id
         reply = {"behavior": "deny", "message": f"The user wants to keep planning and did not approve the plan. Their feedback:\n{text}" if text else "The user wants to keep planning. Improve the plan, and ask what is missing if you are unsure."}
     elif act == "deny":
         reply = {"behavior": "deny", "message": f"The user said no to this. Their reason or answer:\n{text}" if text else "The user said no to this. Find another way, or ask."}
@@ -344,6 +351,7 @@ def answer(chat_id: str, body: Answer) -> None:
 
 def told(ev: dict[str, Any], step: str) -> dict[str, Any]:
     """Spørgsmål og svar til samtalen, når et trin er færdigt. Det er Claudes egen melding, så svar fra appen er også med."""
+    _told_chat.pop(step, None)
     mine = _told.pop(step, None)
     found = ev.get("tool_use_result") or ev.get("toolUseResult")
     if mine or not isinstance(found, dict):

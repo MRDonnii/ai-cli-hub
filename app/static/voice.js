@@ -347,7 +347,7 @@
     rescuing = false;
   }
   addEventListener('online', rescue);
-  setInterval(() => { if (saved.size) rescue(); }, 15000);
+  window.__every(() => { if (saved.size) rescue(); }, 15000, { hidden: true });
   function wav(bufs, rate = ctx?.sampleRate) {
     const step = rate / 16000 || 3, all = bufs.reduce((n, b) => n + b.length, 0), n = Math.floor(all / step);
     const flat = new Float32Array(all);
@@ -410,8 +410,13 @@
       this.next();
     },
     fetchHub(it) {
-      it.sound ||= call('/api/speech/say', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: it.say.slice(0, 1000), rate: speed() }), signal: AbortSignal.timeout(20000) })
-        .then((r) => r.arrayBuffer()).then((b) => ctx.decodeAudioData(b));
+      if (!it.sound) {
+        const ac = new AbortController(), late = setTimeout(() => ac.abort(), 20000);
+        (this.fetches ||= new Set()).add(ac);
+        it.sound = call('/api/speech/say', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: it.say.slice(0, 1000), rate: speed() }), signal: ac.signal })
+          .then((r) => r.arrayBuffer()).then((b) => ctx.decodeAudioData(b));
+        it.sound.finally(() => { clearTimeout(late); this.fetches.delete(ac); }).catch(() => {});
+      }
       it.sound.catch(() => {});
       return it.sound;
     },
@@ -466,7 +471,7 @@
     },
     hold() { if (this.now) this.list.unshift(this.now); this.held = true; this.silence(); }, // sætningen læses forfra, hvis det var en falsk alarm
     resume() { this.held = false; this.next(); },
-    stop() { this.silence(); this.list = []; this.held = false; },
+    stop() { this.fetches?.forEach((ac) => ac.abort()); this.silence(); this.list = []; this.held = false; }, // det, der ikke skal læses alligevel, hentes heller ikke
     // Hørte mikrofonen bare oplæsningen?
     isEcho(text) {
       const words = (t) => t.toLowerCase().match(/[\p{L}\d]+/gu) || [];

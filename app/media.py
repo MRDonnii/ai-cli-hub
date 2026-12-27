@@ -34,11 +34,30 @@ HTML_CSP = (
     f"font-src data: {_CDN} https://fonts.gstatic.com; img-src data: blob: {_CDN}; media-src data: blob:"
 )
 
+# Stram CSP for PDF-visninger (blokerer scripts, netværk og formularer, men tillader browserens egen PDF-fremviser).
+PDF_CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; object-src 'self'"
+
 router = APIRouter()
 
 
 def _roots() -> list[Path]:
-    return [HOME, Path("/mnt/ai-workspace"), Path("/workspace"), Path("/tmp"), DATA_DIR / "uploads"]
+    return [HOME, Path("/mnt/ai-workspace"), Path("/workspace"), DATA_DIR / "uploads"]
+
+
+ROOMS = Path(os.environ.get("AI_HUB_ROOMS_DIR", "/tmp/proeverum"))  # programmer på prøve. Det, de skriver, må ikke vises som hubbens
+TMP = Path("/tmp")
+
+
+def loose(path: Path) -> bool:
+    """Et billede eller en side, agenten har lagt direkte i /tmp eller i Claudes egen kladdemappe dér, og som er hubbens egen fil. `path` er den rigtige sti."""
+    try:
+        tmp, rooms = TMP.resolve(), ROOMS.resolve()
+        if not path.is_relative_to(tmp) or path.is_relative_to(rooms) or path.lstat().st_uid != os.getuid():
+            return False
+        parts = path.relative_to(tmp).parts
+        return not any(p.startswith(".") for p in parts) and (len(parts) == 1 or (len(parts) > 1 and parts[0] == f"claude-{os.getuid()}"))
+    except OSError:
+        return False
 
 
 def _hidden_ok(parts: tuple[str, ...]) -> bool:
@@ -71,6 +90,10 @@ def locate(name: str, cwd: str = "", kinds: dict[str, str] = KINDS) -> Path | No
         path = path.resolve(strict=True)
         if path.suffix.lower() not in kinds or not path.is_file() or path.stat().st_size > MAX_SIZE:
             return None
+        if path.is_relative_to(ROOMS.resolve()):
+            return None
+        if loose(path):
+            return path
         for root in _roots():
             root = root.resolve()
             if path.is_relative_to(root) and _hidden_ok(path.relative_to(root).parts):
@@ -207,7 +230,9 @@ async def api_media_file(path: str, download: bool = False, _user: str = Depends
     headers = {"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=60"}
     if ext in (".html", ".htm"):
         headers["Content-Security-Policy"] = HTML_CSP
-    elif ext != ".pdf":
+    elif ext == ".pdf":
+        headers["Content-Security-Policy"] = "default-src 'none'; sandbox" if download else PDF_CSP
+    else:
         headers["Content-Security-Policy"] = "sandbox"
     kind = "text/plain; charset=utf-8" if KINDS[ext] == "mermaid" else None
     return FileResponse(file, headers=headers, media_type=kind, filename=file.name if download else None)

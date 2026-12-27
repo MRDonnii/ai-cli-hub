@@ -18,13 +18,14 @@ from typing import Any
 from fastapi import HTTPException
 from fastapi.requests import HTTPConnection
 
-from app import push, sprog
-from app.auth import WrongPassword, known_device
+from app import push, security_log, sprog
+from app.auth import CALLER, WrongPassword, client_ip, known_device
 
 # Forkerte, før der ventes, den første ventetid, den længste, og hvor længe der går, før én forkert er glemt. Alt i sekunder.
 ONE = (5, 10, 300, 600)
-LINE = (20, 5, 60, 120)
-ALL = (60, 2, 30, 30)
+SUBNET = (20, 5, 60, 120)
+LINE = (40, 5, 60, 120)
+ALL = (300, 1, 15, 15)
 TELL_EVERY = 3600
 
 _tries: dict[str, list[float]] = {}  # hvem -> [forkerte, vent til, sidst]
@@ -34,27 +35,39 @@ _tasks: set[asyncio.Task[Any]] = set()
 
 
 def sender(conn: HTTPConnection) -> tuple[str, str]:
-    """Hvem der prøver, og den forbindelse, kaldet kom ad. Proxyer skriver den, de fik kaldet fra, bagest på listen.
+    """Hvem der prøver, og den forbindelse, kaldet kom ad.
 
-    Alt foran kan afsenderen selv have skrevet. Er der flere proxyer i huset efter hinanden, springes de over.
+    Stoler kun på X-Forwarded-For / X-Real-IP gennem auth.client_ip(), dvs. når kaldet kommer fra en betroet proxy.
     """
     line = conn.client.host if conn.client else ""
-    chain = [part.strip()[:60] for part in ",".join(conn.headers.getlist("x-forwarded-for")).split(",") if part.strip()]
-    if not chain:
-        return line, line
-    who = chain[-1]
-    for part in reversed(chain):
-        try:
-            ip = ipaddress.ip_address(part)
-        except ValueError:
-            break
-        if ip.is_global:
+    who = client_ip(conn) or line
+    try:
+        ip = ipaddress.ip_address(who)
+        if ip.version == 6 and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+            who = str(ip)
+        elif ip.version == 6 and ip.is_global:
             # Med IPv6 har én forbindelse et helt hav af adresser. De tæller som én.
-            who = str(ipaddress.ip_network(f"{part}/64", strict=False).network_address) if ip.version == 6 else part
-            break
-        if not ip.is_private:
-            break
+            who = str(ipaddress.ip_network(f"{ip}/64", strict=False).network_address)
+    except ValueError:
+        pass
     return who, line
+
+
+def _claimed(conn: HTTPConnection) -> str:
+    """Den adresse, en ukendt proxy siger, kaldet kommer fra. Den kan være opdigtet, så den lemper kun, den giver intet."""
+    chain = [part.strip()[:60] for part in ",".join(conn.headers.getlist("x-forwarded-for")).split(",") if part.strip()]
+    return chain[-1] if chain else (conn.headers.get("x-real-ip") or "").strip()[:60]
+
+
+def _subnet(who: str) -> str:
+    try:
+        ip = ipaddress.ip_address(who)
+    except ValueError:
+        return ""
+    if ip.version == 4:
+        return str(ipaddress.ip_network(f"{ip}/24", strict=False))
+    return str(ipaddress.ip_network(f"{ip}/48", strict=False))
 
 
 def _count(key: str, limit: tuple[int, int, int, int], now: float) -> int:
@@ -109,17 +122,27 @@ def _tell(who: str) -> None:
 
 async def guarded(conn: HTTPConnection, check: Callable[..., Any], *args: Any, inside: str = "") -> Any:
     """Kører `check` i en tråd og tæller, når den melder WrongPassword. `inside`: loginnet hos en, der allerede er inde."""
-    who, line = sender(conn)
+    who, line = await asyncio.to_thread(sender, conn)  # kan spørge Tailscale
     known = await asyncio.to_thread(known_device, conn)
     if inside or known:
         keys = {f"inde {inside}" if inside else f"kendt {known}": ONE}
     else:
-        keys = {f"en {line} {who}": ONE, "alle": ALL}
+        # Kommer kaldet gennem en proxy, hubben ikke kender, deler alle dens brugere én adresse. Så må én, der gætter løs, ikke
+        # spærre lige så hårdt for ejeren: den fælles grænse er lempelig, og den, proxyen peger på, har sin egen.
+        said = _claimed(conn) if who == line else ""
+        shared = bool(said) and said != line
+        keys = {f"en {line} {who}": LINE if shared else ONE, "alle": ALL}
+        if shared:
+            keys[f"siger {line} {said}"] = ONE
+        elif net := _subnet(who):
+            keys[f"net {net}"] = SUBNET
         if who != line:
             keys[f"vej {line}"] = LINE
     now = time.monotonic()
     if left := _left(keys, now):
+        security_log.record("login_throttled", ip=who, ok=False, detail={"retry_after": left}, every=60)
         raise HTTPException(status_code=429, detail=f"Der er skrevet en forkert adgangskode for mange gange. Prøv igen om {_words(left)}.", headers={"Retry-After": str(left)})
+    CALLER.set(who)  # følger med ind i tråden
     _tidy(now)
     # Forsøget tæller med det samme, så hundrede på én gang ikke når igennem, før det første er regnet ud.
     for key, limit in keys.items():

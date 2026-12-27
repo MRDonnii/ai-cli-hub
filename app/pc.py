@@ -98,6 +98,8 @@ def main(argv: list[str]) -> int:
             print(f"Brugeren sagde ja. Du styrer {got['name']} ({system}, {got['screens']} skærm{'e' if got['screens'] != 1 else ''}). Begynd med: pc screenshot. Slut med: pc stop")
     elif cmd == "screenshot":
         zoom = _ints(rest[rest.index("--zoom") + 1:], 4) if "--zoom" in rest else None
+        if zoom and (zoom[0] < 0 or zoom[1] < 0 or zoom[2] <= 0 or zoom[3] <= 0):
+            raise Fail("Udsnit skal have 4 tal: x y bredde højde (bredde og højde > 0)")
         got = call("screenshot", zoom=zoom) if zoom else call("screenshot", screen=_ints(rest or ["1"], 1)[0])
         where = "et udsnit" if got.get("zoomed") else f"skærm {got['screen']} af {got['screens']}"
         print(f"{got['path']}\n{got['width']} x {got['height']}, {where}. Koordinater er nu pixels i dette billede. {DATA}")
@@ -112,11 +114,18 @@ def main(argv: list[str]) -> int:
         call("drag", x=x, y=y, to_x=to_x, to_y=to_y)
     elif cmd == "scroll":
         x, y = _ints(rest, 2)
-        call("scroll", x=x, y=y, direction=rest[2], steps=int(rest[3]) if len(rest) > 3 else 5)
+        direction = rest[2]
+        if direction not in ("up", "down", "left", "right"):
+            raise Fail("Retningen skal være up, down, left eller right")
+        steps = max(1, min(100, int(rest[3]))) if len(rest) > 3 else 5
+        call("scroll", x=x, y=y, direction=direction, steps=steps)
     elif cmd == "type":
+        if len(rest[0]) > 10_000:
+            raise Fail("Teksten er for lang (højst 10000 tegn)")
         call("type", text=rest[0])
     elif cmd == "key":
-        call("key", keys=rest[0], times=int(rest[1]) if len(rest) > 1 else 1)
+        times = max(1, min(50, int(rest[1]))) if len(rest) > 1 else 1
+        call("key", keys=rest[0], times=times)
     elif cmd == "open":
         call("open", target=" ".join(rest))
         print("Åbnet. Tag et skærmbillede for at se det.")

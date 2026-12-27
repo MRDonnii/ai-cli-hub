@@ -17,12 +17,11 @@ PACKAGES = {
 
 
 def build(repo: str, tag: str, signatures: Path, assets: dict) -> dict:
-    full = tag.removeprefix("v")
-    version = full.split("-")[0]  # The app only knows itself as X.Y.Z
+    version = tag.removeprefix("v")
     sizes = {a["name"]: a["size"] for a in assets["assets"]}
     platforms = {}
     for platform, ending in PACKAGES.items():
-        name = f"AI.CLI.Hub-{full}-{ending}"
+        name = f"AI.CLI.Hub-{version}-{ending}"
         if not sizes.get(name):
             raise SystemExit(f"{name} is not on the release {tag}")
         file = signatures / f"{name}.sig"

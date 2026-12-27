@@ -86,5 +86,5 @@
   window.addEventListener('aihub-login', (e) => { guest = Boolean(e.detail?.guest); load(); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
   // Samtalen kan være skiftet, uden at der er noget nyt at hente
-  setInterval(paint, 700);
+  window.__every(paint, 700);
 })();

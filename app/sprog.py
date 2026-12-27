@@ -17,10 +17,12 @@ def begin() -> None:
     """En helt ny hub følger browserens sprog. Har hubben allerede samtaler, er den på dansk, til brugeren vælger andet."""
     try:
         with prefs._LOCK:
-            data = prefs._edit()
-            if "language" not in data:
-                data["language"] = "da" if any((prefs.FILE.parent / "chats").glob("*.json")) else "auto"
-                prefs._save(data)
+            if "language" not in prefs._load():
+                with filer.edit(prefs.FILE, {}) as data:
+                    prefs._defaults(data)
+                    data.setdefault("language", "da" if any((prefs.FILE.parent / "chats").glob("*.json")) else "auto")
+                    data["rev"] += 1
+                prefs._cache = None
     except (OSError, filer.FilFejl) as exc:
         print(f"[AI-CLI-Hub] Sproget kunne ikke gemmes: {exc}", flush=True)
 

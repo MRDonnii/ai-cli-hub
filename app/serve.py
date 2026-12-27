@@ -86,7 +86,7 @@ class Hub:
         await self.private.open(inner)
         handover.set_active(False)
         if held:
-            await self.activate("")
+            await self.activate("", already_active=True)
         else:
             self.tell("ready")
         reader = await asyncio.open_connection(sock=self.link.dup())
@@ -103,7 +103,7 @@ class Hub:
         # Vagten vil lukke, eller den er væk.
         await self.stop()
 
-    async def activate(self, old: str) -> None:
+    async def activate(self, old: str, already_active: bool = False) -> None:
         handover.follow(old or await asyncio.to_thread(handover.still_running))
         known = await handover.first_answer()
         if not known and old:
@@ -116,7 +116,8 @@ class Hub:
         handover.set_active(True)
         self.public = Server(_config(handover.Relay(self.main.app)))
         await self.public.open(socket.socket(fileno=os.dup(LISTEN)))
-        self.tell("active")
+        if not already_active:
+            self.tell("active")
         if not self.started:
             self.started = True
             self.spawn(self.main.start_background(first=os.environ.get("AI_HUB_FIRST_START") == "1"))
@@ -142,7 +143,19 @@ class Hub:
             self.closed.append(self.public)
             self.public = None
         self.main.push.hang_up()
+        try:
+            await self.main.browser_link.notify_restarting()
+        except Exception as exc:
+            print(f"[AI-CLI-Hub] Browserne fik ikke besked om skiftet: {exc!r}", flush=True)
         self.spawn(self.main.claude_live.close_idle())
+        try:
+            self.main.voice_worker.close()
+        except Exception:
+            pass
+        try:
+            self.main.speech._reader.stop()
+        except Exception:
+            pass
         self.tell("retired")
 
     async def drain(self) -> None:
@@ -162,6 +175,14 @@ class Hub:
     async def stop(self) -> None:
         if self.public:
             self.public.close_door()
+        try:
+            self.main.voice_worker.close()
+        except Exception:
+            pass
+        try:
+            self.main.speech._reader.stop()
+        except Exception:
+            pass
         if handover.is_active():
             await self.main.stop_everything()
         else:

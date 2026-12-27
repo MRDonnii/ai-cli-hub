@@ -158,8 +158,11 @@ class Flow:
         steps.append(item)
         self._newest = item
         if len(steps) > MAX_STEPS:
-            self.parts[at]["cut"] = self.parts[at].get("cut", 0) + len(steps) - MAX_STEPS
+            cut = len(steps) - MAX_STEPS
+            self.parts[at]["cut"] = self.parts[at].get("cut", 0) + cut
+            gone = {id(s) for s in steps[:cut]}
             del steps[:-MAX_STEPS]
+            self._where = {k: v for k, v in self._where.items() if id(v[1]) not in gone}
         if key:
             self._where[key] = (at, item)
         return at

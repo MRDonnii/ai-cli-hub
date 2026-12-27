@@ -20,7 +20,7 @@ code {
 }
 
 /* Login. På telefonen følger siden det stykke, tastaturet ikke dækker (--app-h fra shell.js) */
-.login-screen { position:fixed; inset:var(--app-top, 0px) 0 auto; height:var(--app-h, 100dvh); display:flex; padding:calc(var(--sat, 0px) + 20px) 24px calc(var(--sab, 0px) + 20px); overflow-y:auto; background:var(--bg); }
+.login-screen { z-index:1000; position:fixed; inset:var(--app-top, 0px) 0 auto; height:var(--app-h, 100dvh); display:flex; padding:calc(var(--sat, 0px) + 20px) 24px calc(var(--sab, 0px) + 20px); overflow-y:auto; background:var(--bg); }
 .login-card { width:100%; max-width:340px; margin:auto; display:flex; flex-direction:column; gap:14px; }
 .login-mark { align-self:center; width:84px; height:84px; margin:0 0 -6px; fill:var(--accent); }
 .login-card h1 { margin:0 0 18px; font:400 30px/1.2 var(--serif); text-align:center; }

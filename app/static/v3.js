@@ -71,7 +71,7 @@
   $('chat-cwd')?.addEventListener('change', refreshGitDrawer);
   // Skifter man samtale, eller bliver et svar færdigt, skal listen følge med
   let was = '';
-  setInterval(() => {
+  window.__every(() => {
     const id = window.__getActiveChatId?.() || '', now = `${id} ${Boolean(window.__chatState?.chats?.find((c) => c.id === id)?.running)}`;
     if (now !== was && !document.hidden) { was = now; refreshGitDrawer(); }
   }, 1000);

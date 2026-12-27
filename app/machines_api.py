@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import signal
 import subprocess
 import time
 from typing import Any
@@ -81,6 +82,17 @@ class TypeBody(BaseModel):
     text: str = Field(max_length=5000, repr=False)
 
 
+class VmUsbConnectBody(BaseModel):
+    port: str = ""
+    force: bool = False
+    address: str = ""
+    busid: str = ""
+
+
+class VmUsbDisconnectBody(BaseModel):
+    port: str
+
+
 async def _call(fn, *args) -> Any:
     try:
         return await asyncio.to_thread(fn, *args)
@@ -124,11 +136,6 @@ async def turn_off_unused() -> None:
 @router.get("/api/machines")
 async def api_machines(_user: str = Depends(get_current_user)):
     return await _call(mm.overview)
-
-
-@router.get("/api/machines/key")
-async def api_machine_key(_user: str = Depends(get_current_user)):
-    return await _call(mm.public_key)
 
 
 @router.post("/api/machines")
@@ -275,6 +282,37 @@ async def api_vm_type(mid: str, name: str, body: TypeBody, _user: str = Depends(
     return {"ok": True}
 
 
+@router.get("/api/machines/{mid}/vms/{name}/usb")
+async def api_vm_usb(mid: str, name: str, address: str = "", _user: str = Depends(get_current_user)):
+    return await _call(vms.vm_usb_devices, mid, name, address)
+
+
+@router.post("/api/machines/{mid}/vms/{name}/usb/connect")
+async def api_vm_usb_connect(mid: str, name: str, body: VmUsbConnectBody, _user: str = Depends(get_current_user)):
+    def connect() -> dict[str, Any]:
+        if body.address and body.busid:
+            if vms._vm(mid, name).get("state") != "running":  # ellers bliver enheden hængende på serveren
+                raise ValueError("Start testmaskinen først")
+            dev = vms.remote_usb_attach(mid, body.address, body.busid)
+            port = dev["port"]
+        elif body.port:
+            port = body.port
+            dev = None
+        else:
+            raise ValueError("Angiv USB-port eller fjernadresse og busid")
+        with vms.Use(mid, name):
+            vms.usb_connect(mid, name, port, on=True, force=body.force)
+        return {"ok": True, "port": port, **({"device": dev} if dev else {})}
+
+    return await _call(connect)
+
+
+@router.post("/api/machines/{mid}/vms/{name}/usb/disconnect")
+async def api_vm_usb_disconnect(mid: str, name: str, body: VmUsbDisconnectBody, _user: str = Depends(get_current_user)):
+    await _call(vms.usb_disconnect, mid, name, body.port)
+    return {"ok": True}
+
+
 @router.websocket("/ws/vm/{mid}/{name}")
 async def ws_vm(websocket: WebSocket, mid: str, name: str, idle: int = 0):
     """`idle`: sekunder, siden nogen rørte skærmen. En skærm, der forbinder igen af sig selv, starter ikke forfra."""
@@ -336,6 +374,11 @@ async def _screen(websocket: WebSocket, cmd: list[str], use: vms.Use, idle: int,
             await asyncio.wait_for(proc.wait(), 5)
         except asyncio.TimeoutError:
             await asyncio.to_thread(mm.kill_session, proc.pid)
+            try:
+                await asyncio.wait_for(proc.wait(), 3)
+            except asyncio.TimeoutError:
+                await asyncio.to_thread(mm.kill_session, proc.pid, signal.SIGKILL)
+                await proc.wait()
         try:
             await websocket.close(code=4401 if gone.is_set() else 1011, reason="Der er logget ud" if gone.is_set() else "Skærmen svarer ikke")
         except RuntimeError:

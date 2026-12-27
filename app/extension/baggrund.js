@@ -19,6 +19,7 @@ const ready = (async () => {
   ({ link = null, always = [], wants = null } = await chrome.storage.local.get(['link', 'always', 'wants']));
   await lookup();
 })();
+let panelQueue = ready;
 
 // --- Panelet ---
 const shape = () => ({
@@ -43,7 +44,7 @@ chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== 'panel' || port.sender.tab && !port.sender.url?.startsWith(chrome.runtime.getURL('panel.html'))) return port.disconnect();
   panels.add(port);
   port.onDisconnect.addListener(() => { panels.delete(port); setTimeout(connect, 5000); });
-  port.onMessage.addListener((m) => ready.then(() => fromPanel(m)).catch((e) => console.warn(e.message)));
+  port.onMessage.addListener((m) => { panelQueue = panelQueue.then(() => fromPanel(m)).catch((e) => console.warn(e.message)); });
   ready.then(lookup).then(() => { connect(); paint(); });
 });
 
@@ -148,13 +149,14 @@ async function forget(tell = true) {
 // --- Styringen begynder og slutter ---
 // tabId: den fane, brugeren selv har taget med. Kan den ikke bruges, begynder styringen slet ikke.
 async function begin(chat, title, windowId, tabId) {
-  const tab = tabId ? await chrome.tabs.get(tabId).catch(() => null) : null, site = tab ? siteOf(tab.url) : '', wide = !!site && !!control?.wide;
-  await end('En anden samtale tog over', true, site);
-  last = '';
+  const tab = tabId ? await chrome.tabs.get(tabId).catch(() => null) : null, site = tab ? siteOf(tab.url) : '';
   if (tabId) {
     const why = !tab ? 'Fanen er lukket' : blockedWhy(tab.url, hubs()) || (await chrome.permissions.contains({ origins: [patternOf(site)] }) ? '' : `Browseren gav ikke lov til at bruge ${hostOf(site)}`);
     if (why) { last = `${why}. Styringen er ikke begyndt.`; return false; }
   }
+  const wide = !!site && !!control?.wide;
+  await end('En anden samtale tog over', true, site);
+  last = '';
   const c = control = { chat, title: title || 'Samtale', window: windowId, tabs: new Map(), made: new Set(), current: null, group: null, now: new Set(), since: Date.now(), last: Date.now(), touched: 0, acted: 0, paused: false, nr: 1, wide, wired: new Set(), did: [], wrote: new Set() };
   if (tab) {
     c.now.add(site);
@@ -344,7 +346,6 @@ chrome.debugger.onDetach.addListener(({ tabId }, reason) => {
 });
 async function press(c, tab, site, nr, done) {
   let at = await exec(c, tab, site, 'aim', nr, false);
-  if (at.open) return at;
   await wire(c, tab.id);
   await quiet(c);
   const mouse = (type, more) => input(c, tab.id, 'Input.dispatchMouseEvent', { type, x: at.x, y: at.y, button: 'none', pointerType: 'mouse', ...more });
@@ -506,8 +507,7 @@ const COMMANDS = {
     if (why) throw new Error(`${why}. Brugeren må selv trykke på det.`);
     const yes = await confirmRisk(c, tab, site, risk, name);
     c.acted = Date.now();
-    const r = await press(c, tab, site, nr, () => did(c, site, `Trykkede på ${named(c, name)}${yes}`));
-    if (r.open) return COMMANDS.open(c, { url: r.open, fresh: true });
+    await press(c, tab, site, nr, () => did(c, site, `Trykkede på ${named(c, name)}${yes}`));
     c.acted = Date.now();
     if (c.current) await settle(c, c.current); // trykket kan have lukket fanen
     return { text: `Trykkede på ${nr}`, ...await where(c) };

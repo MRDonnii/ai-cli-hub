@@ -488,6 +488,10 @@ class Reserve:
             time.sleep(3)
         self.step = "Lukker reservens hub"
         self.stop_hub()
+        # Dobbelt-tjek lige før push(live=False): hovedmaskinens hub kan være startet imens.
+        if not live and self.main_health().get("ok") is True:
+            say(f"{self.cfg['main_name']} kører allerede. Gemmer ændringer i reserve-gemt i stedet for at overskrive.")
+            live = True
         self.save(pending=True)
         try:
             self.step = "Lægger det nye tilbage"
@@ -549,13 +553,27 @@ class Reserve:
         for d in (room, theirs):
             shutil.rmtree(d, ignore_errors=True)
             d.mkdir(mode=0o700)
-        want = [p for p in both if p.endswith(".jsonl") or (p.startswith("data/chats/") and p.endswith(".json"))]
+        want = [
+            p for p in both
+            if p.endswith(".jsonl")
+            or (p.startswith("data/chats/") and p.endswith(".json"))
+            or p in ("data/schedules.json", "data/prefs.json", "data/accounts.json")
+        ]
         self.rsync(want, self.cfg["main_base"], str(theirs))
         done = set()
         for p in want:
             try:
                 a, b = (theirs / p).read_bytes(), (self.base / p).read_bytes()
-                text = merge_lines(a, b) if p.endswith(".jsonl") else merge_chat(a, b)
+                if p.endswith(".jsonl"):
+                    text = merge_lines(a, b)
+                elif p == "data/schedules.json":
+                    text = merge_schedules(a, b)
+                elif p == "data/prefs.json":
+                    text = merge_prefs(a, b)
+                elif p == "data/accounts.json":
+                    text = merge_accounts(a, b)
+                else:
+                    text = merge_chat(a, b)
             except (OSError, ValueError, TypeError, AttributeError) as exc:
                 say(f"Kunne ikke flette {p}: {exc}. Reservens udgave bruges")
                 continue
@@ -675,6 +693,60 @@ def merge_chat(a: bytes, b: bytes) -> bytes:
         new["messages"] = rows
         new["updated_at"] = max(new.get("updated_at") or 0, old.get("updated_at") or 0)
     return json.dumps(new, ensure_ascii=False).encode()
+
+
+def merge_schedules(a: bytes, b: bytes) -> bytes:
+    """Fletter planlagte opgaver fra hovedmaskin og reserve uden at miste opgaver."""
+    old, new = json.loads(a), json.loads(b)
+    if not isinstance(old, dict) or not isinstance(new, dict):
+        return b
+    new_tasks = list(new.get("tasks") or [])
+    seen = {t.get("id") for t in new_tasks if isinstance(t, dict) and t.get("id") is not None}
+    for t in old.get("tasks") or []:
+        if isinstance(t, dict) and t.get("id") is not None and t["id"] not in seen:
+            new_tasks.append(t)
+            seen.add(t["id"])
+    new["tasks"] = new_tasks
+    return json.dumps(new, indent=2, ensure_ascii=False).encode()
+
+
+def merge_prefs(a: bytes, b: bytes) -> bytes:
+    """Fletter kladder (nyeste vinder), favoritter og senest set mellem hovedmaskin og reserve."""
+    old, new = json.loads(a), json.loads(b)
+    if not isinstance(old, dict) or not isinstance(new, dict):
+        return b
+    drafts = new.setdefault("drafts", {})
+    if isinstance(drafts, dict) and isinstance(old.get("drafts"), dict):
+        for k, d in old["drafts"].items():
+            if isinstance(d, dict):
+                cur = drafts.get(k)
+                if not isinstance(cur, dict) or int(d.get("at") or 0) > int(cur.get("at") or 0):
+                    drafts[k] = d
+    for section in ("favorites", "seen"):
+        dst = new.setdefault(section, {})
+        if isinstance(dst, dict) and isinstance(old.get(section), dict):
+            for k, v in old[section].items():
+                if k not in dst:
+                    dst[k] = v
+    for k, v in old.items():
+        if k not in ("drafts", "favorites", "seen", "rev") and k not in new:
+            new[k] = v
+    new["rev"] = max(int(new.get("rev") or 0), int(old.get("rev") or 0)) + 1
+    return json.dumps(new, ensure_ascii=False).encode()
+
+
+def merge_accounts(a: bytes, b: bytes) -> bytes:
+    """Fletter kontolister efter id, så tilføjede konti begge steder bevares."""
+    old, new = json.loads(a), json.loads(b)
+    if not isinstance(old, list) or not isinstance(new, list):
+        return b
+    seen = {x.get("id") for x in new if isinstance(x, dict) and x.get("id") is not None}
+    merged = list(new)
+    for x in old:
+        if isinstance(x, dict) and x.get("id") is not None and x["id"] not in seen:
+            merged.append(x)
+            seen.add(x["id"])
+    return json.dumps(merged, indent=2, ensure_ascii=False).encode()
 
 
 def handler(r: Reserve) -> type[BaseHTTPRequestHandler]:

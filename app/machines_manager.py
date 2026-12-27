@@ -307,7 +307,10 @@ def _probe(machine: dict[str, Any]) -> dict[str, Any]:
             out = _docker(machine, "docker version --format ok >/dev/null || exit 1; " + _PROBE["linux"], 10)
         else:
             script = _PROBE.get(info["os"], _PROBE["other"])
-            out = _exec(machine, script if info["os"] == "windows" else "sh -c " + shlex.quote(script), raw=True, mux=True, timeout=12)[1].decode("utf-8", "replace")
+            code, raw_out, err_text = _exec(machine, script if info["os"] == "windows" else "sh -c " + shlex.quote(script), raw=True, mux=True, timeout=12)
+            if code != 0:
+                raise RuntimeError(err_text[-400:] or f"{machine['name']} svarede med fejl (kode {code})")
+            out = raw_out.decode("utf-8", "replace")
         info["online"] = True
         facts = dict(line.strip().split("=", 1) for line in out.splitlines() if "=" in line)
         info.update(load=facts.get("load", "").strip(), mem=facts.get("mem", ""))

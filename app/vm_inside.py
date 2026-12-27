@@ -333,6 +333,15 @@ def _one_at_a_time():
         yield
 
 
+@contextmanager
+def _one_machine(name: str):
+    """Tænd, sluk og slet af samme maskine sker efter tur. Andre maskiner venter ikke."""
+    RUN.mkdir(parents=True, exist_ok=True)
+    with open(RUN / f".{name}.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def closing() -> bool:
     """Hubben er ved at lukke. Mærket gælder kun kort, så en afbrudt opdatering ikke spærrer for altid."""
     try:
@@ -352,7 +361,7 @@ def check_room(facts: dict[str, Any]) -> None:
 
 
 def start(name: str) -> None:
-    with _one_at_a_time():
+    with _one_at_a_time(), _one_machine(name):
         if running(name):
             return
         if closing():
@@ -377,7 +386,14 @@ def start(name: str) -> None:
             proc = subprocess.Popen(arguments(name, facts), stdin=subprocess.DEVNULL, stdout=err, stderr=err, start_new_session=True, cwd="/",
                                     env={"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/tmp", "LANG": "C.UTF-8", "LD_PRELOAD": str(GUARD),
                                          **({"TZ": os.environ["TZ"]} if os.environ.get("TZ") else {})})
-        info = {"pid": proc.pid, "started": _born(proc.pid)}
+        try:
+            started = _born(proc.pid)
+        except (FileNotFoundError, OSError, IndexError):
+            started = ""
+        if proc.poll() is not None or not started:
+            proc.wait()
+            raise RuntimeError(_problem(name) or "Testmaskinen gik i stå, da den blev tændt")
+        info = {"pid": proc.pid, "started": started}
         # Nogen skal tage imod den, når den slukkes. Ellers bliver den stående som en død proces i hubben.
         threading.Thread(target=proc.wait, daemon=True).start()
         _write_info(name, info)
@@ -423,21 +439,27 @@ def _gone(name: str, info: dict[str, Any], seconds: float) -> bool:
     return True
 
 
+def _stop_unlocked(name: str) -> None:
+    info = _info(name)
+    if _alive(name, info):
+        for wait in (20, 70):
+            _tell(name, {"execute": "system_powerdown"})
+            if _gone(name, info, wait):
+                break
+        else:
+            _tell(name, {"execute": "quit"})
+            if not _gone(name, info, 5):
+                os.kill(info["pid"], signal.SIGKILL)
+                _gone(name, info, 5)
+        _write_info(name, {**info, "clean": True})
+    if installed(name):
+        _drop_isos(name)
+
+
 def stop(name: str) -> None:
     """Slukker pænt, som med et tryk på tænd-knappen. Svarer systemet ikke, slukkes der alligevel til sidst."""
-    info = _info(name)
-    if not _alive(name, info):
-        return
-    for wait in (20, 70):
-        _tell(name, {"execute": "system_powerdown"})
-        if _gone(name, info, wait):
-            break
-    else:
-        _tell(name, {"execute": "quit"})
-        if not _gone(name, info, 5):
-            os.kill(info["pid"], signal.SIGKILL)
-            _gone(name, info, 5)
-    _write_info(name, {**info, "clean": True})
+    with _one_machine(name):
+        _stop_unlocked(name)
 
 
 def stop_all() -> None:
@@ -473,11 +495,12 @@ def screen_command(name: str) -> list[str]:
 
 
 def delete(name: str) -> None:
-    stop(name)
-    path = folder(name)
-    if path.exists():
-        shutil.rmtree(path)
-    shutil.rmtree(_run_dir(name), ignore_errors=True)
+    with _one_machine(name):
+        _stop_unlocked(name)
+        path = folder(name)
+        if path.exists():
+            shutil.rmtree(path)
+        shutil.rmtree(_run_dir(name), ignore_errors=True)
 
 
 def _copy(files: list[Path], target: Path) -> None:

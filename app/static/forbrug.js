@@ -206,7 +206,7 @@
   const open = () => { if (ui.phone.matches) openSheet(); else if (panel.classList.contains('hidden')) meter.click(); };
 
   for (const id of ['chat-provider', 'chat-model']) $(id).addEventListener('change', () => setTimeout(paint, 0));
-  setInterval(() => { if (!document.hidden) paint(); }, 2000);
+  window.__every(() => { if (!document.hidden) paint(); }, 2000);
   window.__forbrug = { paint, open, usage: (data) => { usage = data; failed = false; paint(); }, failed: () => { failed = true; paint(); } };
   paint();
   // Hubben kan have svaret, før denne fil var klar.

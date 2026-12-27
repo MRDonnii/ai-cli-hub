@@ -241,6 +241,13 @@ async def logged_out(everything: bool = False) -> None:
             await forget(b["id"])
 
 
+async def notify_restarting() -> None:
+    """Varsler forbundne browsere ved genstart, så aktiv styring og ventende spørgsmål afsluttes pænt."""
+    targets = list(dict.fromkeys([*_controls, *(a["browser"] for a in _asks.values())]))
+    for bid in targets:
+        await _end(bid, "Hubben genstarter")
+
+
 def connected() -> bool:
     return bool(_links)
 
@@ -352,6 +359,15 @@ def _heard(link: Link, msg: dict[str, Any]) -> None:
 
 def _start(link: Link, chat_id: str) -> None:
     _chat_for_control(chat_id)
+    if (now := _controls.get(link.id)) and now.get("chat") != chat_id:
+        for fut in link.pending.values():
+            if not fut.done():
+                fut.set_exception(Refused("Styringen er slut. En anden samtale tog over."))
+        for aid, a in list(_asks.items()):
+            if a["browser"] == link.id:
+                _asks.pop(aid, None)
+                if not a["answer"].done():
+                    a["answer"].set_result({"ok": False, "why": "En anden samtale tog over"})
     _controls[link.id] = {"chat": chat_id, "since": int(time.time()), "last": time.time(), "state": "active"}
 
 
@@ -365,9 +381,16 @@ async def _serve(websocket: WebSocket) -> None:
             await websocket.send_text(json.dumps({"type": "gone"}))
             await websocket.close(code=4401)
             return
-        old = _links.get(browser["id"])
         await _end(browser["id"], "Browseren forbandt sig igen", tell=False)
-        link = _links[browser["id"]] = Link(browser, websocket)
+        with _lock:
+            exists = any(b["id"] == browser["id"] for b in _read())
+            if exists:
+                old = _links.get(browser["id"])
+                link = _links[browser["id"]] = Link(browser, websocket)
+        if not exists:
+            await websocket.send_text(json.dumps({"type": "gone"}))
+            await websocket.close(code=4401)
+            return
         if old:
             _soon(old.ws.close(code=4409))
         from app.self_update import APP_VERSION
@@ -542,7 +565,11 @@ async def _ask(chat: dict[str, Any], why: str, name: str) -> str:
     if not aid:
         aid = secrets.token_hex(6)
         _asks[aid] = {"chat": chat_id, "browser": link.id, "at": int(time.time()), "answer": asyncio.get_running_loop().create_future()}
-        await link.send(type="ask", ask=aid, chat=chat_id, title=str(chat.get("title") or "Samtale")[:120], why=" ".join(why.split())[:300])
+        try:
+            await link.send(type="ask", ask=aid, chat=chat_id, title=str(chat.get("title") or "Samtale")[:120], why=" ".join(why.split())[:300])
+        except Exception:
+            _asks.pop(aid, None)
+            raise
     try:
         answer = await asyncio.wait_for(asyncio.shield(_asks[aid]["answer"]), ASK_S)
     except asyncio.TimeoutError:

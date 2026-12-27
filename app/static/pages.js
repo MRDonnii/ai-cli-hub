@@ -312,6 +312,7 @@
     { icon: 'kopi', label: 'Kopiér samtalen', run: () => copyChat(c) },
     /^https:\/\/claude\.ai\//.test(c.app_url || '') && { icon: 'ud', label: 'Åbn i Claude-appen', run: () => window.open(c.app_url, '_blank', 'noopener') },
     { icon: 'hent', label: 'Hent samtalen', run: () => window.__away.save(c.id) },
+    { icon: 'naal', label: 'Loft for samtalen', run: () => window.__loft.open(c.id) },
     '-',
     { icon: 'arkiv', label: 'Arkivér', run: () => window.__away.archive(c) },
     { icon: 'slet', label: 'Slet', danger: true, run: () => removeChat(c) },
@@ -868,7 +869,7 @@
 
   // Samtalelisten i venstre side tegnes om, hver gang der er sket noget. Så er der også nyt her.
   new MutationObserver(refresh).observe($('chat-thread-list'), { childList: true });
-  setInterval(refresh, 30000);
+  window.__every(refresh, 30000, { awake: true });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 
   // --- Punkterne i venstre side ---

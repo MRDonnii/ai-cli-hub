@@ -26,6 +26,9 @@ _resting = False  # containeren genstartes om lidt, så der begyndes ikke på no
 _leaving = False
 _old = ""
 _client: httpx.AsyncClient | None = None
+_refresh_at = 0.0
+_refresh_result: bool | None = None
+_refresh_lock: tuple[asyncio.AbstractEventLoop, asyncio.Lock] | None = None
 _elsewhere: dict[str, dict[str, Any]] = {}  # samtaler, den gamle udgave stadig svarer i
 _proofs = True  # kender den gamle udgave agenternes bevis (styring.py)
 _behind: dict[str, int] = {}  # samtaler, hvor noget stadig arbejder i baggrunden hos den gamle, og hvor mange opgaver
@@ -81,9 +84,10 @@ def behind() -> dict[str, int]:
 
 def follow(old: str) -> None:
     """Begynder at sende kald videre til den udgave, der lige har sluppet."""
-    global _old, _client, _elsewhere, _behind
+    global _old, _client, _elsewhere, _behind, _refresh_at, _refresh_result
     _old = old
     _elsewhere, _behind = {}, {}
+    _refresh_at, _refresh_result = 0.0, None
     _client = httpx.AsyncClient(transport=httpx.AsyncHTTPTransport(uds=old), base_url="http://hub", timeout=httpx.Timeout(10, read=None)) if old else None
 
 
@@ -109,22 +113,39 @@ def still_running() -> str:
     return ""
 
 
+def _get_refresh_lock() -> asyncio.Lock:
+    global _refresh_lock
+    loop = asyncio.get_running_loop()
+    if _refresh_lock is None or _refresh_lock[0] is not loop:
+        _refresh_lock = (loop, asyncio.Lock())
+    return _refresh_lock[1]
+
+
 async def refresh() -> bool | None:
     """Spørger den gamle, hvilke svar den er i gang med. False, når den er lukket. None, når den ikke svarer lige nu."""
-    global _elsewhere, _behind, _client, _old, _proofs
+    global _elsewhere, _behind, _client, _old, _proofs, _refresh_at, _refresh_result
     if not _client:
         return False
-    try:
-        res = await _client.get("/_handover/runs", timeout=5)
-        got = res.json()
-        _elsewhere, _behind = {r["chat_id"]: r for r in got["runs"]}, got.get("behind") or {}
-        _proofs = bool(got.get("proofs"))
-        return True
-    except httpx.ConnectError:
-        _elsewhere, _behind, _client, _old = {}, {}, None, ""
-        return False
-    except (httpx.HTTPError, ValueError, KeyError):
-        return None
+    lock = _get_refresh_lock()
+    async with lock:
+        if not _client:
+            return False
+        if time.monotonic() - _refresh_at < 0.25 and _refresh_result is not None:
+            return _refresh_result
+        try:
+            res = await _client.get("/_handover/runs", timeout=5)
+            got = res.json()
+            _elsewhere, _behind = {r["chat_id"]: r for r in got["runs"]}, got.get("behind") or {}
+            _proofs = bool(got.get("proofs"))
+            _refresh_at, _refresh_result = time.monotonic(), True
+            return True
+        except httpx.ConnectError:
+            _elsewhere, _behind, _client, _old = {}, {}, None, ""
+            _refresh_at, _refresh_result = time.monotonic(), False
+            return False
+        except (httpx.HTTPError, ValueError, KeyError):
+            _refresh_at, _refresh_result = time.monotonic(), None
+            return None
 
 
 async def first_answer(patience: float = 20) -> bool:

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import secrets
 import time
@@ -20,6 +21,7 @@ PROTO = 2  # ældre programmer kan ikke spørge brugeren, så dem sendes der int
 IDLE_S = 30 * 60
 ASK_S = 90
 AFTER_NO_S = 60  # så længe kan den samme samtale ikke spørge igen efter et nej eller et stop
+QUIET_S = 60  # klienten siger noget løbende; høres intet så længe, er den væk
 MAX_SHOTS = 40
 SHOT_NAME = "styring-pc.jpg"
 
@@ -36,6 +38,7 @@ class CompanionClient:
     def __init__(self, cid: str, ws: WebSocket, info: dict[str, Any], session: str | None = None):
         self.id = cid
         self.session = session  # login-cookien, hvis pc'en er logget ind med en
+        self.session_hash = hashlib.sha256(session.encode()).hexdigest()[:24] if session else ""
         self.ws = ws
         self.name = str(info.get("hostname") or "Computer")[:60]
         self.platform = str(info.get("platform") or "")[:20]
@@ -62,8 +65,21 @@ _CLIENTS: dict[str, CompanionClient] = {}
 _refused: dict[str, float] = {}  # samtaler, der har fået et nej eller er blevet stoppet, og hvornår
 
 
+def _close_later(ws: WebSocket, code: int = 4409) -> None:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    _later(asyncio.wait_for(ws.close(code=code), 2))
+
+
 def register_companion(ws: WebSocket, info: dict[str, Any], session: str | None = None) -> CompanionClient:
     client = CompanionClient(secrets.token_hex(4), ws, info, session)
+    key = (client.name, client.platform, client.session_hash)
+    # Uden login kan to computere med samme navn ikke skelnes, så dér smides ingen ud.
+    for old in [c for c in _CLIENTS.values() if client.session_hash and (c.name, c.platform, c.session_hash) == key]:
+        unregister_companion(old.id)
+        _close_later(old.ws, 4409)
     _CLIENTS[client.id] = client
     return client
 
@@ -82,8 +98,16 @@ async def close_logged_out() -> None:
     gone = [c for c in _CLIENTS.values() if c.session and not validate_token(c.session)]
     for client in gone:
         unregister_companion(client.id)
+
+    async def _bye(c: CompanionClient) -> None:
+        try:
+            await asyncio.wait_for(c.ws.send_text(json.dumps({"type": "stop"})), 2)
+        except Exception:
+            pass
+        await asyncio.wait_for(c.ws.close(code=4401), 2)
+
     # En pc, der ikke svarer, må ikke holde "Log ud" tilbage.
-    await asyncio.gather(*(asyncio.wait_for(c.ws.close(code=4401), 2) for c in gone), return_exceptions=True)
+    await asyncio.gather(*(_bye(c) for c in gone), return_exceptions=True)
 
 
 def list_companions() -> list[dict[str, Any]]:
@@ -98,11 +122,32 @@ def control_state() -> list[dict[str, Any]]:
     return [{"id": c.id, "kind": "pc", "name": c.name, "chat": c.chat, "since": c.since, "state": c.state} for c in _CLIENTS.values() if c.chat]
 
 
+async def receive_companion_message(ws: WebSocket, timeout: float | None = None) -> dict[str, Any] | None:
+    """Henter næste besked fra pc-programmet og svarer på ping.
+
+    Ingen frist som standard: det nuværende program sender kun ping på selve forbindelsen, ikke som besked, så en frist
+    ville smide en computer af, der bare er i ro. Sæt først QUIET_S, når programmet sender {"type": "ping"}."""
+    raw = await asyncio.wait_for(ws.receive_text(), timeout=timeout)
+    msg = json.loads(raw)
+    if not isinstance(msg, dict):
+        return None
+    if msg.get("type") == "ping":
+        await asyncio.wait_for(ws.send_text(json.dumps({"type": "pong"})), timeout=5)
+        return None
+    return msg
+
+
 def handle_companion_message(cid: str, msg: dict[str, Any]) -> None:
     client = _CLIENTS.get(cid)
     if not client:
         return
-    if msg.get("type") == "response":
+    if msg.get("type") == "ping":
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        _later(asyncio.wait_for(client.ws.send_text(json.dumps({"type": "pong"})), 5))
+    elif msg.get("type") == "response":
         fut = client.pending.pop(str(msg.get("req_id")), None)
         if fut and not fut.done():
             fut.set_result(msg)

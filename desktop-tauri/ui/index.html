@@ -11,12 +11,13 @@
       min-height: 100vh;
       display: grid;
       place-items: center;
+      padding: 20px;
       background: #0b0f17;
       color: #e6edf7;
       font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
     }
     .card {
-      width: min(460px, 92vw);
+      width: min(500px, 94vw);
       background: #131926;
       border: 1px solid rgba(148, 163, 184, 0.22);
       border-radius: 16px;
@@ -50,56 +51,204 @@
       outline: none;
     }
     input:focus { border-color: #3b82f6; }
+    .actions { display: flex; gap: 8px; }
     button {
       background: #2563eb;
       color: #fff;
       border: none;
       border-radius: 10px;
-      padding: 11px 16px;
+      padding: 10px 15px;
       font-size: 14px;
       font-weight: 600;
       cursor: pointer;
     }
     button:hover { background: #1d4ed8; }
+    button.secondary {
+      background: rgba(148, 163, 184, 0.14);
+      color: #e2e8f0;
+      border: 1px solid rgba(148, 163, 184, 0.24);
+    }
+    button.secondary:hover { background: rgba(148, 163, 184, 0.24); }
+    button.danger {
+      background: rgba(239, 68, 68, 0.16);
+      color: #fca5a5;
+      border: 1px solid rgba(239, 68, 68, 0.28);
+      padding: 6px 10px;
+      font-size: 12px;
+    }
+    button.danger:hover { background: rgba(239, 68, 68, 0.28); }
+    button.mini { padding: 6px 11px; font-size: 12px; }
     .err { color: #fca5a5; font-size: 12.5px; min-height: 18px; }
+    .hubs {
+      display: none;
+      flex-direction: column;
+      gap: 8px;
+      border-top: 1px solid rgba(148, 163, 184, 0.16);
+      padding-top: 12px;
+    }
+    .hubs.show { display: flex; }
+    .hubs-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: #cbd5e1;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+    .hub-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: #0b0f17;
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      border-radius: 10px;
+      padding: 9px 11px;
+    }
+    .hub-row.active { border-color: rgba(59, 130, 246, 0.65); }
+    .hub-meta { min-width: 0; flex: 1; }
+    .hub-name {
+      font-size: 13px;
+      font-weight: 600;
+      color: #f8fafc;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .hub-tag {
+      font-size: 10px;
+      font-weight: 700;
+      color: #93c5fd;
+      background: rgba(59, 130, 246, 0.18);
+      padding: 1px 6px;
+      border-radius: 999px;
+    }
+    .hub-url {
+      font-size: 11.5px;
+      color: #94a3b8;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .hub-btns { display: flex; gap: 6px; flex-shrink: 0; }
   </style>
 </head>
 <body>
   <form class="card" id="f">
     <span class="badge">AI CLI HUB · NATIVE DESKTOP</span>
     <h1>Forbind til din AI CLI Hub</h1>
-    <p>Indtast adressen på din AI CLI Hub-server (anbefalet: din <strong>HTTPS</strong>-adresse, så mikrofon og Tailscale-SSO virker direkte).</p>
+    <p>Indtast adressen på din AI CLI Hub-server (anbefalet: din <strong>HTTPS</strong>-adresse, så mikrofon og Tailscale-SSO virker direkte). Du kan gemme flere adresser (fx LAN + Tailscale) og skifte direkte i menuen.</p>
+    <input id="n" type="text" placeholder="Navn (valgfrit, fx Hjemme eller Tailscale)" />
     <input id="u" type="url" placeholder="https://ai-cli-hub.dit-tailnet.ts.net" required />
     <div class="err" id="err"></div>
-    <button type="submit">Forbind</button>
+    <div class="actions">
+      <button type="submit" style="flex:1">Gem og forbind</button>
+      <button type="button" class="secondary" id="save-only">Tilføj til liste</button>
+    </div>
+    <div class="hubs" id="hubs-wrap">
+      <div class="hubs-title">Gemte hubs</div>
+      <div id="hubs-list" style="display:flex;flex-direction:column;gap:8px"></div>
+    </div>
   </form>
   <script>
     const invoke = window.__TAURI__?.core?.invoke;
     const inp = document.getElementById('u');
+    const nameInp = document.getElementById('n');
     const err = document.getElementById('err');
-    (async () => {
-      if (invoke) {
-        try {
-          const cur = await invoke('get_server_url');
-          if (cur) inp.value = cur;
-        } catch {}
+    const hubsWrap = document.getElementById('hubs-wrap');
+    const hubsList = document.getElementById('hubs-list');
+
+    function renderHubs(state) {
+      const hubs = state?.hubs || [];
+      const active = state?.active || '';
+      hubsList.textContent = '';
+      hubsWrap.classList.toggle('show', hubs.length > 0);
+      for (const h of hubs) {
+        const row = document.createElement('div');
+        row.className = 'hub-row' + (h.url === active ? ' active' : '');
+
+        const meta = document.createElement('div');
+        meta.className = 'hub-meta';
+        const nm = document.createElement('div');
+        nm.className = 'hub-name';
+        nm.textContent = h.name || h.url;
+        if (h.url === active) {
+          const tag = document.createElement('span');
+          tag.className = 'hub-tag';
+          tag.textContent = 'Aktiv';
+          nm.appendChild(tag);
+        }
+        const ur = document.createElement('div');
+        ur.className = 'hub-url';
+        ur.textContent = h.url;
+        meta.append(nm, ur);
+
+        const btns = document.createElement('div');
+        btns.className = 'hub-btns';
+        if (h.url !== active) {
+          const go = document.createElement('button');
+          go.type = 'button';
+          go.className = 'mini';
+          go.textContent = 'Skift';
+          go.onclick = async () => {
+            err.textContent = '';
+            try { await invoke('switch_hub', { url: h.url }); }
+            catch (ex) { err.textContent = String(ex); }
+          };
+          btns.appendChild(go);
+        }
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'danger';
+        del.textContent = 'Fjern';
+        del.onclick = async () => {
+          err.textContent = '';
+          try { renderHubs(await invoke('remove_hub', { url: h.url })); }
+          catch (ex) { err.textContent = String(ex); }
+        };
+        btns.appendChild(del);
+
+        row.append(meta, btns);
+        hubsList.appendChild(row);
       }
-      inp.focus();
-    })();
-    document.getElementById('f').addEventListener('submit', async (e) => {
-      e.preventDefault();
+    }
+
+    async function submitHub(activate) {
       err.textContent = '';
       const url = inp.value.trim();
+      const name = nameInp.value.trim();
+      if (!url) { err.textContent = 'Skriv en URL først.'; return; }
       try {
         if (invoke) {
-          await invoke('set_server_url', { url });
+          const state = await invoke('save_hub', { url, name: name || null, activate });
+          if (!activate) {
+            renderHubs(state);
+            nameInp.value = '';
+            inp.value = '';
+          }
         } else {
           window.location.href = url;
         }
       } catch (ex) {
         err.textContent = String(ex);
       }
+    }
+
+    (async () => {
+      if (invoke) {
+        try {
+          const [cur, state] = await Promise.all([invoke('get_server_url'), invoke('get_hubs')]);
+          if (cur) inp.value = cur;
+          renderHubs(state);
+        } catch {}
+      }
+      inp.focus();
+    })();
+
+    document.getElementById('f').addEventListener('submit', (e) => {
+      e.preventDefault();
+      submitHub(true);
     });
+    document.getElementById('save-only').addEventListener('click', () => submitHub(false));
   </script>
 </body>
 </html>

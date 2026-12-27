@@ -184,14 +184,14 @@
     capture();
   });
   // Feltet ændres også af andet end tastaturet (afsendelse, forslag, vedhæftede filer).
-  setInterval(() => {
+  window.__every(() => {
     capture();
     for (const [key, remote] of Object.entries(waiting)) {
       if ((drafts[key]?.at || 0) >= remote.at) delete waiting[key];
       else take(key, remote);
     }
     if (retryAt && Date.now() > retryAt) push();
-  }, 500);
+  }, 500, { hidden: true });
   window.addEventListener('aihub-login', push);
   window.addEventListener('online', () => { push(); pull(); });
   // Lukkes siden, inden teksten er sendt op, sendes den med det samme.
@@ -530,7 +530,7 @@
     if (q.next) line.append(el('span', '', '·'), button('husk-switch', () => { setSelect('chat-provider', q.next); paintLine(); }, `Skift til ${agentName(q.next)}`));
   }
   for (const id of ['chat-provider', 'chat-model']) $(id).addEventListener('change', () => setTimeout(paintLine, 0));
-  setInterval(() => { if (!document.hidden) { paintLine(); paintPill(); } }, 2000);
+  window.__every(() => { if (!document.hidden) { paintLine(); paintPill(); } }, 2000);
 
   // Forsidens linje og telefonens skærmskift afgør også, om pillen skal frem.
   const again = new MutationObserver(() => paintPill());

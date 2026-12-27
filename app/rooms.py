@@ -362,11 +362,24 @@ def stop(name: str, why: str = "") -> bool:
     raise RoomError("Rummet lukkede ikke. Prøv igen.")
 
 
+def _exec_alive(file: Path) -> bool:
+    """Om en `koer-*`-fil stadig hører til en levende proces (med PID-genbrugsbeskyttelse)."""
+    rest = file.name.removeprefix("koer-")
+    pid_str, _, born = rest.partition("-")
+    try:
+        pid = int(pid_str)
+        if not born:
+            born = file.read_text(encoding="utf-8").strip()
+        return _lives([pid, born]) if born else bool(_stat(pid))
+    except (OSError, ValueError):
+        return False
+
+
 def close_unused() -> None:
     """Hukommelsen er ved at slippe op: luk de rum, hvor programmet er færdigt. Et rum, der arbejder, passer selv sin tid."""
     for room in list_rooms():
         try:
-            if room["state"] == "done" and not _used(room["ports"]) and not any(_stat(int(f.name[5:])) for f in (ROOT / room["name"]).glob("koer-*")):
+            if room["state"] == "done" and not _used(room["ports"]) and not any(_exec_alive(f) for f in (ROOT / room["name"]).glob("koer-*")):
                 stop(room["name"], "programmet var færdigt, og hukommelsen var ved at slippe op")
         except (RoomError, OSError, ValueError):
             continue
@@ -400,16 +413,41 @@ def _place(kind: str, count: int) -> tuple[int, int]:
 
 
 def _ports(count: int) -> list[int]:
-    taken, socks, ports = {p for r in list_rooms() for p in r["ports"]}, [], []
-    while len(ports) < count:
-        s = socket.socket()
-        s.bind(("127.0.0.1", 0))
-        socks.append(s)
-        if s.getsockname()[1] not in taken:
-            ports.append(s.getsockname()[1])
-    for s in socks:
-        s.close()
-    return ports
+    lock_path = _root() / ".plads" / ".ports.lock"
+    res_path = _root() / ".plads" / ".ports.json"
+    with lock_path.open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        now = time.time()
+        try:
+            reserved = {int(k): float(v) for k, v in json.loads(res_path.read_text(encoding="utf-8")).items() if float(v) > now}
+        except (OSError, ValueError, AttributeError):
+            reserved = {}
+        taken = {p for r in list_rooms() for p in r["ports"]} | set(reserved)
+        socks: list[socket.socket] = []
+        ports: list[int] = []
+        try:
+            for _ in range(count * 10 + 100):
+                if len(ports) >= count:
+                    break
+                s = socket.socket()
+                socks.append(s)
+                s.bind(("127.0.0.1", 0))
+                port = s.getsockname()[1]
+                if port not in taken:
+                    taken.add(port)
+                    ports.append(port)
+            if len(ports) < count:
+                raise RoomError("Kunne ikke finde ledige porte til prøverummet")
+        finally:
+            for s in socks:
+                try:
+                    s.close()
+                except OSError:
+                    pass
+        for p in ports:
+            reserved[p] = now + 15.0
+        _write(res_path, reserved)
+        return ports
 
 
 def _base_env() -> dict[str, str]:
@@ -492,7 +530,17 @@ def _make(folder: Path, fd: int, copy: str, order: dict[str, Any]) -> dict[str, 
         time.sleep(0.05)
     room = _read(name)
     if not room:
-        raise RoomError(_farewell(name) or "Rummet kunne ikke startes")
+        why = _farewell(name) or "Rummet kunne ikke startes"
+        if holder.poll() is None:
+            holder.terminate()
+            try:
+                holder.wait(3)
+            except subprocess.TimeoutExpired:
+                holder.kill()
+                holder.wait()
+        _end(lambda: _marked(folder), 1)
+        _wipe(folder)
+        raise RoomError(why)
     return room
 
 
@@ -556,6 +604,7 @@ def _keep(room: dict[str, Any], folder: Path, why: list[str]) -> None:
         code = proc.poll()
         _reap(proc.pid)
         family = _below(me)
+        all_pids = list(dict.fromkeys([*family, *_marked(folder)]))
         if _read(room["name"]).get("keeper") != room["keeper"]:  # en anden kan allerede have lavet et nyt med samme navn
             why.append("dets mappe blev slettet")
             return
@@ -563,12 +612,12 @@ def _keep(room: dict[str, Any], folder: Path, why: list[str]) -> None:
             room.update(state="done", code=code)
             _write(folder / "rum.json", room)
             ended = now
-        if (turn % 8 == 0 or len(family) > PROCESSES) and (much := _too_much(family, room["memory"])):
+        if (turn % 8 == 0 or len(all_pids) > PROCESSES) and (much := _too_much(all_pids, room["memory"])):
             why.append(much)
         if turn % 40 == 0:
             if (folder / "log").stat().st_size > LOG_MAX:
                 os.truncate(folder / "log", 0)
-            if _used(room["ports"]) or any(_stat(int(f.name[5:])) for f in folder.glob("koer-*")):
+            if _used(room["ports"]) or any(_exec_alive(f) for f in folder.glob("koer-*")):
                 last = now
         last = max(last, touched.stat().st_mtime)
         if room["owner"] and not _lives(room["owner"]):
@@ -609,9 +658,10 @@ def _here(cmd: list[str], env: dict[str, str], *, place: int, memory: int, secon
     why: list[str] = []
     before = {sig: signal.signal(sig, lambda *_: why.append("Afbrudt")) for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
     _adopt()
-    me, sign = os.getpid(), ROOT / room / f"koer-{os.getpid()}" if room else None
+    me, ident = os.getpid(), _ident(os.getpid())
+    sign = (ROOT / room / (f"koer-{ident[0]}-{ident[1]}" if ident[1] else f"koer-{me}")) if room else None
     if sign:
-        sign.touch()
+        sign.write_text(ident[1], encoding="utf-8")
     try:
         proc = _spawn(cmd, place, env=env, cwd=cwd)
         end, check = time.monotonic() + seconds, 0.0
@@ -778,9 +828,9 @@ def browse(target: str, cmd: list[str], *, seconds: int, env: dict[str, str]) ->
     ensure_browsers()
     place, _fd = _place("browser", BROWSERS)
     folder = ROOT / ".browser" / "{}-{}".format(*_ident(os.getpid()))  # navnet siger, hvem der ejer den, hvis vi bliver slået ned (se sweep)
-    folder.mkdir(mode=0o700)
     tmp = str(folder)
     try:
+        folder.mkdir(mode=0o700)
         with (STORE / ".laas").open("r") as lock:
             fcntl.flock(lock, fcntl.LOCK_SH)
             full = {**(_room_env(room) if room else {**_base_env(), "URL": target}), **browser_env(), "HOME": tmp, "TMPDIR": tmp, "XDG_RUNTIME_DIR": tmp, **env}
@@ -788,6 +838,7 @@ def browse(target: str, cmd: list[str], *, seconds: int, env: dict[str, str]) ->
             full[MARK] = str(ROOT / name) if room else tmp
             return _here(cmd, full, place=ROOMS + place, memory=BROWSER_MEMORY, seconds=seconds, room=name)
     finally:
+        os.close(_fd)
         _wipe(folder)
 
 
@@ -811,6 +862,7 @@ SKILL = f"""Prøv ting i et prøverum. Det kører inde i hubben med sin egen map
 - `proeverum start <navn> --om "<hvad du prøver>" -- '<kommando>'` starter et program og venter, til det svarer. Porten står i `$PORT`, og programmet skal lytte på 127.0.0.1. Brug enkelte anførselstegn, så `$PORT` først bliver læst i rummet. Mere: `--copy <mappe>` lægger en kopi af mappen i rummet, `--in <mappe>` kører direkte i mappen, `--env A=B`, `--memory <MB>` (ellers {MEMORY}), `--idle <minutter>` (ellers {IDLE}), `--life <minutter>` (ellers {LIFE}). Er navnet i brug, bliver du bedt om et andet. Er det dit eget gamle rum, lukker `--replace` det først. Arbejder flere hjælpere samtidig, så giv hvert rum sit eget navn.
 - `proeverum list` viser rummene med adresse og mappe.
 - `proeverum log <navn> [linjer]` viser, hvad programmet har skrevet, og hvorfor et rum lukkede.
+- `proeverum ports <navn>` viser de allokerede porte (`PORT`, `PORT2`, `PORT3`).
 - `proeverum exec <navn> '<kommando>' [sekunder]` kører en kommando i rummet. Det, den efterlader i baggrunden, bliver lukket.
 - `proeverum screenshot <navn eller adresse> <fil.png> [--path /side] [--phone] [--dark] [--full] [--webkit]` tager et billede af siden.
 - `proeverum run <navn eller adresse> chromium|webkit <script.js> [sekunder]` kører dit eget Playwright-script med node. Adressen står i `process.env.URL` og browserens navn i `process.env.ENGINE`: `const pw = require('playwright'); const b = await pw[process.env.ENGINE].launch();`. WebKit er den, der ligner iPhone.
@@ -822,7 +874,7 @@ Godt at vide:
 - Browserne hentes første gang, de skal bruges. Det tager et par minutter.
 - Skal det prøves på en rigtig Windows eller Linux, installeres med root eller køre i en container, så brug `testmaskine`. Docker kører inde i Linux-testmaskinen og aldrig direkte på serveren."""
 
-USAGE = "proeverum start | list | log | exec | screenshot | run | stop\nSe hvordan med: proeverum help"
+USAGE = "proeverum start | list | log | ports | exec | screenshot | run | stop\nSe hvordan med: proeverum help"
 
 
 def _options(args: list[str], values: tuple[str, ...], flags: tuple[str, ...] = ()) -> tuple[dict[str, Any], list[str]]:
@@ -911,8 +963,14 @@ def main(args: list[str]) -> int:
         if _lives(_read(rest[0]).get("keeper")):
             (ROOT / rest[0] / "brugt").touch()
             print(_tail(ROOT / rest[0] / "log", _number(rest[1]) if len(rest) > 1 else 60))
+        elif farewell := _farewell(rest[0]):
+            print(farewell)
         else:
             _need(rest[0])
+    elif what == "ports" and rest:
+        room = _need(rest[0])
+        for i, p in enumerate(room["ports"]):
+            print(f"PORT{i + 1 if i else ''}={p}")
     elif what == "exec" and len(rest) > 1:
         room = _need(rest[0])
         return _here(["bash", "-c", rest[1]], _room_env(room), place=room["place"], memory=room["memory"], seconds=_number(rest[2]) if len(rest) > 2 else 600,

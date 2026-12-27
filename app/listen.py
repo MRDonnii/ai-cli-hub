@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import os
 import re
 import struct
@@ -24,15 +25,16 @@ router = APIRouter()
 FILE = Path(os.environ.get("AI_HUB_DATA_DIR", "/data")) / "listen.json"
 GOOGLE = os.environ.get("AI_HUB_GEMINI_URL", "https://generativelanguage.googleapis.com").rstrip("/") + "/v1beta/interactions"
 OPENAI = os.environ.get("AI_HUB_OPENAI_URL", "https://api.openai.com").rstrip("/") + "/v1/audio/transcriptions"
+OPENAI_MODEL = (os.environ.get("AI_HUB_OPENAI_TRANSCRIBE_MODEL") or "").strip() or "gpt-transcribe"
 NAMES = {"gemini": "Google", "openai": "OpenAI"}
 KINDS = {".wav": "audio/wav", ".mp3": "audio/mp3", ".mp4": "audio/mp4", ".m4a": "audio/mp4", ".ogg": "audio/ogg", ".webm": "audio/webm"}
 _wait = 0.0  # efter en fejl skriver hubben selv et stykke tid
 
 
 class Trouble(Exception):
-    def __init__(self, status: int, text: str) -> None:
+    def __init__(self, status: int, text: str, cooldown: int = 20) -> None:
         super().__init__(text)
-        self.status, self.text = status, text
+        self.status, self.text, self.cooldown = status, text, cooldown
 
 
 def _read() -> dict[str, Any]:
@@ -55,17 +57,38 @@ def ready() -> bool:
     return bool(saved["keys"].get(saved["engine"])) and time.monotonic() >= _wait
 
 
+def _error_detail(body: str) -> str:
+    try:
+        parsed = json.loads(body)
+        err = parsed.get("error") if isinstance(parsed, dict) else None
+        msg = err.get("message") if isinstance(err, dict) else None
+        if isinstance(msg, str) and msg.strip():
+            return msg.strip()[:180]
+    except (ValueError, TypeError, AttributeError):
+        pass
+    return ""
+
+
 def _why(engine: str, code: int, body: str) -> Trouble:
     name = NAMES[engine]
     if code in (401, 403) or "API_KEY" in body or "API key" in body:
-        return Trouble(409, f"{name} godtager ikke nøglen. Lav en ny, og sæt den ind igen.")
+        return Trouble(409, f"{name} godtager ikke nøglen. Lav en ny, og sæt den ind igen.", cooldown=300)
     if code == 429:
-        return Trouble(429, "OpenAI siger, at der ikke er penge på kontoen, eller at grænsen er nået." if engine == "openai" else "Google siger, at grænsen er nået for nu.")
-    return Trouble(502, f"{name} svarede ikke rigtigt. Prøv igen om lidt.")
+        return Trouble(
+            429,
+            "OpenAI siger, at der ikke er penge på kontoen, eller at grænsen er nået." if engine == "openai" else "Google siger, at grænsen er nået for nu.",
+            cooldown=60,
+        )
+    if 400 <= code < 500:
+        detail = _error_detail(body)
+        msg = f"{name} kunne ikke behandle lydfilen ({code}): {detail}" if detail else f"{name} kunne ikke behandle lydfilen ({code})."
+        return Trouble(400, msg, cooldown=0)
+    return Trouble(502, f"{name} svarede ikke rigtigt. Prøv igen om lidt.", cooldown=20)
 
 
 async def _ask(engine: str, key: str, sound: bytes, ext: str, known: list[str]) -> str:
-    known = [w.strip(" .") for w in WHISPER_INITIAL_PROMPT.split(",")] + known
+    known = [w.strip(" .") for w in WHISPER_INITIAL_PROMPT.split(",") if w.strip(" .")] + [w.strip() for w in known if w.strip()]
+    known = list(dict.fromkeys(known))
     kind = KINDS.get(ext, "audio/wav")
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(10, connect=4)) as client:
@@ -77,8 +100,17 @@ async def _ask(engine: str, key: str, sound: bytes, ext: str, known: list[str]) 
                     "store": False,  # ellers gemmer Google optagelsen
                 })
             else:
-                res = await client.post(OPENAI, headers={"Authorization": f"Bearer {key}"}, files={"file": (f"tale{ext}", sound, kind)},
-                                        data={"model": "gpt-transcribe", "languages[]": ["da"], "keywords[]": known})
+                openai_data: dict[str, Any] = {"model": OPENAI_MODEL}
+                if OPENAI_MODEL == "gpt-transcribe":  # den nye model har flere sprog og stikord i stedet for language og prompt
+                    openai_data |= {"languages[]": ["da"], "keywords[]": known}
+                else:
+                    openai_data |= {"language": "da", "prompt": ", ".join(known)[:800]}
+                res = await client.post(
+                    OPENAI,
+                    headers={"Authorization": f"Bearer {key}"},
+                    files={"file": (f"tale{ext}", sound, kind)},
+                    data=openai_data,
+                )
         if res.status_code != 200:
             raise _why(engine, res.status_code, res.text[:4000])
         got = res.json()
@@ -88,7 +120,7 @@ async def _ask(engine: str, key: str, sound: bytes, ext: str, known: list[str]) 
                        for part in step.get("content") or [] if part.get("type") == "text").strip()
     except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as exc:
         print(f"[AI-CLI-Hub] Tale hos {NAMES[engine]} fejlede: {type(exc).__name__}", flush=True)
-        raise Trouble(502, f"Der er ingen forbindelse til {NAMES[engine]} lige nu.") from None
+        raise Trouble(502, f"Der er ingen forbindelse til {NAMES[engine]} lige nu.", cooldown=20) from None
 
 
 async def write(sound: bytes, name: str) -> str | None:
@@ -105,7 +137,8 @@ async def write(sound: bytes, name: str) -> str | None:
         return None
     except Trouble as exc:
         print(f"[AI-CLI-Hub] Hubben skriver selv: {exc.text}", flush=True)
-        _wait = time.monotonic() + (300 if exc.status == 409 else 60 if exc.status == 429 else 20)
+        if exc.cooldown > 0:
+            _wait = time.monotonic() + exc.cooldown
         return None
 
 

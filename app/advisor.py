@@ -18,7 +18,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
-from app import accounts, branch, chat_mode, guests, prefs, ram_guard, smart, spar, sprog, waiting
+from app import accounts, afvist, branch, chat_mode, guests, prefs, programs, ram_guard, smart, spar, sprog, waiting
 from app.auth import get_current_user
 from app.chat_manager import CHAT_LOCK, _find_bin, _fit_effort, _provider, fit_ultracode, _resolve_agy_cli_target, get_model_catalog, load_chat, save_changes
 
@@ -153,7 +153,7 @@ def _command(provider: str, ask: str, folder: str, env: dict[str, str]) -> list[
     """Den hurtigste model hos udbyderen, uden værktøjer og uden at samtalen bliver gemt."""
     fam, prov = accounts.family(provider), _provider(provider)
     ids = [m["id"] for m in prov.get("models") or []]
-    small = next((i for want in {"claude": ["haiku"], "codex": ["luna", "sol"], "agy": ["carbon"]}[fam] for i in ids if want in _kind(i).split(" ")), prov.get("default_model") or "")
+    small = next((i for want in {"claude": ["haiku"], "codex": ["luna", "sol"], "agy": ["helium", "carbon"]}[fam] for i in ids if want in _kind(i).split(" ")), prov.get("default_model") or "")
     if fam == "claude":
         accounts.environ(provider, env)
         low = ["--effort", "low"] if _fit_effort(provider, small, "low") else []
@@ -168,6 +168,7 @@ def _command(provider: str, ask: str, folder: str, env: dict[str, str]) -> list[
         for setting in (f"model_instructions_file={json.dumps(rules)}", "project_doc_max_bytes=0", 'sandbox_mode="read-only"', 'approval_policy="never"', "model_reasoning_effort=low"):
             cmd += ["-c", setting]
         return [*cmd, "-m", small, "--", ask]
+    accounts.environ(provider, env)
     env["HOME"] = str(chat_mode._gemini_home(provider))
     return [_find_bin("agy"), "-p", f"{_system()}\n\n{ask}", "--no-server", "--disable-slash-commands", "--sandbox", "--model", _resolve_agy_cli_target(small, "low", provider)[2]]
 
@@ -178,13 +179,12 @@ async def _ask(provider: str, ask: str) -> str:
     proc = None
     try:
         cmd = await asyncio.to_thread(_command, provider, ask, folder, env)
-        proc = await asyncio.create_subprocess_exec(*ram_guard.spare(cmd), cwd=folder, env=env, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        proc = await asyncio.create_subprocess_exec(*ram_guard.spare(cmd), cwd=folder, env=env, start_new_session=True, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
         out, _ = await proc.communicate()
         return out.decode("utf-8", "replace")
     finally:
         if proc and proc.returncode is None:
-            proc.kill()
-            await proc.wait()
+            programs.stop(proc)
         shutil.rmtree(folder, ignore_errors=True)
 
 
@@ -353,6 +353,8 @@ def wanted(chat: dict[str, Any], body: dict[str, Any]) -> bool:
     provider = body.get("provider") or chat.get("provider") or ""
     if not seconds() or provider in ("", "ollama") or body.get("panel") or body.get("spoken") or chat.get("guest") or chat.get("queue"):
         return False
+    if body.get("variant") or not str(body.get("prompt") or "").strip():
+        return False
     if str(body.get("prompt") or "").lstrip().startswith("/"):
         return False
     return provider != "auto" or _hard(chat, body)
@@ -395,7 +397,14 @@ def api_answer(chat_id: str, message_id: str, body: Answer, _user: str = Depends
                 more["ultra_no"] = True
         was = (item.get("provider"), item.get("model"))
         # De beskeder, der er skrevet imens, følger med. Ellers skiftede samtalen tilbage igen.
-        line = [{**new, **pick} if q is item else {**q, **pick} if (q.get("provider"), q.get("model")) == was else q for q in line]
+        line = [
+            {**(afvist.without(new) if pick else new), **pick}
+            if q is item
+            else {**(afvist.without(q) if pick else q), **pick}
+            if (q.get("provider"), q.get("model")) == was
+            else q
+            for q in line
+        ]
         save_changes(chat_id, {"queue": line, **more})
     waiting.wake()
     return {"queue": line}

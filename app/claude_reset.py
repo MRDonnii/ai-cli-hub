@@ -54,7 +54,7 @@ def _rows(block: Any) -> list[dict[str, Any]] | None:
         if not isinstance(g, dict) or not re.fullmatch(r"[\w.-]{1,100}", str(g.get("id") or "")):
             continue
         start, end = (usage_manager._parse_expiry_value(g.get(k)) for k in ("starts_at", "ends_at"))
-        left = usage_manager._safe_count(g.get("resets_left"))
+        left = usage_manager._grant_resets_left(g)
         rows.append({"id": str(g["id"]), "left": left, "status": "available" if left and not (start and start[0] > time.time()) else "none",
                      "expiresAt": int(end[0]) if end else None, "usable": bool(g.get("usable_now")), "label": str(g.get("label") or "")[:120]})
     return rows

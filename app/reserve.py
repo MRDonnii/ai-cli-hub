@@ -7,12 +7,14 @@ nye tilbage i datamappen. `hold` kører, før resten af hubben er hentet ind, s�
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import socket
 import time
 import urllib.error
 import urllib.request
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +22,17 @@ DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
 FILE = DATA_DIR / "reserve.json"
 RUN = Path(os.environ.get("AI_HUB_RUN_DIR", "/run/ai-hub"))
 NAME = os.environ.get("AI_HUB_RESERVE", "")  # sat, når det er reserven, der kører
-UNREACHABLE_S = float(os.environ.get("AI_HUB_RESERVE_TRY_S", "12"))
+
+
+def _default_unreachable_s() -> float:
+    """Kun relevant, når der er en reserve: et kort udfald på nettet ved opstart må ikke give to hubber på samme tid."""
+    try:
+        return float(os.environ.get("AI_HUB_RESERVE_TRY_S", "").strip() or 25)
+    except ValueError:
+        return 25.0
+
+
+UNREACHABLE_S = _default_unreachable_s()
 SILENT_S = float(os.environ.get("AI_HUB_RESERVE_SILENT_S", "240"))
 STUCK_S = 1800
 
@@ -49,6 +61,71 @@ def call(path: str, post: bool = False, timeout: float = 4) -> dict[str, Any] | 
             return data if isinstance(data, dict) else None
     except (OSError, ValueError):
         return None
+
+
+def telemetry() -> dict[str, Any]:
+    """Kort status om reserve-kopien til driftshelbred uden at blokere længe."""
+    cfg = config()
+    if not cfg:
+        return {
+            "configured": False,
+            "here": bool(NAME),
+            "name": NAME or "",
+            "mode": "off",
+            "active": False,
+            "reachable": False,
+            "last_sync_at": 0,
+            "sync_age_s": None,
+            "clock_skew_s": None,
+            "error": "",
+        }
+    now = time.time()
+    skew_s: int | None = None
+    state: dict[str, Any] | None = None
+    req = urllib.request.Request(
+        f"{cfg['url'].rstrip('/')}/state",
+        method="GET",
+        headers={"Authorization": f"Bearer {cfg['token']}"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=2.5) as res:
+            raw_date = res.headers.get("Date")
+            if raw_date:
+                with contextlib.suppress(TypeError, ValueError):
+                    skew_s = int(round(parsedate_to_datetime(raw_date).timestamp() - time.time()))
+            parsed = json.load(res)
+            if isinstance(parsed, dict):
+                state = parsed
+    except (OSError, ValueError):
+        state = None
+    if state is None:
+        return {
+            "configured": True,
+            "here": bool(NAME),
+            "name": NAME or cfg.get("name") or "Reserven",
+            "mode": "unknown",
+            "active": False,
+            "reachable": False,
+            "last_sync_at": 0,
+            "sync_age_s": None,
+            "clock_skew_s": None,
+            "error": "Reserven svarer ikke",
+        }
+    last_ok = int(state.get("last_ok") or 0)
+    return {
+        "configured": True,
+        "here": bool(NAME),
+        "name": NAME or state.get("name") or cfg.get("name") or "Reserven",
+        "mode": str(state.get("mode") or ("active" if NAME else "standby")),
+        "active": state.get("mode") == "active",
+        "reachable": True,
+        "last_sync_at": last_ok,
+        "sync_age_s": max(0, int(now - last_ok)) if last_ok else None,
+        "clock_skew_s": skew_s,
+        "ready": str(state.get("ready") or ""),
+        "step": str(state.get("step") or ""),
+        "error": str(state.get("error") or ""),
+    }
 
 
 def _life() -> str:
@@ -153,7 +230,11 @@ async def hold(link: socket.socket, listen: int) -> bool:
         await asyncio.sleep(0.1)
     # Læseren må ikke nå at tage beskeder, som resten af hubben skal have.
     listening.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await listening
     door.close()
+    with contextlib.suppress(asyncio.TimeoutError):  # en browser, der hænger, må ikke holde hubben tilbage
+        await asyncio.wait_for(door.wait_closed(), 6)
     writer.transport.pause_reading()
     writer.transport.abort()
     _clear()

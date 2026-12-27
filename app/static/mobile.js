@@ -144,10 +144,19 @@
       if (now?.visit !== visit) history.replaceState({ mb: 0, visit }, '');
       for (let i = have + 1; i <= want; i += 1) history.pushState({ mb: i, visit }, '');
       if (want < have) {
-        goingBack = setTimeout(() => { goingBack = 0; settle(); }, 900);
+        waitBack(have, 1);
         history.go(want - have);
       }
     }, 0);
+  }
+  // Et skridt tilbage kan være længe om at lande på en travl telefon. Bedes der om det igen imens, går siden for langt
+  // tilbage og kan ende uden for hubben. Er der intet sket efter ti forsøg, opgives det, og der prøves forfra.
+  function waitBack(from, tries) {
+    goingBack = setTimeout(() => {
+      if (step(history.state) === from && tries < 10) { waitBack(from, tries + 1); return; }
+      goingBack = 0;
+      settle();
+    }, 900);
   }
   window.addEventListener('popstate', (e) => {
     if (goingBack) { clearTimeout(goingBack); goingBack = 0; settle(); return; }
@@ -208,7 +217,10 @@
   function kindNow() {
     const at = where();
     if (at === 'view') return '';
-    if (at === 'chat' && pending?.cid) return kindOf(state.chats.find((c) => c.id === pending.cid) || {}) === 'chat' ? 'chat' : 'agent';
+    if (at === 'chat' && pending?.cid) {
+      const c = state.chats.find((x) => x.id === pending.cid);
+      return !c ? '' : kindOf(c) === 'chat' ? 'chat' : 'agent'; // en ukendt samtale kendes først, når den er hentet
+    }
     if (at === 'page') return tab === 'code' ? 'agent' : '';
     if (at === 'home' && leaving) return 'chat';
     return window.__draftKey() ? window.__kind.surface() : ''; // tom, til den første samtale eller forsiden er klar
@@ -360,7 +372,7 @@
   function paintTop() {
     if (!phone.matches) return;
     const c = pending ? state.chats.find((x) => x.id === pending.cid) : activeRow() || state.activeChat;
-    text(title.firstChild, pending?.start ? '' : c && !pending?.send ? titleOf(c) : 'Ny samtale');
+    text(title.firstChild, pending?.start || (pending?.cid && !c) ? '' : c && !pending?.send ? titleOf(c) : 'Ny samtale');
     title.classList.toggle('new', listed().some((x) => window.__kind.fits(x) && x.id !== state.activeChatId && x.id !== pending?.cid && (fresh(x) || atWork(x))));
     const at = where();
     const ask = at === 'chat' || innerWidth < 390 ? 'Skriv en besked' /* den lange er der ikke plads til på en smal telefon */ : 'Spørg om hvad som helst';
@@ -485,7 +497,7 @@
   const openFirst = window.__openChat;
   window.__openChat = (cid, auto = false) => {
     const c = state.chats.find((x) => x.id === cid);
-    if (!phone.matches || auto || !loggedIn() || !c || (!c.message_count && !busy(c))) return openFirst(cid, auto);
+    if (!phone.matches || auto || !loggedIn() || (c && !c.message_count && !busy(c))) return openFirst(cid, auto); // en ukendt samtale får også ventelinjer
     if (leaving) { stopMoves(); leaving = false; }
     if (cid === state.activeChatId) { pending = null; sync(); return openFirst(cid, auto); }
     // Er samtalen husket, står den der allerede, når openFirst vender tilbage. Så skal der ingen ventelinjer vises.
@@ -621,12 +633,15 @@
       items: [
         { icon: 'search', text: 'Find i samtalen', run: () => window.__find.open() },
         { icon: 'edit', text: 'Omdøb', run: () => window.__renameChat(c.id) },
+        // Knappen i skrivefeltet ses først, når man skriver. Her nås modellen uden at få tastaturet frem.
+        { icon: 'skills', text: 'Skift model', sub: chipName.textContent, run: () => modelSheet() },
         { icon: 'projects', text: 'Flyt til projekt', run: () => projectPicker(c) },
         '-',
         agent && { icon: 'file', text: 'Filer og ændringer', run: () => $('chat-git-toggle').click() },
         agent && { icon: 'terminal', text: 'Åbn i terminal', run: () => $('chat-open-term-btn').click() },
         { icon: 'meter', text: 'Forbrug lige nu', run: () => window.__forbrug.open() },
         { icon: 'save', text: 'Hent samtalen', run: () => window.__away.save(c.id) },
+        { icon: 'meter', text: 'Loft for samtalen', run: () => window.__loft.open(c.id) },
         '-',
         archiveItem(c),
         removeItem(c),
@@ -837,6 +852,7 @@
         row({ icon: 'pin', text: c.pinned ? 'Frigør' : 'Fastgør', run: () => { me.close(); window.__pages.pin(c.id, !c.pinned); } }),
         row({ icon: 'copy', text: 'Kopiér samtalen', run: () => { me.close(); window.__pages.copy(c); } }),
         row({ icon: 'save', text: 'Hent samtalen', run: () => { me.close(); window.__away.save(c.id); } }),
+        row({ icon: 'meter', text: 'Loft for samtalen', run: () => { me.close(); window.__loft.open(c.id); } }),
         row({ icon: 'archive', text: 'Arkivér', run: () => { me.close(); window.__away.archive(c).then(paintSide); } }),
         row({ icon: 'trash', text: 'Slet samtalen', danger: true, run: () => { me.close(); window.__away.remove(c).then(paintSide); } })),
     });
@@ -1314,7 +1330,7 @@
   // Et tryk yderst til venstre hører til det, der ligger under kanten
   edge.addEventListener('click', (e) => {
     edge.style.pointerEvents = 'none';
-    document.elementFromPoint(e.clientX, e.clientY)?.closest('button, a, [onclick], [role="button"]')?.click();
+    document.elementFromPoint(e.clientX, e.clientY)?.closest('button, a, label, input, select, textarea, summary, [data-tap], [onclick], [role="button"]')?.click();
     edge.style.pointerEvents = '';
   });
 
@@ -1395,7 +1411,7 @@
   $('chat-project-sel').addEventListener('change', syncSoon);
   phone.addEventListener('change', sync);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) syncSoon(); });
-  setInterval(() => { if (!document.hidden && shown === 'home') paintHome(); }, 30000);
+  window.__every(() => { if (!document.hidden && shown === 'home') paintHome(); }, 30000);
   // Hilsenen glider på plads, når tastaturet kommer frem eller går væk
   const helloBox = home.firstElementChild;
   let helloTop = 0, helloAnim = null;

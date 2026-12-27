@@ -22,7 +22,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from app import handover, slots, vm_inside
 
-APP_VERSION = "4.40.0"
+APP_VERSION = "4.41.0"
 
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
 STATUS_FILE = DATA_DIR / "self_update.json"
@@ -240,7 +240,7 @@ def _previous() -> tuple[Path | None, str]:
     slot = slots.previous()
     if slot:
         version = slots.version_of(slot)
-        if _parse_version(version) < _parse_version(APP_VERSION):
+        if _parse_version(version) <= _parse_version(APP_VERSION):
             return slot, version
     return None, ""
 
@@ -358,8 +358,19 @@ def _local_profile(root: Path) -> None:
             for public, local in names.items():
                 text = text.replace(public, local)
             if path.name in ("rc_manager.py", "app_projects.py"):
-                text = re.sub(r"\bprimary\b", primary.split("-", 1)[1], text)
-                text = re.sub(r"\bsecondary\b", secondary.split("-", 1)[1], text)
+                p_short = primary.split("-", 1)[1]
+                s_short = secondary.split("-", 1)[1]
+                for old_s, new_s in (
+                    ('"primary"', f'"{p_short}"'),
+                    ("'primary'", f"'{p_short}'"),
+                    ('"secondary"', f'"{s_short}"'),
+                    ("'secondary'", f"'{s_short}'"),
+                    ("-primary", f"-{p_short}"),
+                    ("-secondary", f"-{s_short}"),
+                    ("=primary", f"={p_short}"),
+                    ("=secondary", f"={s_short}"),
+                ):
+                    text = text.replace(old_s, new_s)
         path.write_text(text, encoding="utf-8")
 
     # Det offentlige billede starter vagten direkte. Her klargør vores eget startscript først maskinerne.
@@ -424,6 +435,8 @@ def _stage_release(root: Path) -> Path:
         managed = {"app", "bin", "BASE", "Dockerfile", "supervisor.py", "requirements.txt", "vmnet.c"}
         if (root / "entrypoint.sh").is_file() and not (src / "rollout.sh").exists():
             managed.add("entrypoint.sh")
+        if (root / ".dockerignore").is_file():
+            managed.add(".dockerignore")
         shutil.copytree(src, stage, symlinks=True, copy_function=os.link, dirs_exist_ok=True,
                         ignore=lambda folder, _: managed | {".hub-release.json", stage.name} if Path(folder) == src else set())
         for name in managed:
@@ -510,6 +523,7 @@ async def _run_self_update_worker(source: str, channel: str, restart_policy: str
     log_lines: list[str] = []
     stage = None
     exchanged = False
+    rollout_started = False
 
     def _save(status: str, phase: str, **extra: Any) -> None:
         _write_status({
@@ -633,8 +647,10 @@ async def _run_self_update_worker(source: str, channel: str, restart_policy: str
         _, err = await rproc.communicate()
         if rproc.returncode != 0:
             raise RuntimeError(f"Serveren kunne ikke genstarte hubben: {err.decode('utf-8', errors='replace').strip()[-300:] or f'kode {rproc.returncode}'}")
+        rollout_started = True
         while _current_job().get("status") == "restarting":  # lykkes det, lukkes denne udgave her
             await asyncio.sleep(2)
+        rollout_started = False  # rollout.sh meldte fejl, så den gamle kører videre, og kildekoden skal byttes tilbage
     except _Cancelled:
         _save("idle", "Opdateringen blev annulleret")
     except Exception as exc:
@@ -644,13 +660,13 @@ async def _run_self_update_worker(source: str, channel: str, restart_policy: str
         _CAN_CANCEL = False
         handover.rest(False)
         vm_inside.open_again()
-        if stage and exchanged:
+        if stage and exchanged and not rollout_started:
             try:
                 _exchange(stage)
             except Exception as exc:
                 _save("error", f"Den gamle kildekode ligger i {stage.name}. {exc}")
                 return
-        if stage:
+        if stage and not rollout_started:
             await asyncio.to_thread(shutil.rmtree, stage, True)
 
 

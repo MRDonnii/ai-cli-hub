@@ -8,6 +8,7 @@ udpakket størrelse og kun kendte filnavne.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import gzip
 import hashlib
 import io
@@ -33,7 +34,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Uplo
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from app import accounts, auth, chat_manager, guests, prefs, skills_manager
+from app import accounts, auth, chat_manager, filer, guests, prefs, security_log, skills_manager
 from app.auth import get_current_user
 from app.self_update import APP_VERSION
 
@@ -90,9 +91,11 @@ EXCLUDED_TOP: frozenset[str] = frozenset({
     "agent-bevis",
     "usb-lov.json",
     "gaesterum",
+    "hukommelse.json",
+    "usage_last.json",
 })
 EXCLUDED_PREFIXES = ("gemini-chat", "gaest-codex", ".ts-", ".agent-bevis")
-EXCLUDED_SUFFIXES = (".lock", ".tmp", ".ny", ".kladde", ".pid", ".sock", ".broken", ".bak")
+EXCLUDED_SUFFIXES = (".lock", ".tmp", ".ny", ".kladde", ".pid", ".sock", ".broken", ".bak", ".tgz")
 
 # Udtrykkelig liste over filer og mapper med adgangskoder, nøgler og logins.
 SECRET_FILES: frozenset[str] = frozenset({
@@ -122,6 +125,7 @@ KNOWN_FILES: frozenset[str] = frozenset({
     "welcome.json",
     "skills.json",
     "schedules.json",
+    "reset_plans.json",
     "account_names.json",
     "accounts.json",
     "machines.json",
@@ -184,7 +188,7 @@ def _is_excluded(parts: tuple[str, ...]) -> bool:
     if top in EXCLUDED_TOP or any(top.startswith(p) for p in EXCLUDED_PREFIXES):
         return True
     for part in parts:
-        if ".ødelagt-" in part or any(part.endswith(s) for s in EXCLUDED_SUFFIXES):
+        if ".ødelagt-" in part or ".bak" in part or any(part.endswith(s) for s in EXCLUDED_SUFFIXES):
             return True
     return False
 
@@ -620,7 +624,7 @@ def _write_archive(sink: _QueueWriter, include_secrets: bool, password: str) -> 
                             info.mtime = int(st.st_mtime)
                             try:
                                 tar.addfile(info, _ExactReader(fh, st.st_size))
-                            except OSError as exc:  # filen er begyndt i kopien, så resten ville blive ulæselig
+                            except (OSError, ValueError) as exc:  # filen er begyndt i kopien, så resten ville blive ulæselig
                                 raise RuntimeError(f"{rel} blev ændret, mens kopien blev lavet") from exc
                 except (FileNotFoundError, OSError):
                     # Filen blev fjernet eller ændret imens; spring roligt over.
@@ -969,11 +973,16 @@ def _safe_target(rel: str) -> Path:
 
 
 def _atomic_write(target: Path, data: bytes, secret: bool = False) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    if secret and target.parent != DATA_DIR:
-        os.chmod(target.parent, 0o700)
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # Alle mapper under datamappen sikres med 0o700, og alle gendannede datafiler med 0o600.
+    cur = target.parent
+    data_root = DATA_DIR.resolve()
+    while cur != DATA_DIR and cur.resolve() != data_root and cur != cur.parent:
+        with contextlib.suppress(OSError):
+            os.chmod(cur, 0o700)
+        cur = cur.parent
     tmp = target.with_name(f"{target.name}.{secrets.token_hex(4)}.tmp")
-    mode = 0o600 if secret else 0o644
+    mode = 0o600
     try:
         with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode), "wb") as fh:
             fh.write(data)
@@ -1022,6 +1031,18 @@ def _merge_json_file(rel: str, local_raw: bytes, inc_raw: bytes) -> tuple[bytes 
             return None, 0
         out = {**local, "tasks": merged_tasks}
         return json.dumps(out, indent=2, ensure_ascii=False).encode("utf-8"), added
+
+    if rel == "reset_plans.json" and isinstance(local, dict) and isinstance(incoming, dict):
+        out = dict(local)
+        added = 0
+        for acc, plan in incoming.items():
+            if not isinstance(plan, dict):
+                continue
+            cur = out.get(acc)
+            if not isinstance(cur, dict) or float(plan.get("at") or 0) > float(cur.get("at") or 0):
+                out[acc] = plan
+                added += 1
+        return (json.dumps(out, indent=2, ensure_ascii=False).encode("utf-8"), added) if added else (None, 0)
 
     if rel in ("account_names.json", "claude_titles.json") and isinstance(local, dict) and isinstance(incoming, dict):
         out = dict(local)
@@ -1086,6 +1107,32 @@ def _merge_json_file(rel: str, local_raw: bytes, inc_raw: bytes) -> tuple[bytes 
         return json.dumps(out, ensure_ascii=False).encode("utf-8"), added
 
     return None, 0
+
+
+@contextlib.contextmanager
+def _json_lock(rel: str, target: Path) -> Iterator[None]:
+    """Modulets egen lås og derefter fillåsen. Samme rækkefølge som der, hvor filen ellers skrives."""
+    with contextlib.ExitStack() as stack:
+        if rel == "prefs.json":
+            stack.enter_context(prefs._LOCK)
+        elif rel == "accounts.json":
+            stack.enter_context(accounts._lock)
+        elif rel == "skills.json":
+            stack.enter_context(skills_manager._sync_lock())
+        stack.enter_context(filer._lock(target))
+        yield
+
+
+def _rotate_restore_snapshots(max_keep: int = 5) -> None:
+    if not BACKUPS_DIR.is_dir():
+        return
+    snaps = sorted(
+        (p for p in BACKUPS_DIR.iterdir() if p.is_dir() and p.name.startswith("foer-gendannelse-")),
+        key=lambda p: (p.stat().st_mtime, p.name),
+        reverse=True,
+    )
+    for old in snaps[max_keep:]:
+        shutil.rmtree(old, ignore_errors=True)
 
 
 def _invalidate_caches(skills_changed: bool) -> None:
@@ -1227,18 +1274,25 @@ def restore_archive(path: Path, password: str, restore_secrets: bool = False) ->
 
                 if not target.exists():
                     # Gemte ændringer rummer indholdet af brugerens filer, så kun hubben må læse dem.
-                    _atomic_write(target, raw, secret=parts[0] == "changes")
-                    added_files += 1
+                    if len(parts) == 1 and rel.endswith(".json"):
+                        with _json_lock(rel, target):
+                            if not target.exists():
+                                _atomic_write(target, raw, secret=False)
+                                added_files += 1
+                    else:
+                        _atomic_write(target, raw, secret=parts[0] == "changes")
+                        added_files += 1
                     if rel == "skills.json":
                         skills_changed = True
                 elif len(parts) == 1 and rel.endswith(".json"):
-                    merged_raw, added_n = _merge_json_file(rel, target.read_bytes(), raw)
-                    if merged_raw is not None:
-                        snapshot(rel, target)
-                        _atomic_write(target, merged_raw, secret=False)
-                        merged_settings += added_n
-                        if rel == "skills.json":
-                            skills_changed = True
+                    with _json_lock(rel, target):
+                        merged_raw, added_n = _merge_json_file(rel, target.read_bytes(), raw)
+                        if merged_raw is not None:
+                            snapshot(rel, target)
+                            _atomic_write(target, merged_raw, secret=False)
+                            merged_settings += added_n
+                            if rel == "skills.json":
+                                skills_changed = True
         finally:
             try:
                 tar.close()
@@ -1246,6 +1300,7 @@ def restore_archive(path: Path, password: str, restore_secrets: bool = False) ->
                 pass
             fh.close()
 
+        _rotate_restore_snapshots(max_keep=5)
         _invalidate_caches(skills_changed)
 
     return {
@@ -1281,7 +1336,7 @@ def api_backup_info(_user: str = Depends(_only_owner)):
 
 
 @router.post("/api/backup/download")
-def api_backup_download(body: DownloadBody, _user: str = Depends(_only_owner)):
+def api_backup_download(body: DownloadBody, request: Request, _user: str = Depends(_only_owner)):
     password = body.password
     if body.include_secrets:
         if len(password) < _MIN_PASSWORD or not password.strip():
@@ -1291,6 +1346,7 @@ def api_backup_download(body: DownloadBody, _user: str = Depends(_only_owner)):
             )
     else:
         password = ""
+    security_log.record("backup_download", actor=_user, ip=auth.client_ip(request), ok=True, detail={"secrets": bool(body.include_secrets)})
     stamp = datetime.now().strftime("%Y-%m-%d")
     if body.include_secrets:
         filename = f"ai-cli-hub-kopi-med-noegler-{stamp}.tar.gz.enc"
@@ -1352,14 +1408,114 @@ async def api_backup_inspect(
 
 
 @router.post("/api/backup/restore")
-def api_backup_restore(body: RestoreBody, _user: str = Depends(_only_owner)):
+def api_backup_restore(body: RestoreBody, request: Request, _user: str = Depends(_only_owner)):
     path = _stage_path(body.token)
+    who = auth.client_ip(request)
+
+    def note(ok: bool) -> None:
+        security_log.record("backup_restore", actor=_user, ip=who, ok=ok, detail={"secrets": bool(body.restore_secrets)})
+
     try:
         result = restore_archive(path, body.password, restore_secrets=body.restore_secrets)
     except WrongPasswordError as exc:
+        note(False)
         raise HTTPException(status_code=400, detail=str(exc)) from None
     except BadArchiveError as exc:
+        note(False)
         path.unlink(missing_ok=True)
         raise HTTPException(status_code=400, detail=str(exc)) from None
+    note(True)
     path.unlink(missing_ok=True)
     return result
+
+
+# --- Automatisk snapshot-rotation & driftshelbred ---
+
+def scheduled_snapshot(
+    password: str = "",
+    include_secrets: bool = False,
+    keep_days: int = 7,
+) -> dict[str, Any]:
+    """Laver et lokalt snapshot i BACKUPS_DIR og sletter automatiske snapshots ældre end `keep_days` døgn."""
+    pwd = password or os.environ.get("AI_HUB_BACKUP_PASSWORD", "")
+    encrypted = len(pwd) >= _MIN_PASSWORD and bool(pwd.strip())
+    use_secrets = bool(include_secrets and encrypted)
+    use_password = pwd if encrypted else ""
+
+    BACKUPS_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):
+        os.chmod(BACKUPS_DIR, 0o700)
+
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    ext = "tar.gz.enc" if encrypted else "tar.gz"
+    dest = BACKUPS_DIR / f"auto-{stamp}.{ext}"
+    tmp = BACKUPS_DIR / f".auto-{stamp}.{secrets.token_hex(4)}.tmp"
+    written = 0
+    try:
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
+            for chunk in stream_backup(use_secrets, use_password):
+                out.write(chunk)
+                written += len(chunk)
+        tmp.replace(dest)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+    now = time.time()
+    meta = _read_meta()
+    meta["last_backup_at"] = int(meta.get("last_backup_at") or now)
+    meta["last_snapshot_at"] = int(now)
+    meta["last_snapshot_file"] = dest.name
+    _write_meta(meta)
+
+    cutoff = now - max(1, int(keep_days)) * 86400
+    removed = 0
+    snaps = sorted(
+        (p for p in BACKUPS_DIR.iterdir() if p.is_file() and p.name.startswith("auto-")),
+        key=lambda p: (p.stat().st_mtime, p.name),
+        reverse=True,
+    )
+    for old in snaps[1:]:
+        try:
+            if old.stat().st_mtime < cutoff:
+                old.unlink(missing_ok=True)
+                removed += 1
+        except OSError:
+            continue
+
+    return {
+        "ok": True,
+        "file": dest.name,
+        "path": str(dest),
+        "bytes": written,
+        "encrypted": encrypted,
+        "includes_secrets": use_secrets,
+        "created_at": int(now),
+        "removed": removed,
+    }
+
+
+def status() -> dict[str, Any]:
+    """Kort status om seneste sikkerhedskopi til driftshelbred."""
+    meta = _read_meta()
+    last_at = int(meta.get("last_backup_at") or 0)
+    now = time.time()
+    age_s = max(0, int(now - last_at)) if last_at else None
+    age_days = round(age_s / 86400, 1) if age_s is not None else None
+    auto_count = 0
+    restore_count = 0
+    if BACKUPS_DIR.is_dir():
+        for p in BACKUPS_DIR.iterdir():
+            if p.is_file() and p.name.startswith("auto-"):
+                auto_count += 1
+            elif p.is_dir() and p.name.startswith("foer-gendannelse-"):
+                restore_count += 1
+    return {
+        "last_backup_at": last_at,
+        "last_snapshot_at": int(meta.get("last_snapshot_at") or 0),
+        "age_s": age_s,
+        "age_days": age_days,
+        "stale": last_at == 0 or (age_days is not None and age_days > 14),
+        "includes_secrets": bool(meta.get("includes_secrets")),
+        "auto_snapshots": auto_count,
+        "restore_snapshots": restore_count,
+    }

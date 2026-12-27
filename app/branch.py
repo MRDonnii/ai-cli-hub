@@ -33,7 +33,7 @@ _checks: dict[str, asyncio.Task[None] | None] = {}  # nøglen er den skjulte sam
 def visible(chat: dict[str, Any]) -> list[Message]:
     """Beskederne, som samtalen fortsætter fra: af flere svar på det samme kun det valgte."""
     msgs = chat.get("messages") or []
-    asked = {m.get("id") for m in msgs if m["role"] == "user"}
+    asked = {m["id"] for m in msgs if m["role"] == "user" and m.get("id")}  # uden id kan intet være et ekstra svar på den
     main: list[Message] = []
     extra: dict[str, dict[str, list[Message]]] = {}
     for m in msgs:
@@ -250,7 +250,10 @@ def _find(chat: dict[str, Any], message_id: str) -> list[Message]:
     if not m:
         raise HTTPException(status_code=404, detail="Beskeden findes ikke mere")
     view = visible({**chat, "picks": {**(chat.get("picks") or {}), _question_of(msgs, m): m.get("alt") or ""}})
-    return view[: next(i for i, x in enumerate(view) if x is m) + 1]
+    idx = next((i for i, x in enumerate(view) if x is m), -1)
+    if idx < 0:
+        raise HTTPException(status_code=404, detail="Beskeden findes ikke i denne gren")
+    return view[: idx + 1]
 
 
 def _question_of(msgs: list[Message], m: Message) -> str:
@@ -449,7 +452,7 @@ def api_branch(chat_id: str, body: PointBody, _user: str = Depends(get_current_u
     )
 
     def bring(files: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return [(lend([a], chats.UPLOADS_DIR / new["id"]) or [a])[0] for a in files]
+        return [(lend([a], chats.UPLOADS_DIR / new["id"], chats.UPLOADS_DIR / chat_id) or [a])[0] for a in files]
 
     for m in kept:
         if files := m.get("attachments"):
@@ -507,7 +510,7 @@ async def api_check(chat_id: str, body: PointBody, _user: str = Depends(get_curr
         tmp = chats.create_chat(title="Kontrol", cwd=chat.get("cwd"), provider=by["provider"], model=by["model"], mode="plan", surface="chat")["id"]
         chats.save_changes(tmp, {"no_app": True, "sync_hidden": True})
         prompt = (_CHECK.replace("kort dansk", "kort engelsk") if sprog.english() else _CHECK).format(question=str(question.get("content") or "")[:_ANSWER_ROOM], answer=_said(answer)[:_ANSWER_ROOM], steps=_steps(answer))
-        files = await asyncio.to_thread(lend, question.get("attachments") or [], chats.UPLOADS_DIR / tmp)
+        files = await asyncio.to_thread(lend, question.get("attachments") or [], chats.UPLOADS_DIR / tmp, chats.UPLOADS_DIR / chat_id)
         if replace({**by, "state": "running", "run": tmp, "started_at": int(time.time())}):
             _checks[tmp] = asyncio.create_task(_run_check(chat_id, body.message_id, tmp, prompt, by, files))
         else:
@@ -522,14 +525,18 @@ async def api_check(chat_id: str, body: PointBody, _user: str = Depends(get_curr
     return {"ok": True}
 
 
-def lend(attachments: list[dict[str, Any]], folder: Path) -> list[dict[str, Any]]:
-    """En samtale må kun læse i sin egen mappe, så filerne kopieres derover."""
+def lend(attachments: list[dict[str, Any]], folder: Path, source_dir: Path | None = None) -> list[dict[str, Any]]:
+    """En samtale må kun læse i sin egen mappe, så filerne kopieres derover uden at overskrive eksisterende filer."""
+    base = (source_dir or chats.UPLOADS_DIR).resolve()
     out = []
     for a in attachments:
         src = Path(str(a.get("path") or "")).resolve()
-        if chats.UPLOADS_DIR.resolve() in src.parents and src.is_file():
+        if base in src.parents and src.is_file():
             folder.mkdir(parents=True, exist_ok=True)
-            out.append({**a, "path": str(shutil.copy(src, folder / src.name)), "url": f"/api/chats/{folder.name}/files/{src.name}"})
+            dest = folder / src.name
+            if dest.exists():
+                dest = folder / f"{src.stem}-{secrets.token_hex(3)}{src.suffix}"
+            out.append({**a, "path": str(shutil.copy(src, dest)), "url": f"/api/chats/{folder.name}/files/{dest.name}"})
     return out
 
 

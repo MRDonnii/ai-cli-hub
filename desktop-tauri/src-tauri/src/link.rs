@@ -102,7 +102,7 @@ pub fn keep<P: Peer>(peer: &P, hub: impl Fn() -> Option<String>, login: impl Fn(
             continue;
         };
         let begun = Instant::now();
-        let why = match connect(&now, P::PATH, &login(&now)) {
+        let why = match connect(&now, P::PATH, &login) {
             Ok(mut socket) => {
                 let why = talk(&mut socket, peer, || told(Line::On), || hub().is_some_and(|h| h == now));
                 let _ = wait_for_it(socket.get_ref(), true);
@@ -146,9 +146,18 @@ fn socket_url(url: &str, path: &str) -> Option<String> {
     }))
 }
 
-fn connect(hub: &str, path: &str, cookie: &str) -> Result<Socket, Line> {
+fn redirect_login_url(wss_url: &str) -> String {
+    if let Some(rest) = wss_url.strip_prefix("wss://") {
+        format!("https://{rest}")
+    } else {
+        wss_url.to_string()
+    }
+}
+
+fn connect(hub: &str, path: &str, login: &impl Fn(&str) -> String) -> Result<Socket, Line> {
     let first = socket_url(hub, path).ok_or(Line::Lost)?;
-    match open(&first, cookie) {
+    let first_cookie = login(hub);
+    match open(&first, &first_cookie) {
         Err(Refused::Moved(to)) => {
             // Often from http to https. Never to another machine, because the login goes along.
             let host = |u: &str| u.parse::<Uri>().ok().and_then(|u| u.host().map(str::to_lowercase));
@@ -156,6 +165,9 @@ fn connect(hub: &str, path: &str, cookie: &str) -> Result<Socket, Line> {
             if !to.starts_with("wss://") || host(&to) != host(&first) {
                 return Err(Line::Refused);
             }
+            let https_url = redirect_login_url(&to);
+            let https_cookie = login(&https_url);
+            let cookie = if https_cookie.is_empty() { &first_cookie } else { &https_cookie };
             open(&to, cookie).map_err(Refused::line)
         }
         other => other.map_err(Refused::line),
@@ -358,12 +370,13 @@ fn flush(socket: &mut Socket, wire: &Wire, sent: &Receiver<Message>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::socket_url;
+    use super::{redirect_login_url, socket_url};
 
     #[test]
     fn the_line_goes_to_the_chosen_hub() {
         assert_eq!(socket_url("https://hub.example.com/", "/ws/companion").as_deref(), Some("wss://hub.example.com/ws/companion"));
         assert_eq!(socket_url("http://hub.example.com:8560", "/ws/usb").as_deref(), Some("ws://hub.example.com:8560/ws/usb"));
         assert_eq!(socket_url("file:///x", "/ws/usb"), None);
+        assert_eq!(redirect_login_url("wss://hub.example.com/ws/companion"), "https://hub.example.com/ws/companion");
     }
 }

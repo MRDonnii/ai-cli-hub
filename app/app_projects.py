@@ -48,8 +48,23 @@ def _known(prefix: str, name: str, folder: str) -> str | None:
     return None
 
 
+def _primary_claude() -> tuple[str, str]:
+    """Finder aktiv primær Claude-konto via accounts.listed('claude')."""
+    listed = accounts.listed("claude")
+    acc = (
+        next((a for a in listed if a.get("base") and accounts.logged_in(a["id"])), None)
+        or next((a for a in listed if accounts.logged_in(a["id"])), None)
+        or next((a for a in listed if a.get("base")), None)
+        or (listed[0] if listed else None)
+    )
+    acc_id = str(acc["id"]) if acc else "claude-primary"
+    rc_tag = acc_id.split("-", 1)[1] if "-" in acc_id else acc_id
+    return acc_id, rc_tag
+
+
 def _in_claude(name: str, folder: str) -> str | None:
-    if not shutil.which("claude") or not accounts.logged_in("claude-primary"):
+    acc_id, rc_tag = _primary_claude()
+    if not shutil.which("claude") or not accounts.logged_in(acc_id):
         return None
     if not folder.isprintable():  # stien skrives på én linje i en fil, som systemet læser
         raise ValueError("Mappens navn indeholder tegn, der ikke kan bruges")
@@ -58,16 +73,16 @@ def _in_claude(name: str, folder: str) -> str | None:
     rc_manager.CLAUDE_RC_DIR.mkdir(parents=True, exist_ok=True)
     # Samme endelse som de andre projekter på kontoen, fx "Navn (Hjemme)".
     suffix = ""
-    for f in sorted(rc_manager.CLAUDE_RC_DIR.glob("*-primary.env")):
+    for f in sorted(rc_manager.CLAUDE_RC_DIR.glob(f"*-{rc_tag}.env")):
         if m := re.search(r"\([^()]*\)", rc_manager._parse_env_file(f).get("RC_NAME", "")):
             suffix = " " + m.group(0)
             break
     base = _slug(name)
-    stem, n = f"{base}-primary", 2
+    stem, n = f"{base}-{rc_tag}", 2
     while (rc_manager.CLAUDE_RC_DIR / f"{stem}.env").exists():
-        stem, n = f"{base}-{n}-primary", n + 1
+        stem, n = f"{base}-{n}-{rc_tag}", n + 1
     (rc_manager.CLAUDE_RC_DIR / f"{stem}.env").write_text(
-        f"RC_ACCOUNT=primary\nRC_DIR={folder}\nRC_NAME={name}{suffix}\n", encoding="utf-8")
+        f"RC_ACCOUNT={rc_tag}\nRC_DIR={folder}\nRC_NAME={name}{suffix}\n", encoding="utf-8")
     service = f"claude-{stem}"
     rc_manager.set_rc_autostart(service, True)
     rc_manager.start_rc_service(service)

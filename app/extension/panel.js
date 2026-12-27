@@ -22,7 +22,7 @@ const id = () => crypto.randomUUID().replaceAll('-', '').slice(0, 16);
 const plain = (p) => String(p.chat_name || p.name).replace(/^[^\p{L}]+/u, '').replace(/ \(Konto (\d+)\)/, ' $1');
 
 let S = {}, link = null, port = null, view = 'start', chats = [], providers = [], hubTab = null;
-let chat = null, sig = '', live = null, follow = null, sending = false, made = null, files = [], turn = 0, starting = false, taken = '', myWindow = 0, tab = null;
+let chat = null, sig = '', live = null, follow = null, sending = false, made = null, files = [], turn = 0, starting = false, taken = '', myWindow = 0, tab = null, chatLoads = 0;
 
 // --- Hubben ---
 async function api(path, { body, method, signal } = {}) {
@@ -310,18 +310,23 @@ async function openChat(cid) {
 }
 // Henter kun, når der er noget nyt. Er der skrevet på hubben, kommer det også her
 async function loadChat() {
-  const mine = turn, cid = chat.id, d = await api(`/chats/${cid}?have=${encodeURIComponent(sig)}&following=${!!follow}`);
-  if (mine !== turn) return;
-  if (d.chat) { chat = d.chat; sig = d.sig; draw(); head(); fillPicks(); }
-  const run = d.active_run;
-  if (run && !follow) {
-    live = { status: run.status, parts: run.parts?.length ? run.parts : run.partial_text ? [{ t: 'text', text: run.partial_text }] : [], asks: d.asks, external: run.external, provider: run.provider };
-    drawLive();
-    if (!run.external) watch(cid);
-  } else if (!run && !follow && live) { live = null; drawLive(); }
-  if (live && !follow) live.asks = d.asks;
-  cards();
-  if ($('note').dataset.why === 'net') note();
+  chatLoads++;
+  try {
+    const mine = turn, cid = chat.id, d = await api(`/chats/${cid}?have=${encodeURIComponent(sig)}&following=${!!follow}`);
+    if (mine !== turn) return;
+    if (d.chat) { chat = d.chat; sig = d.sig; draw(); head(); fillPicks(); }
+    const run = d.active_run;
+    if (run && !follow) {
+      live = { status: run.status, parts: run.parts?.length ? run.parts : run.partial_text ? [{ t: 'text', text: run.partial_text }] : [], asks: d.asks, external: run.external, provider: run.provider };
+      drawLive();
+      if (!run.external) watch(cid);
+    } else if (!run && !follow && live) { live = null; drawLive(); }
+    if (live && !follow) live.asks = d.asks;
+    cards();
+    if ($('note').dataset.why === 'net') note();
+  } finally {
+    chatLoads--;
+  }
 }
 async function watch(cid) {
   const mine = follow = new AbortController();
@@ -682,6 +687,6 @@ async function showLog() {
   await look();
   listen();
   // Listen og den åbne samtale følger med i det, der sker på hubben
-  setInterval(() => { if (document.hidden || !S.linked || !link) return; if (view === 'list') loadList(); else if (view === 'chat' && chat?.id && !sending) loadChat().catch((e) => { if (e.net) oops(e); }); }, 1800);
+  setInterval(() => { if (document.hidden || !S.linked || !link) return; if (view === 'list') loadList(); else if (view === 'chat' && chat?.id && !sending && !chatLoads) loadChat().catch((e) => { if (e.net) oops(e); }); }, 1800);
   setInterval(() => { if (!document.hidden && S.linked && link && view === 'chat') loadList(); }, 15000);
 })();

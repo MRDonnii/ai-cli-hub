@@ -47,7 +47,7 @@
   let timer;
   window.addEventListener('aihub-login', () => {
     quiet();
-    timer ||= setInterval(() => { if (!document.hidden) quiet(); }, 60000);
+    timer ||= window.__every(() => { if (!document.hidden) quiet(); }, 60000);
   });
   window.addEventListener('aihub-account', () => setTimeout(quiet, 4000)); // siden Forbrug henter selv friske tal først
 })();

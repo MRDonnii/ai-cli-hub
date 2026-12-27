@@ -14,8 +14,8 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterator
 
-from app import claude_live, filer, handover, push, ram_guard, reset_plan, sprog
-from app.chat_manager import active_here, create_chat, is_running, load_chat, save_changes, stream_chat_turn
+from app import backup, claude_live, cli_manager, filer, handover, push, ram_guard, rc_manager, reset_plan, sprog
+from app.chat_manager import active_here, create_chat, is_archived, is_running, load_chat, save_changes, stream_chat_turn
 from app.cli_manager import start_cli_update
 
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
@@ -28,6 +28,7 @@ WORKING = "Kører..."
 ONLY_NEWS = "Dette er en planlagt opgave. Er der ikke noget, brugeren behøver at vide eller gøre, så svar kun med ordene: "
 
 _LOOP_TASK: asyncio.Task[Any] | None = None
+_CLI_WATCH_TASK: asyncio.Task[Any] | None = None
 _running: dict[str, asyncio.Task[None]] = {}
 
 
@@ -37,6 +38,13 @@ def _default_data() -> dict[str, Any]:
             "enabled": True,
             "hour": 4,
             "minute": 0,
+            "last_run_date": "",
+            "last_status": "",
+        },
+        "auto_backup": {
+            "enabled": False,
+            "hour": 3,
+            "minute": 30,
             "last_run_date": "",
             "last_status": "",
         },
@@ -117,6 +125,12 @@ def set_auto_update(enabled: bool, hour: int = 4, minute: int = 0) -> dict[str, 
     with _edit() as data:
         data["auto_update_clis"].update(enabled=bool(enabled), hour=max(0, min(23, int(hour))), minute=max(0, min(59, int(minute))))
     return data["auto_update_clis"]
+
+
+def set_auto_backup(enabled: bool, hour: int = 3, minute: int = 30) -> dict[str, Any]:
+    with _edit() as data:
+        data["auto_backup"].update(enabled=bool(enabled), hour=max(0, min(23, int(hour))), minute=max(0, min(59, int(minute))))
+    return data["auto_backup"]
 
 
 def upsert_task(
@@ -286,7 +300,7 @@ def _start(t: dict[str, Any], **reached: Any) -> str:
         raise ValueError("Hubben er ved at genstarte. Prøv igen om lidt.")
     chat_id = t.get("last_chat_id") if t.get("same_chat") else None
     chat = load_chat(chat_id) if chat_id else None
-    if not chat or chat.get("deleted"):
+    if not chat or chat.get("deleted") or is_archived(chat):
         chat_id = create_chat(title=t["name"], cwd=t.get("cwd"), provider=t.get("provider", "claude-primary"), model=t.get("model", ""), **_rights(t))["id"]
         if t.get("cwd"):  # en ny samtale hører til opgavens mappe, også når den mangler
             save_changes(chat_id, {"cwd": t["cwd"]})
@@ -305,18 +319,71 @@ async def run_task_now(task_id: str) -> dict[str, Any]:
     return {"started": True, "chat_id": _start(t)}
 
 
+async def _watch_cli_updates(jobs: dict[str, dict[str, Any]], launch_errors: dict[str, str]) -> None:
+    deadline = time.monotonic() + getattr(cli_manager, "UPDATE_TIMEOUT_S", 300) + 30
+    while any(j.get("status") == "running" for j in jobs.values()) and time.monotonic() < deadline:
+        await asyncio.sleep(1.0)
+    ok_ids = [cid for cid, j in jobs.items() if j.get("status") == "success"]
+    err_ids = [cid for cid, j in jobs.items() if j.get("status") != "success"] + list(launch_errors)
+    # Var den allerede nyest, er der intet at genstarte for.
+    if "claude" in ok_ids and "up to date" not in str(jobs["claude"].get("output") or "").lower():
+        with contextlib.suppress(Exception):
+            await asyncio.to_thread(rc_manager.restart_idle_services)
+    parts: list[str] = []
+    if ok_ids:
+        parts.append(f"OK ({', '.join(ok_ids)})")
+    if err_ids:
+        parts.append(f"Fejl ({', '.join(err_ids)})")
+    summary = " · ".join(parts) or "Ingen opdateret"
+    with contextlib.suppress(filer.FilFejl):
+        with _edit() as data:
+            data["auto_update_clis"]["last_status"] = summary
+
+
 async def _update_programs(now: datetime) -> None:
+    global _CLI_WATCH_TASK
     today = now.strftime("%Y-%m-%d")
     au = _load()["auto_update_clis"]
-    if not au.get("enabled") or au.get("last_run_date") == today or now.hour != int(au.get("hour", 4)) or now.minute < int(au.get("minute", 0)):
+    start_hour = int(au.get("hour", 4))
+    start_min = int(au.get("minute", 0))
+    end_hour = min(23, start_hour + 2)
+    if not au.get("enabled") or au.get("last_run_date") == today or (now.hour, now.minute) < (start_hour, start_min) or now.hour > end_hour:
         return
     with _edit() as data:
         data["auto_update_clis"].update(last_run_date=today, last_status=f"Startet {now.strftime('%H:%M')}")
+    jobs: dict[str, dict[str, Any]] = {}
+    launch_errors: dict[str, str] = {}
     for cid in ("claude", "codex", "agy"):
         try:
-            await start_cli_update(cid)
-        except Exception:
-            pass
+            jobs[cid] = await start_cli_update(cid)
+        except Exception as exc:
+            launch_errors[cid] = str(exc)
+    if jobs:
+        _CLI_WATCH_TASK = asyncio.create_task(_watch_cli_updates(jobs, launch_errors))
+    elif launch_errors:
+        with contextlib.suppress(filer.FilFejl):
+            with _edit() as data:
+                data["auto_update_clis"]["last_status"] = f"Fejl ({', '.join(launch_errors)})"
+
+
+async def _run_auto_backup(now: datetime) -> None:
+    today = now.strftime("%Y-%m-%d")
+    ab = _load().get("auto_backup") or {}
+    start_hour = int(ab.get("hour", 3))
+    start_min = int(ab.get("minute", 30))
+    end_hour = min(23, start_hour + 2)
+    if not ab.get("enabled") or ab.get("last_run_date") == today or (now.hour, now.minute) < (start_hour, start_min) or now.hour > end_hour:
+        return
+    with _edit() as data:
+        data["auto_backup"].update(last_run_date=today, last_status=f"Startet {now.strftime('%H:%M')}")
+    try:
+        res = await asyncio.to_thread(backup.scheduled_snapshot)
+        status = f"OK ({res.get('file') or 'snapshot'})"
+    except Exception as exc:
+        status = f"Fejl: {exc}"
+    with contextlib.suppress(filer.FilFejl):
+        with _edit() as data:
+            data["auto_backup"]["last_status"] = status
 
 
 async def tick(now: float | None = None) -> None:
@@ -326,6 +393,7 @@ async def tick(now: float | None = None) -> None:
     except Exception as exc:  # de andre opgaver skal køre alligevel
         print(f"[AI-CLI-Hub] Planlagte nulstillinger: {exc!r}", flush=True)
     await _update_programs(datetime.fromtimestamp(now))
+    await _run_auto_backup(datetime.fromtimestamp(now))
     for t in _load()["tasks"]:
         slot = _slot(t, now)
         if "slot" not in t:

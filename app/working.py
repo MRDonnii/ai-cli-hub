@@ -21,7 +21,7 @@ from pydantic import BaseModel
 
 from app import accounts, agy_helpers, claude_live, flow, handover, resume, side, spoerg, styring, watch
 from app.auth import get_current_user
-from app.chat_manager import _ACTIVE_RUNS, RUN_HELPERS, cancel_and_wait, is_running, list_chats, list_row, load_chat, run_line
+from app.chat_manager import _ACTIVE_RUNS, RUN_HELPERS, budget_status, cancel_and_wait, is_running, list_chats, list_row, load_chat, run_line, set_budget_limit
 
 router = APIRouter()
 FRESH_S = 1.0
@@ -43,17 +43,66 @@ def _helpers(chat_id: str) -> list[dict[str, Any]]:
             out.append({"kind": "helper", "name": h["name"], "model": h["model"], "since": h["since"], "step": h["step"], "at": h["at"], "about": h["about"],
                         # Et hold tæller ikke selv med, når dets agenter står for sig
                         **({"lead": True, "step": None, "say": "Styrer 1 agent" if len(crew) == 1 else f"Styrer {len(crew)} agenter"} if crew else {}),
-                        **({"task": h["task"]} if stop and h["task"] else {})})
+                        **({"task": h["task"], "helper_id": h["task"], "can_stop": True} if stop and h["task"] else {"can_stop": False})})
             out.extend({"kind": "helper", **a} for a in crew)
     return out
 
 
+def _agy_sids(chat_id: str, provider: str) -> list[str]:
+    """Session-ID'er der faktisk tilhører den givne Gemini-konto — uden dubletter eller andre udbyderes ID'er."""
+    row = list_row(chat_id)
+    ps = row.get("provider_sessions")
+    if isinstance(ps, dict):
+        raw: list[str] = []
+        if sid := ps.get(provider):
+            raw.append(str(sid))
+        cs = row.get("chat_sessions")
+        if isinstance(cs, dict) and (csid := cs.get(provider)):
+            raw.append(str(csid))
+        imp = str(row.get("imported_uid") or "")
+        if imp.startswith(f"{provider}:"):
+            raw.append(imp.split(":", 1)[1])
+        return list(dict.fromkeys(s for s in raw if s))
+    # Fallback for gamle/mockede list_row-entries uden provider_sessions
+    return list(dict.fromkeys(str(s) for s in (row.get("sids") or ()) if s))
+
+
 def _gemini(chat_id: str, run: dict[str, Any], since: float) -> list[dict[str, Any]]:
-    """De hjælpere, et Gemini-svar selv har sat i gang."""
+    """De hjælpere, et Gemini-svar selv har sat i gang (deduplikeret pr. faktisk konto)."""
     provider = str(run.get("provider") or "")
     if not accounts.is_agy(provider):
         return []
-    return [h for sid in list_row(chat_id).get("sids") or () if sid for h in agy_helpers.rows(provider, sid, since)]
+    out: list[dict[str, Any]] = []
+    seen: set[Any] = set()
+    for sid in _agy_sids(chat_id, provider):
+        for h in agy_helpers.rows(provider, sid, since):
+            key = h.get("helper_id") or h.get("id") or (h.get("name"), h.get("since"))
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(h)
+    return out
+
+
+def stop_helper(chat_id: str, helper_id: str) -> dict[str, Any]:
+    """Stopper én hjælper: en fra en anden udbyder, en af Claudes eller en af Geminis. Skal kaldes fra hubbens egen løkke."""
+    global _made
+    reason = ""
+    if helper_id.startswith(("s:", "p:")):
+        ok = side.stop(chat_id, helper_id)
+    elif helper_id.startswith("g:"):
+        provider = helper_id.split(":", 2)[1]
+        tried = [agy_helpers.stop_helper(provider, sid, helper_id) for sid in _agy_sids(chat_id, provider)] if accounts.is_agy(provider) else []
+        ok = any(r["ok"] for r in tried)
+        reason = next((r["reason"] for r in tried if "ikke" in r["reason"]), "")
+    else:
+        live = claude_live.live_of(chat_id)
+        ok = bool(live and helper_id and any(h["task"] == helper_id for h in live.helpers.list()))
+        if ok:
+            live.ask("hjaelper", {"subtype": "stop_task", "task_id": helper_id})
+    if ok:
+        _made = (-9.0, [])
+    return {"ok": ok, "reason": "" if ok else reason or "Den er allerede færdig"}
 
 
 def _agents(chat_id: str, run: dict[str, Any]) -> list[dict[str, Any]]:
@@ -298,6 +347,43 @@ class StopBody(BaseModel):
     task: str = ""
 
 
+class StopHelperBody(BaseModel):
+    chat_id: str
+    helper_id: str
+
+
+@router.post("/api/working/stop-helper")
+async def api_stop_helper(body: StopHelperBody, _user: str = Depends(get_current_user)):
+    """Stopper én hjælper."""
+    res = stop_helper(body.chat_id, body.helper_id)
+    if not res["ok"]:
+        raise HTTPException(status_code=409, detail=res["reason"])
+    return res
+
+
+class BudgetBody(BaseModel):
+    turns: int | None = None  # 0: intet loft
+    tokens: int | None = None
+    go_on: bool = False  # brugeren har trykket Fortsæt
+
+
+@router.get("/api/chats/{chat_id}/budget")
+async def api_budget(chat_id: str, _user: str = Depends(get_current_user)):
+    """Loftet for samtalen, og hvor meget der er brugt."""
+    chat = await asyncio.to_thread(load_chat, chat_id)
+    if not chat:
+        raise HTTPException(status_code=404, detail="Samtalen findes ikke")
+    return budget_status(chat)
+
+
+@router.post("/api/chats/{chat_id}/budget")
+async def api_set_budget(chat_id: str, body: BudgetBody, _user: str = Depends(get_current_user)):
+    try:
+        return await asyncio.to_thread(set_budget_limit, chat_id, body.turns, body.tokens, body.go_on)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Samtalen findes ikke") from None
+
+
 # Ligger under samtalen, så kaldet når frem til den udgave af hubben, der har svaret i gang.
 @router.post("/api/chats/{chat_id}/stop")
 async def api_stop(chat_id: str, body: StopBody, _user: str = Depends(get_current_user)):
@@ -308,6 +394,11 @@ async def api_stop(chat_id: str, body: StopBody, _user: str = Depends(get_curren
             raise HTTPException(status_code=409, detail="Den er allerede færdig")
         await asyncio.sleep(0.5)
         _made = (-9.0, [])
+        return {"ok": True}
+    if body.task.startswith("g:"):  # en af Geminis hjælpere
+        res = stop_helper(chat_id, body.task)
+        if not res["ok"]:
+            raise HTTPException(status_code=409, detail=res["reason"])
         return {"ok": True}
     live = claude_live.live_of(chat_id)
     tasks = [h["task"] for h in (live.helpers.list() if live else ()) if h["task"] and body.task in ("", h["task"])]

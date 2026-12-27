@@ -546,8 +546,21 @@
     if (!version) return;
     ui.setValue('version', version);
     if (!pageVersion) pageVersion = version;
-    else if (version !== pageVersion && calm()) location.reload();
+    else if (version !== pageVersion) {
+      if (calm()) location.reload();
+      else offerReload();
+    }
   };
+  // Kan siden ikke hentes igen af sig selv lige nu, siges det stille, så man ikke bliver hængende i den gamle.
+  function offerReload() {
+    if ($('new-version')) return;
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.id = 'new-version';
+    b.textContent = 'Ny version klar · Opdatér';
+    b.onclick = () => location.reload(); // kladder gemmes, når siden forlades
+    document.body.append(b);
+  }
 
   // Tilbage fra dvale eller på nettet igen: forbind med det samme i stedet for at vente på næste forsøg.
   const wakeTerminal = () => {
@@ -667,7 +680,7 @@
     }
   })();
 
-  setInterval(() => {
+  window.__every(() => {
     if (state.user && state.view === 'dashboard' && !document.hidden) { loadSystem(); loadSessions(); }
   }, 15000);
 })();

@@ -35,21 +35,93 @@ class Nothing(Exception):
     pass
 
 
+_BLOCKED_V4_NETS = (
+    ipaddress.ip_network("0.0.0.0/8"),
+    ipaddress.ip_network("100.64.0.0/10"),  # CGNAT / Tailscale
+    ipaddress.ip_network("192.0.0.0/24"),
+    ipaddress.ip_network("198.18.0.0/15"),
+)
+_BLOCKED_V6_NETS = (
+    ipaddress.ip_network("::/128"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("64:ff9b::/96"),    # NAT64 well-known
+    ipaddress.ip_network("64:ff9b:1::/48"),  # NAT64 local-use
+    ipaddress.ip_network("2002::/16"),       # 6to4
+    ipaddress.ip_network("fc00::/7"),        # ULA
+    ipaddress.ip_network("fe80::/10"),       # link-local
+)
+_BLOCKED_HOST_SUFFIXES = (".localhost", ".local", ".internal")
+
+
+def is_public_ip(ip_str: str) -> bool:
+    """True kun for reelle globale offentlige IP-adresser (pakker IPv4-mapped IPv6 ud og afviser CGNAT/NAT64)."""
+    raw = str(ip_str).strip()
+    if not raw or "%" in raw:
+        return False
+    try:
+        addr = ipaddress.ip_address(raw)
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address):
+        if addr.ipv4_mapped is not None:
+            addr = addr.ipv4_mapped
+        elif addr.teredo is not None or addr.sixtofour is not None:
+            return False
+        elif any(addr in net for net in _BLOCKED_V6_NETS):
+            return False
+    if isinstance(addr, ipaddress.IPv4Address) and any(addr in net for net in _BLOCKED_V4_NETS):
+        return False
+    return bool(
+        addr.is_global
+        and not (
+            addr.is_private
+            or addr.is_loopback
+            or addr.is_link_local
+            or addr.is_reserved
+            or addr.is_multicast
+            or addr.is_unspecified
+        )
+    )
+
+
+def safe_public_url(url: str) -> bool:
+    """Validerer at en URL har http/https, ingen userinfo, standardport og ikke peger på lokal/privat vært."""
+    try:
+        at = urlsplit(str(url).strip())
+        port = at.port
+    except ValueError:
+        return False
+    if at.scheme not in ("http", "https") or not at.hostname or at.username or at.password or port not in (None, 80, 443):
+        return False
+    host = at.hostname.strip().lower().rstrip(".")
+    if not host or host == "localhost" or host.endswith(_BLOCKED_HOST_SUFFIXES):
+        return False
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return "." in host
+    return is_public_ip(host)
+
+
 async def _address(host: str, port: int) -> str:
     """Kun rigtige adresser på internettet: et svar må ikke kunne få hubben til at kigge rundt i huset."""
     found = {x[4][0] for x in await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)}
-    if not found or not all(ipaddress.ip_address(ip).is_global and not ipaddress.ip_address(ip).is_multicast for ip in found):
+    if not found or not all(is_public_ip(ip) for ip in found):
         raise Nothing("adressen er ikke på internettet")
-    return sorted(found, key=lambda ip: ":" in ip)[0]
+    normalized = []
+    for ip in found:
+        addr = ipaddress.ip_address(ip)
+        normalized.append(str(addr.ipv4_mapped) if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None else str(addr))
+    return sorted(normalized, key=lambda ip: ":" in ip)[0]
 
 
 async def _get(client: httpx.AsyncClient, url: str) -> tuple[str, str, bytes]:
     """Den endelige adresse, typen og indholdet."""
     for _ in range(5):
-        at = urlsplit(url)
-        if at.scheme not in ("http", "https") or not at.hostname or at.username or at.port not in (None, 80, 443):
+        if not safe_public_url(url):
             raise Nothing("adressen kan ikke bruges")
-        ip = await _address(at.hostname, at.port or (443 if at.scheme == "https" else 80))
+        at = urlsplit(url)
+        ip = await _address(at.hostname or "", at.port or (443 if at.scheme == "https" else 80))
         # Der forbindes til netop den adresse, der blev godkendt.
         to = httpx.URL(url).copy_with(host=ip, fragment=None)
         headers = {"Host": at.netloc, "User-Agent": "Mozilla/5.0 (compatible; AI-CLI-Hub)", "Accept": "text/html,image/avif,image/webp,image/*;q=0.9,*/*;q=0.5", "Accept-Language": "da,en;q=0.7"}

@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -111,6 +112,8 @@ class _Reader:
     async def start(self) -> asyncio.subprocess.Process:
         self.used = time.monotonic()
         if self.proc is None or self.proc.returncode is not None:
+            if self.nap and not self.nap.done():
+                self.nap.cancel()
             self.proc = await asyncio.create_subprocess_exec(
                 *_command(HOME), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
             self.nap = asyncio.create_task(self._sleep(self.proc))
@@ -123,17 +126,33 @@ class _Reader:
             self.stop(proc)
 
     def stop(self, proc: asyncio.subprocess.Process | None = None) -> None:
-        proc = proc or self.proc
-        if proc and proc.returncode is None:
-            proc.kill()
-        if proc is self.proc:
+        target = proc or self.proc
+        if target and target.returncode is None:
+            try:
+                target.kill()
+            except ProcessLookupError:
+                pass
+        if proc is None or target is self.proc:
             self.proc = None
+            nap, self.nap = self.nap, None
+            if nap and not nap.done():
+                try:
+                    current = asyncio.current_task()
+                except RuntimeError:
+                    current = None
+                if nap is not current:
+                    nap.cancel()
 
-    async def say(self, text: str, rate: float) -> bytes:
+    async def say(self, text: str, rate: float = 1.0) -> bytes:
+        if isinstance(rate, bool) or not isinstance(rate, (int, float)) or not math.isfinite(rate) or not (0.5 <= float(rate) <= 2.0):
+            raise ValueError("Ugyldig hastighed: skal være mellem 0.5 og 2.0")
+        clean = (text or "").strip()
+        if not clean:
+            raise ValueError("Tom tekst til oplæsning")
         async with self.lock:
             proc = await self.start()
             try:
-                proc.stdin.write(json.dumps({"text": text, "rate": rate}).encode() + b"\n")
+                proc.stdin.write(json.dumps({"text": clean, "rate": float(rate)}).encode() + b"\n")
                 await proc.stdin.drain()
                 async with asyncio.timeout(45):
                     size = struct.unpack("<I", await proc.stdout.readexactly(4))[0]
@@ -148,7 +167,7 @@ _reader = _Reader()
 
 class SayBody(BaseModel):
     text: str = Field(min_length=1, max_length=1000)
-    rate: float = Field(1, ge=.5, le=2)
+    rate: float = Field(1, ge=.5, le=2, allow_inf_nan=False)
 
 
 @router.get("/api/speech")
@@ -191,6 +210,8 @@ async def api_speech_say(body: SayBody, _user: str = Depends(get_current_user)):
         raise HTTPException(status_code=409, detail="Hubbens stemme er ikke hentet")
     try:
         sound = await _reader.say(body.text, body.rate)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
     except (OSError, asyncio.IncompleteReadError, TimeoutError):
         sound = b""
     if not sound:
@@ -207,15 +228,24 @@ SPOKEN = (
 _NOISE = re.compile(
     r"\W*(?:"
     r"(?i:(?:danske?\s+)?(?:under)?tekst(?:er|et|ning)\s+(?:er\s+lavet\s+)?(?:af|ved))(?:[\s,:&]+(?:[A-ZÆØÅ\d][\w.-]*|og|for))+"
-    r"|(?i:scandinavian text(?:\s+service)?(?:\s+\d{4})?)"
+    r"|(?i:(?:subtitles?|translated)\s+by(?:[\s,:&]+(?:[A-ZÆØÅ\d][\w.-]*|and|for))+)"
+    r"|(?i:(?:scandinavian text(?:\s+service)?|dansk video tekst|broadcast text|sdi media|iyuno(?:-sdi)?)(?:\s+\d{4})?)"
     r"|(?i:(?:www\.)?(?:btistudios(?:\.com)?|amara\.org(?:-fællesskabet)?))"
     r"|(?i:tak (?:fordi|for at) .{0,12}(?:så|ser|se) med)"
+    r"|(?i:thanks? for watching)"
     r")?\W*")
 
 
 def heard(text: str) -> str:
     """Det sagte, eller tomt, når det kun var støj."""
-    text = text.strip()
-    if _NOISE.fullmatch(text) or (len(text) > 12 and WHISPER_INITIAL_PROMPT.startswith(text.rstrip(".…"))):
+    text = (text or "").strip()
+    if not text:
+        return ""
+    stripped = text.rstrip(".…")
+    if _NOISE.fullmatch(text):
+        return ""
+    if len(text) > 12 and WHISPER_INITIAL_PROMPT.startswith(stripped):
+        return ""
+    if "," in text and len(text) > 20 and stripped in WHISPER_INITIAL_PROMPT:
         return ""
     return text

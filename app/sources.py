@@ -49,19 +49,25 @@ def hidden() -> dict[str, list[str]]:
 
 
 def hide(kind: str, keys: list[str]) -> None:
-    with _lock:
-        d = hidden()
-        d[kind] = sorted(set(d[kind]) | {k for k in keys if k})
-        filer.write(HIDDEN_FILE, d)
+    clean = {k for k in keys if k}
+    if not clean:
+        return
+    with _lock, filer.edit(HIDDEN_FILE, {}) as d:
+        cur = list(d.get(kind) or [])
+        merged = sorted(set(cur) | clean)
+        if merged != cur:
+            d[kind] = merged
 
 
 def unhide(kind: str, keys: list[str]) -> None:
-    with _lock:
-        d = hidden()
-        left = [k for k in d[kind] if k not in keys]
-        if left != d[kind]:
+    drop = set(keys)
+    if not drop:
+        return
+    with _lock, filer.edit(HIDDEN_FILE, {}) as d:
+        cur = list(d.get(kind) or [])
+        left = [k for k in cur if k not in drop]
+        if left != cur:
             d[kind] = left
-            filer.write(HIDDEN_FILE, d)
 
 
 # --- Titler ---
@@ -82,12 +88,14 @@ def claude_titles() -> dict[str, str]:
         titles: dict[str, str] = dict(state.get("titles") or {})
         known: dict[str, str] = dict(state.get("known") or {})
         before = json.dumps([links, titles], sort_keys=True)
+        seen_paths: set[str] = set()
         for base in accounts.homes("claude"):
             for f in (base / "sessions").glob("*.json"):
                 try:
                     mt = f.stat().st_mtime
                 except OSError:
                     continue
+                seen_paths.add(str(f))
                 if _seen_mtime.get(str(f)) == mt:
                     continue
                 d = _read_json(f, None)
@@ -98,8 +106,12 @@ def claude_titles() -> dict[str, str]:
         for f in sorted((DATA_DIR / "logs").glob("claude-*.log"), key=lambda p: p.name):
             try:
                 st = f.stat()
-                if _seen_mtime.get(str(f)) == st.st_mtime:
-                    continue
+            except OSError:
+                continue
+            seen_paths.add(str(f))
+            if _seen_mtime.get(str(f)) == st.st_mtime:
+                continue
+            try:
                 _seen_mtime[str(f)] = st.st_mtime
                 with f.open("rb") as fh:
                     fh.seek(max(0, st.st_size - 200_000))
@@ -109,6 +121,8 @@ def claude_titles() -> dict[str, str]:
             for sess, title in _OSC_TITLE.findall(text):
                 if title.strip():
                     titles[sess] = title.strip()
+        for gone in [k for k in _seen_mtime if k not in seen_paths]:
+            del _seen_mtime[gone]
         if json.dumps([links, titles], sort_keys=True) != before:
             _write_json(TITLES_FILE, {"links": links, "titles": titles, "known": known})
         out = dict(known)
@@ -274,16 +288,23 @@ def sync_projects(projects: list[dict[str, Any]]) -> dict[str, str]:
 
     with _lock, edit_chat_projects() as items:
         skip = set(hidden()["projects"])
+        excluded_cwds = {str(HOME).rstrip("/"), str(HOME / "projects").rstrip("/")}
         taken: set[str] = set()
         mapping: dict[str, str] = {}
         for g in groups:
-            if skip.intersection(g["keys"]):
+            visible_keys = [k for k in g["keys"] if k not in skip]
+            if not visible_keys:
                 continue
             free = [i for i in items if i["id"] not in taken]
-            item = next((i for i in free if set(i.get("sources") or []) & set(g["keys"])), None) \
+            roots_norm = {
+                (str(r).rstrip("/") or "/")
+                for r in g["roots"]
+                if str(r).strip() and (str(r).rstrip("/") or "/") not in excluded_cwds
+            }
+            item = next((i for i in free if set(i.get("sources") or []) & set(visible_keys)), None) \
                 or next((i for i in free if i["name"].casefold() == g["name"].casefold()), None) \
-                or next((i for i in free if not i.get("sources") and i.get("cwd") in g["roots"]), None)
-            cwd = next((r for r in g["roots"] if Path(r).is_dir()), "")
+                or next((i for i in free if not i.get("sources") and (str(i.get("cwd") or "").rstrip("/") or "/") in roots_norm), None)
+            cwd = next(((str(r).rstrip("/") or "/") for r in g["roots"] if r and Path(r).is_dir()), "")
             if item is None:
                 base = re.sub(r"[^a-z0-9-]+", "-", g["name"].lower()).strip("-")[:24] or "projekt"
                 pid, n = base, 2
@@ -297,7 +318,7 @@ def sync_projects(projects: list[dict[str, Any]]) -> dict[str, str]:
                 # Følg navnet i de andre apps, medmindre brugeren selv har givet projektet et andet navn her.
                 item["name"] = g["name"]
             item["source_name"] = g["name"]
-            item["sources"] = sorted(g["keys"])
+            item["sources"] = sorted(visible_keys)
             taken.add(item["id"])
-            mapping.update({k: item["id"] for k in g["keys"]})
+            mapping.update({k: item["id"] for k in visible_keys})
         return mapping

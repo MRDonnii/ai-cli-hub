@@ -117,16 +117,20 @@
     return a.role ? [a.role, agent] : [agent, model];
   }
   const doing = (a) => (a.other && a.name ? `${window.__raa(a.name)} · ${step(a)}` : step(a)); // det, den er sat til, og det, den gør lige nu
+  // Hubbens egne ord oversættes. Det, agenten selv har skrevet, gør ikke
+  const told = (s) => (/^(Tænker|Går i gang|Styrer \d+ agent(er)?)$/.test(s || '') ? s : window.__raa(s));
   function step(a) {
     if (a.wait) return 'Venter på sin tur';
     if (a.done) return ['Færdig', progress(a)].filter(Boolean).join(' · ');
-    if (a.lead) return [window.__raa(a.about), window.__raa(a.say)].filter(Boolean).join(' · ');
+    if (a.lead) return [window.__raa(a.about), told(a.say)].filter(Boolean).join(' · ');
     if (a.stalled) return `Har stået stille i ${long((Date.now() / 1000 + skew) - (a.quiet || 0))}`;
-    const now = a.step ? story.now(a.step) : window.__raa(a.say) || 'Tænker', quiet = a.at ? Date.now() / 1000 + skew - a.at : 0;
+    const now = a.step ? story.now(a.step) : told(a.say) || 'Tænker', quiet = a.at ? Date.now() / 1000 + skew - a.at : 0;
     const doingNow = quiet < 120 ? now : `${now} · i ${long(a.at)}`; // så man kan se, om den er i gang med noget langt
     return [doingNow, progress(a)].filter(Boolean).join(' · ');
   }
-  const progress = (a) => a.plan || (a.steps ? `${a.steps} trin` : ''); // hvor langt den er nået, når den skriver det ned
+  const progress = (a) => [a.plan || (a.steps ? `${a.steps} trin` : ''), used(a.tokens)].filter(Boolean).join(' · '); // hvor langt den er nået, når den skriver det ned
+  const one = (x) => x.toLocaleString('da-DK', { maximumFractionDigits: 1 });
+  const used = (t) => (!t ? '' : t < 1000 ? `${t} tokens` : t < 1e6 ? `${Math.round(t / 1000)}k tokens` : `${one(t / 1e6)} mio. tokens`);
   const since = (a) => (a.since ? long(a.since, a.done ? a.at : 0) : ''); // en færdig tæller ikke videre
   function long(from, to) {
     const s = Math.max(0, Math.round((to || Date.now() / 1000 + skew) - from)), m = Math.floor(s / 60);
@@ -200,7 +204,7 @@
     const node = el('section', `ag-card${chat.stalled ? ' stalled' : ''}`, el('div', 'ag-head', name, chat.stop ? stop(`Stop: ${title}`, chat) : null), el('p', 'ag-asked', ''),
       ...chat.agents.map((a) => line(a, chat)), stalledActs, el('p', 'ag-note', ''), el('p', 'ag-note', ''));
     // Hele kortet kan trykkes på. Navnet er knappen for tastatur og skærmlæser.
-    if (chat.id) { node.classList.add('tap'); node.addEventListener('click', (e) => { if (!e.target.closest('.ag-stop, .ag-acts, button.u-btn')) openChat(chat.id); }); }
+    if (chat.id) { node.classList.add('tap'); node.addEventListener('click', (e) => { if (!e.target.closest('.ag-stop, .ag-acts, .ag-steps, button.u-btn')) openChat(chat.id); }); }
     return node;
   }
   // Teksterne skiftes på stedet, så intet hopper under musen eller fingeren
@@ -211,6 +215,16 @@
     setText(top[2], since(a));
     setText(l.querySelector('.ag-do'), now);
     l.querySelector('.ag-do').title = now;
+    fillSteps(l.querySelector('.ag-text'), a);
+  }
+  // De seneste trin kan foldes ud. Feltet bliver stående, så det ikke klapper sammen ved hver opdatering.
+  function fillSteps(box, a) {
+    const steps = (a.recent_steps || []).slice(-3).map((x) => story.now(x)).filter(Boolean);
+    let fold = box.querySelector('.ag-steps');
+    if (!steps.length || a.done) { fold?.remove(); return; }
+    if (!fold) box.append(fold = el('details', 'ag-steps', el('summary', '', 'Seneste trin'), el('ol', '')));
+    const sig = steps.join('\n');
+    if (fold.dataset.sig !== sig) { fold.dataset.sig = sig; fold.lastChild.replaceChildren(...steps.map((t) => el('li', '', t))); }
   }
   function fill(node, chat) {
     node.classList.toggle('here', Boolean(chat.id) && chat.id === S.activeChatId && !ui.phone.matches);
@@ -297,11 +311,11 @@
     }
     const state = udgivelse.status !== 'completed' ? 'bygger' : (udgivelse.resultat === 'success' ? 'klar' : 'fejlet');
     line.textContent = `Udgivelse: ${udgivelse.titel} — ${state}`;
-    line.href = udgivelse.url || '#';
+    line.href = /^https?:\/\//i.test(udgivelse.url || '') ? udgivelse.url : '#';
   }
 
   // --- Holdes frisk, men kun mens nogen ser på den ---
-  let asking = false;
+  let asking = false, missed = 0;
   async function load() {
     if (!(list || working()) || asking || document.hidden) { if (crewShown && !working()) drawCrew(); return; }
     asking = true;
@@ -310,6 +324,7 @@
       skew = d.now - Date.now() / 1000;
       sig = d.sig;
       trouble = '';
+      missed = 0;
       if (d.chats) chats = d.chats;
       if (d.alerts) watchAlerts = d.alerts;
       udgivelse = d.udgivelse || null;
@@ -317,13 +332,13 @@
       count(d.n, d.watch_n);
     } catch (err) {
       trouble = err.message;
-      chats = null; // en gammel liste ville se ud, som om de stadig arbejder
+      if (++missed >= 3) chats = null; // en gammel liste ville se ud, som om de stadig arbejder, men ét svigt rydder den ikke
     } finally { asking = false; }
     draw();
     drawCrew();
   }
-  setInterval(load, 2000);
-  setInterval(() => { if (document.hidden || !chats) return; if (list) draw(); if (crewShown) fillCrew(); }, 1000);
+  window.__every(load, 2000, { awake: true });
+  window.__every(() => { if (document.hidden || !chats) return; if (list) draw(); if (crewShown) fillCrew(); }, 1000);
   document.addEventListener('visibilitychange', load);
 
   // --- Mærket over skrivefeltet: Ultracode er slået til, og hvor mange der arbejder i den åbne samtale ---
@@ -343,7 +358,7 @@
     badge.title = 'Vis agenter i gang';
   }
 
-  window.__agenter = { count, mark, row, fill: fillCrew, open: openSheet, words, get n() { return n; }, get warn() { return warn; } };
+  window.__agenter = { count, mark, row, fill: fillCrew, open: openSheet, show: () => (ui.phone.matches ? openSheet() : open(true)), words, get n() { return n; }, get warn() { return warn; } };
   if (window.__working !== undefined) count(window.__working, window.__watchCount);
   mark();
 })();

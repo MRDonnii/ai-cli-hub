@@ -20,7 +20,18 @@ def clean_url(raw: str) -> str:
     """Adressen på Unraid uden sti. http er kun tilladt på det lokale net, for ellers kan nøglen læses undervejs."""
     text = str(raw or "").strip()
     if "://" not in text:
-        text = ("http://" if _private(text.split("/")[0].rsplit(":", 1)[0]) else "https://") + text
+        try:
+            ip = ipaddress.ip_address(text)
+        except ValueError:
+            pass
+        else:
+            if ip.version == 6:
+                text = f"[{text}]"
+        try:
+            guess = urlsplit("//" + text).hostname or ""
+        except ValueError:
+            guess = ""
+        text = ("http://" if guess and _private(guess) else "https://") + text
     try:
         parts = urlsplit(text)
         host, port = parts.hostname or "", parts.port
@@ -202,7 +213,8 @@ def command(machine: dict[str, Any], args: list[str]) -> int:
         for c in sorted(containers(machine), key=lambda c: (c["state"] != "running", c["name"].lower())):
             print("\t".join((c["name"], c["state"], c["status"], c["image"])))
     elif word == "log" and rest:
-        print(logs(machine, rest[0], int(rest[1]) if len(rest) > 1 and rest[1].isdigit() else 200))
+        tail = max(10, min(2000, int(rest[1]) if len(rest) > 1 and rest[1].isdigit() else 200))
+        print(logs(machine, rest[0], tail))
     elif word in ("start", "stop", "genstart") and len(rest) == 1:
         action(machine, rest[0], "restart" if word == "genstart" else word)
         print("OK")

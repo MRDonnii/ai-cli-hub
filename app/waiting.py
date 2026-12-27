@@ -8,13 +8,14 @@ import time
 from typing import Any
 
 from app import afvist, claude_live, handover, raad, ram_guard, resume
-from app.chat_manager import CHAT_LOCK, active_here, cancel_and_wait, is_running, list_chats, load_chat, save_changes, slip_in
+from app.chat_manager import CHAT_LOCK, active_here, budget_hold, budget_status, cancel_and_wait, is_running, list_chats, load_chat, save_changes, slip_in
 
 FIELDS = ("prompt", "provider", "model", "effort", "mode", "surface", "cwd", "skill_ids", "attachments", "spoken", "pick", "panel", "variant", "guest")
 MAX = 50
 _sending: dict[str, asyncio.Task[None]] = {}  # på vej til agenten. Når svaret er i gang, er samtalen her ikke mere
 _tasks: set[asyncio.Task[None]] = set()
 _wake = asyncio.Event()
+_event_loop: asyncio.AbstractEventLoop | None = None
 _loop_task: asyncio.Task[None] | None = None
 
 
@@ -32,6 +33,8 @@ def add(chat_id: str, body: dict[str, Any], first: bool = False) -> list[dict[st
             item = {"id": mid, "created_at": int(time.time()), **{k: body.get(k) for k in FIELDS}}
             if body.get("advice"):  # rådgiveren ser på den først (advisor.py)
                 item["advice"] = body["advice"]
+            elif chat.get("budget_paused") and (used := budget_status(chat))["hard_reached"]:
+                item["hold"] = budget_hold(used["message"])
             elif hold := next((q["hold"] for q in line if q.get("hold") and (q.get("provider") or "") == (item["provider"] or "")), None):
                 item["hold"] = hold  # den må ikke komme foran dem, der venter på den samme konto
             line = [item, *line] if first else [*line, item]
@@ -39,11 +42,24 @@ def add(chat_id: str, body: dict[str, Any], first: bool = False) -> list[dict[st
             if body.get("ultracode") is not None:  # hører til samtalen. Fulgte det med beskeden, kunne det skrive over et nyere valg
                 changes.update(ultracode=claude_live.size_of(body["ultracode"]) or False, ultracode_at=int(time.time()))
             save_changes(chat_id, changes)
-    _wake.set()
+    wake()
     return line
 
 
 def wake() -> None:
+    loop = _event_loop
+    if loop is not None and loop.is_running():
+        try:
+            if asyncio.get_running_loop() is loop:
+                _wake.set()
+                return
+        except RuntimeError:
+            pass
+        try:
+            loop.call_soon_threadsafe(_wake.set)
+            return
+        except RuntimeError:
+            pass
     _wake.set()
 
 
@@ -114,7 +130,7 @@ async def send_now(chat_id: str, message_id: str) -> bool:
             with CHAT_LOCK:  # læses igen: der kan være kommet en besked til, mens der blev ventet
                 save_changes(chat_id, {"queue": [{**q, "now": False} for q in (load_chat(chat_id) or {}).get("queue") or []]})
             raise RuntimeError("Svaret kører i Claude-appen eller en terminal og kan kun stoppes dér. Beskeden sendes, når det er færdigt.")
-    _wake.set()
+    wake()
     return True
 
 
@@ -125,9 +141,15 @@ def move(chat_id: str, message_id: str, provider: str, model: str, effort: str) 
         held = next((q["hold"] for q in line if q["id"] == message_id and q.get("hold")), None)
         if not held:
             return None
-        line = [{**afvist.without(q), "provider": provider, "model": model, "effort": effort} if (q.get("hold") or {}).get("for") == held["for"] else q for q in line]
+        held_for = held.get("for")
+        line = [
+            {**afvist.without(q), "provider": provider, "model": model, "effort": effort}
+            if q["id"] == message_id or (held_for and (q.get("hold") or {}).get("for") == held_for)
+            else q
+            for q in line
+        ]
         save_changes(chat_id, {"queue": line})
-    _wake.set()
+    wake()
     return line
 
 
@@ -149,6 +171,8 @@ async def _send(chat_id: str, item: dict[str, Any]) -> None:
     async for chunk in chunks:
         if started:
             continue  # svaret laves færdigt af sig selv, og siden følger det direkte
+        if not chunk.startswith("data:"):  # kun et livstegn
+            continue
         event = json.loads(chunk.strip()[5:])
         if event.get("type") == "error" and event.get("code") in ("busy", "gone"):
             break  # den bliver i køen. Er samtalen slettet, sendes den først, hvis den hentes frem
@@ -163,11 +187,20 @@ async def _send(chat_id: str, item: dict[str, Any]) -> None:
         # Svaret er i gang. Det, der skrives nu, skal kunne gives videre undervejs.
         if _sending.get(chat_id) is asyncio.current_task():
             del _sending[chat_id]
-        _wake.set()
+        wake()
     if refused:
         take_error(chat_id, item["id"], refused)
     elif there and not started:
         await asyncio.sleep(1.5)  # så den gamle ikke spørges hele tiden
+
+
+def _over(chat: dict[str, Any], item: dict[str, Any], now: float) -> bool:
+    """Er det, beskeden ventede på, overstået? Forbruget er kommet igen, eller der er plads under samtalens loft."""
+    if not (hold := item.get("hold")):
+        return False
+    if hold.get("kind") == "budget":
+        return not budget_status(chat)["hard_reached"]
+    return 0 < int(hold.get("until") or 0) <= now
 
 
 def _ready(chat_id: str, busy: dict[str, Any]) -> dict[str, Any] | None:
@@ -183,10 +216,17 @@ def _ready(chat_id: str, busy: dict[str, Any]) -> dict[str, Any] | None:
             return None
     if chat.get("deleted") or not (line := chat.get("queue")):
         return None
+    now = time.time()
+    if any(_over(chat, q, now) for q in line):
+        with CHAT_LOCK:  # læses igen: brugeren kan have rettet i køen imens
+            chat = load_chat(chat_id) or {}
+            line = [afvist.without(q) if _over(chat, q, now) else q for q in chat.get("queue") or []]
+            if line != (chat.get("queue") or []):
+                save_changes(chat_id, {"queue": line})
     item = next((q for q in line if not q.get("hold")), None)  # dem til andre konti skal ikke vente med
     if not item or item.get("error"):
         return None
-    if (advice := item.get("advice")) and not item.get("now") and time.time() < advice["until"]:
+    if (advice := item.get("advice")) and not item.get("now") and now < advice["until"]:
         return None
     if chat_id not in handover.behind() and not item.get("now") and busy_in_app(chat, busy):
         return None
@@ -238,7 +278,7 @@ def _done(chat_id: str, item_id: str, task: asyncio.Task[None]) -> None:
     if not task.cancelled() and task.exception():
         print(f"[AI-CLI-Hub] En besked i kø kunne ikke sendes: {task.exception()}", flush=True)
         take_error(chat_id, item_id, str(task.exception()))
-    _wake.set()
+    wake()
 
 
 def take_error(chat_id: str, item_id: str, text: str) -> None:
@@ -249,6 +289,7 @@ def take_error(chat_id: str, item_id: str, text: str) -> None:
 
 
 def start() -> None:
-    global _loop_task
+    global _loop_task, _event_loop
+    _event_loop = asyncio.get_running_loop()
     if _loop_task is None or _loop_task.done():
         _loop_task = asyncio.create_task(_loop())

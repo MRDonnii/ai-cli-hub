@@ -5,6 +5,7 @@ Får samtalen på standard-input og skriver svaret ud som én JSON-linje ad gang
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import socket
 import sys
@@ -35,7 +36,7 @@ def open_url(url: str, path: str, body: dict[str, Any] | None = None, timeout: f
         if not detail and exc.code in (404, 405):
             raise OllamaError(f"Der svarer noget på {url}, men det er ikke Ollama.") from None
         raise OllamaError(explain(exc.code, detail)) from None
-    except (urllib.error.URLError, OSError, ValueError) as exc:
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as exc:
         reason = getattr(exc, "reason", exc)
         if isinstance(reason, (TimeoutError, socket.timeout)):
             raise OllamaError(f"Ollama på {url} svarer ikke.") from None
@@ -115,7 +116,7 @@ def main() -> int:
     except OllamaError as exc:
         sys.stderr.write(str(exc))
         return 1
-    except (OSError, ValueError):
+    except (http.client.HTTPException, OSError, ValueError):
         sys.stderr.write("Forbindelsen til Ollama blev afbrudt midt i svaret.")
         return 1
 

@@ -35,7 +35,7 @@
   let shownFor = '', turn = 0;
   const folder = () => $('chat-cwd')?.value || '/home/aihub/projects';
   const filesOpen = () => !document.hidden && !$('git-drawer')?.classList.contains('hidden') && $('drawer-pane-files') && !$('drawer-pane-files').classList.contains('hidden');
-  setInterval(() => { if (filesOpen() && shownFor !== `${window.__getActiveChatId?.() || ''} ${folder()}`) loadFileBrowser(); }, 700);
+  window.__every(() => { if (filesOpen() && shownFor !== `${window.__getActiveChatId?.() || ''} ${folder()}`) loadFileBrowser(); }, 700);
 
   async function loadFileBrowser(subpath = '') {
     const cwd = folder(), box = $('fb-entries');

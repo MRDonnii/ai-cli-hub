@@ -13,6 +13,7 @@ import signal
 import socket
 import struct
 import termios
+import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -80,10 +81,11 @@ from app.chat_manager import (
     update_chat_settings,
     upsert_chat_project,
 )
-from app import account_names, accounts, advisor, app_projects, backup, branch, browser_link, changes, chat_manager, claude_live, compact_advice, downloads, filer, gallery, guests, handover, links, listen, machines_api, media, ollama_manager, pictures, prefs, push, putaway, raad, ram_guard, reserve, reserve_api, reset_plan, rooms, rooms_api, search, since, speech, spoerg, sprog, static_cache, styring, tailscale_manager, usb_link, vms, voice_worker, waiting, watch, welcome, working
+from app import auth, headers, health, security_log, account_names, accounts, advisor, app_projects, backup, branch, browser_link, changes, chat_manager, claude_live, compact_advice, downloads, filer, gallery, guests, handover, links, listen, machines_api, media, ollama_manager, pictures, prefs, push, putaway, raad, ram_guard, reserve, reserve_api, reset_plan, rooms, rooms_api, search, since, speech, spoerg, sprog, static_cache, styring, tailscale_manager, usb_link, vms, voice_worker, waiting, watch, welcome, working
 from app.companion_manager import (
     close_logged_out,
     handle_companion_message,
+    receive_companion_message,
     register_companion,
     unregister_companion,
 )
@@ -104,6 +106,7 @@ from app.scheduler_manager import (
     delete_task as delete_scheduled_task,
     get_schedules,
     run_task_now,
+    set_auto_backup,
     set_auto_update,
     set_enabled as set_scheduled_enabled,
     start_scheduler,
@@ -170,7 +173,7 @@ async def _trim_logs_loop() -> None:
     while True:
         if handover.is_active():
             await asyncio.to_thread(trim_logs)
-        await asyncio.sleep(3600)
+        await asyncio.sleep(900)
 
 
 # --- Livsforløb. Under vagten (supervisor.py) kalder serve.py disse, ellers gør lifespan. ---
@@ -255,6 +258,12 @@ def has_runs() -> bool:
 
 
 async def stop_everything() -> None:
+    # Browseren får at vide, at styringen slutter, og stemmeprogrammerne slipper hukommelsen. Fejler det, lukkes resten stadig.
+    for close in (browser_link.notify_restarting, lambda: asyncio.to_thread(voice_worker.close), lambda: asyncio.to_thread(speech._reader.stop)):
+        try:
+            await close()
+        except Exception as exc:
+            print(f"[AI-CLI-Hub] Lukning: {exc!r}", flush=True)
     await watch.stop()
     await usb_link.hand_over()
     await asyncio.gather(stop_runs(), asyncio.to_thread(shutdown_rc_services))
@@ -274,6 +283,7 @@ async def lifespan(_app: FastAPI):
 
 
 UPLOAD_MB, VOICE_MB = 50, 25
+_display_lock = threading.Lock()
 
 app = FastAPI(title="AI CLI Hub", version=APP_VERSION, lifespan=lifespan)
 
@@ -294,12 +304,21 @@ async def _no_stale_static_cache(request: Request, call_next):
 
 @app.get("/static/bundle.css")
 async def static_bundle_css():
-    return Response(content=static_cache.bundle_css(STATIC_DIR), media_type="text/css; charset=utf-8")
+    content = static_cache.stamp_static(static_cache.bundle_css(STATIC_DIR), STATIC_DIR)
+    return Response(content=content, media_type="text/css; charset=utf-8")
 
 
 @app.get("/static/bundle.js")
 async def static_bundle_js():
     return Response(content=static_cache.bundle_js(STATIC_DIR, HOME), media_type="application/javascript; charset=utf-8")
+
+
+@app.get("/static/single/{name}")
+async def static_single_js(name: str):
+    content = static_cache.single_js(name, STATIC_DIR, HOME)
+    if content is None:
+        raise HTTPException(status_code=404, detail="Filen findes ikke")
+    return Response(content=content, media_type="application/javascript; charset=utf-8")
 
 
 @app.get("/static/manifest.json")
@@ -448,6 +467,12 @@ class AutoUpdateBody(BaseModel):
     minute: int = 0
 
 
+class AutoBackupBody(BaseModel):
+    enabled: bool
+    hour: int = 3
+    minute: int = 30
+
+
 class ScheduledTaskBody(BaseModel):
     id: str | None = None
     name: str
@@ -502,7 +527,10 @@ class HubUpdateBody(BaseModel):
 
 @app.get("/")
 async def index():
-    content = static_cache.stamp_static(sprog.page(_page((STATIC_DIR / "index.html").read_text(encoding="utf-8"))), STATIC_DIR)
+    page = _page((STATIC_DIR / "index.html").read_text(encoding="utf-8"))
+    if not static_cache.bundling():
+        page = static_cache.unbundle(page)
+    content = static_cache.stamp_static(sprog.page(page), STATIC_DIR)
     return Response(content=content, media_type="text/html; charset=utf-8")
 
 
@@ -519,7 +547,7 @@ async def tray_page():
 
 
 @app.get("/api/health")
-async def health():
+async def api_health():
     # reserve: denne udgave venter selv på reserven ved start. Uden det må reserven ikke tage over af sig selv.
     return {"ok": True, "version": APP_VERSION, "uptime_s": int(time.time() - BOOT_TIME), **({"reserve": True} if reserve.config() else {})}
 
@@ -561,20 +589,21 @@ app.include_router(spoerg.router)
 app.include_router(reset_plan.router)
 app.include_router(reserve_api.router)
 app.include_router(guests.router)
+app.include_router(health.router)  # /api/health/full, kun ejeren
 app.add_middleware(guests.GuestGate)
 app.add_middleware(OwnPageOnly)  # gælder alt, også gæster
 app.add_middleware(browser_link.HubMark)  # yderst, så også gæsternes svar får mærket
 
 
-def _give_cookie(request: Request, response: Response, name: str, value: str, age: int) -> None:
-    is_https = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
+async def _give_cookie(request: Request, response: Response, name: str, value: str, age: int) -> None:
+    is_https = await asyncio.to_thread(auth.is_https, request)  # kan spørge Tailscale
     response.set_cookie(key=name, value=value, max_age=age, httponly=True, samesite="lax", secure=is_https, path="/")
 
 
-def _remember_browser(request: Request, response: Response) -> None:
+async def _remember_browser(request: Request, response: Response) -> None:
     """Browseren har været logget ind, så den har sin egen grænse for forkerte adgangskoder. Se login_guard.py."""
     value = request.cookies[KNOWN_COOKIE] if known_device(request) else new_known()
-    _give_cookie(request, response, KNOWN_COOKIE, value, 400 * 86400)
+    await _give_cookie(request, response, KNOWN_COOKIE, value, 400 * 86400)
 
 
 async def _close_logged_out() -> None:
@@ -650,7 +679,8 @@ class _Gzip:
         return await self.app(scope, receive, send)
 
 
-app.add_middleware(_Gzip)  # yderst, så alt, også svar fra gæster og omdirigeringer, bliver pakket
+app.add_middleware(_Gzip)  # så alt, også svar fra gæster og omdirigeringer, bliver pakket
+app.add_middleware(headers.SecurityHeaders)  # yderst: sikkerhedslinjer på alle svar
 
 
 @app.exception_handler(filer.FilFejl)
@@ -680,8 +710,8 @@ async def auth_login(body: LoginBody, request: Request, response: Response):
     token = await asyncio.to_thread(create_session, body.username.strip(), request.headers.get("user-agent", ""))
     if await asyncio.to_thread(revoke_session, before):  # ellers stod browseren to gange på listen over enheder
         await _close_logged_out()
-    _give_cookie(request, response, SESSION_COOKIE, token, SESSION_TTL)
-    _remember_browser(request, response)
+    await _give_cookie(request, response, SESSION_COOKIE, token, SESSION_TTL)
+    await _remember_browser(request, response)
     return {"ok": True, "username": body.username.strip()}
 
 
@@ -689,7 +719,7 @@ async def auth_login(body: LoginBody, request: Request, response: Response):
 async def auth_logout(request: Request, response: Response):
     # Uden et gyldigt login er der intet at logge ud af, og så må kaldet ikke stoppe noget hos andre.
     if await asyncio.to_thread(revoke_session, request.cookies.get(SESSION_COOKIE)):
-        _remember_browser(request, response)
+        await _remember_browser(request, response)
         await _close_logged_out()
         await browser_link.logged_out()
     response.delete_cookie(SESSION_COOKIE, path="/")
@@ -700,7 +730,7 @@ async def auth_logout(request: Request, response: Response):
 async def auth_change_password(body: PasswordBody, request: Request, response: Response, user: str = Depends(get_current_user)):
     inside = hashlib.sha256((request.cookies.get(SESSION_COOKIE) or user).encode()).hexdigest()
     await guarded(request, change_password, body.current_password, body.new_password, body.new_username, inside=inside)
-    _remember_browser(request, response)
+    await _remember_browser(request, response)
     await _close_logged_out()
     await browser_link.logged_out(everything=True)
     return {"ok": True}
@@ -721,8 +751,14 @@ async def auth_device_out(request: Request, device: str = "", _user: str = Depen
 
 
 @app.post("/api/auth/oauth-callback")
-async def auth_oauth_callback(body: OAuthCallbackBody, _user: str = Depends(get_current_user)):
-    return await relay_localhost_oauth_callback(body.url)
+async def auth_oauth_callback(body: OAuthCallbackBody, user: str = Depends(get_current_user)):
+    return await relay_localhost_oauth_callback(body.url, actor=user)
+
+
+@app.get("/api/security/log")
+async def api_security_log(limit: int = 100, _user: str = Depends(health._only_owner)):
+    """Sikkerhedsloggen, nyeste først. Kun for ejeren."""
+    return {"events": await asyncio.to_thread(security_log.recent, max(1, min(500, limit)))}
 
 
 # --- System ---
@@ -1239,6 +1275,11 @@ async def api_voice_ready(_user: str = Depends(get_current_user)):
     return {"ok": True}
 
 
+@app.get("/api/voice/status")
+async def api_voice_status(_user: str = Depends(health._only_owner)):
+    return await asyncio.to_thread(voice_worker.status)
+
+
 @app.post("/api/voice/transcribe")
 async def api_voice_transcribe(
     file: UploadFile = File(...),
@@ -1259,7 +1300,7 @@ async def api_voice_transcribe(
         return {"text": speech.heard(text), "better": True}
     try:
         result = {**await asyncio.to_thread(voice_worker.transcribe, data, name, language, before[-300:], listen.words()), "better": better}
-        return {**result, "text": speech.heard(result["text"])} if talk else result
+        return {**result, "text": speech.heard(result["text"])}  # også diktat: Whisper finder ord i stilhed
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Transskription fejlede: {exc}")
 
@@ -1274,7 +1315,7 @@ async def api_chats_upload(
         raise HTTPException(status_code=413, detail=f"Fil er større end {UPLOAD_MB} MB")
     data = await file.read()
     try:
-        saved = save_upload(chat_id, file.filename or "upload.bin", data)
+        saved = await asyncio.to_thread(save_upload, chat_id, file.filename or "upload.bin", data)
         return {"attachment": saved}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -1330,12 +1371,12 @@ async def api_chats_message(chat_id: str, body: ChatMessageBody, request: Reques
 # --- Skills ---
 
 @app.get("/api/skills")
-async def api_skills_list(_user: str = Depends(get_current_user)):
+def api_skills_list(_user: str = Depends(get_current_user)):
     return {"skills": list_skills()}
 
 
 @app.post("/api/skills")
-async def api_skills_upsert(body: SkillBody, _user: str = Depends(get_current_user)):
+def api_skills_upsert(body: SkillBody, _user: str = Depends(get_current_user)):
     skill = upsert_skill(
         name=body.name,
         prompt=body.prompt,
@@ -1348,12 +1389,12 @@ async def api_skills_upsert(body: SkillBody, _user: str = Depends(get_current_us
 
 
 @app.delete("/api/skills/{skill_id}")
-async def api_skills_delete(skill_id: str, _user: str = Depends(get_current_user)):
+def api_skills_delete(skill_id: str, _user: str = Depends(get_current_user)):
     return {"ok": delete_skill(skill_id)}
 
 
 @app.post("/api/skills/sync")
-async def api_skills_sync(_user: str = Depends(get_current_user)):
+def api_skills_sync(_user: str = Depends(get_current_user)):
     return {"synced": sync_skills_to_clis()}
 
 
@@ -1461,15 +1502,19 @@ async def api_app_sync_set(body: AppSyncBody, _user: str = Depends(get_current_u
 
 
 @app.post("/api/display")
-async def api_display(body: dict[str, int], request: Request, _user: str = Depends(get_current_user)):
+def api_display(body: dict[str, int], request: Request, _user: str = Depends(get_current_user)):
     """Skærmens mål fra en telefon (kun tal), så en forkert højde kan findes."""
     path = downloads.DATA_DIR / "display.json"
-    try:
-        rows = json.loads(path.read_text())
-    except (OSError, ValueError):
-        rows = []
     row = {k[:12]: v for k, v in list(body.items())[:16]}
-    path.write_text(json.dumps([*rows[-19:], row | {"at": int(time.time()), "version": APP_VERSION}]))
+    with _display_lock:
+        try:
+            rows = json.loads(path.read_text())
+            assert isinstance(rows, list)
+        except (OSError, ValueError, AssertionError):
+            rows = []
+        tmp = path.with_name(f"display.{os.getpid()}.tmp")  # byttes ind på én gang, så filen aldrig er halv
+        tmp.write_text(json.dumps([*rows[-19:], row | {"at": int(time.time()), "version": APP_VERSION}]))
+        tmp.replace(path)
     return {"ok": True}
 
 
@@ -1489,8 +1534,9 @@ async def api_chat_projects_delete(project_id: str, _user: str = Depends(get_cur
 async def api_chat_team(chat_id: str, body: TeamRunBody, _user: str = Depends(get_current_user)):
     if not body.prompt.strip() or not body.agents:
         raise HTTPException(status_code=400, detail="Angiv opgave og mindst én agent")
-    if chat := load_chat(chat_id):
-        raad.settle(chat)
+    await asyncio.to_thread(putaway.check, chat_id)  # en slettet samtale må ikke få nye svar
+    if chat := await asyncio.to_thread(load_chat, chat_id):
+        await asyncio.to_thread(raad.settle, chat)
     gen = stream_team_turn(
         chat_id=chat_id,
         task_prompt=body.prompt,
@@ -1547,6 +1593,11 @@ async def api_schedules_get(_user: str = Depends(get_current_user)):
 @app.post("/api/schedules/auto-update")
 async def api_schedules_auto_update(body: AutoUpdateBody, _user: str = Depends(get_current_user)):
     return {"auto_update_clis": set_auto_update(body.enabled, body.hour, body.minute)}
+
+
+@app.post("/api/schedules/auto-backup")
+def api_schedules_auto_backup(body: AutoBackupBody, _user: str = Depends(health._only_owner)):
+    return {"auto_backup": set_auto_backup(body.enabled, body.hour, body.minute)}
 
 
 @app.post("/api/schedules/tasks")
@@ -1630,9 +1681,7 @@ async def ws_companion(websocket: WebSocket):
         client = register_companion(websocket, hello, session if validate_token(session) else None)
         await websocket.send_text(json.dumps({"type": "registered", "id": client.id}))
         while True:
-            raw = await websocket.receive_text()
-            msg = json.loads(raw)
-            if isinstance(msg, dict):
+            if (msg := await receive_companion_message(websocket)) is not None:
                 handle_companion_message(client.id, msg)
     except Exception:
         pass
@@ -1679,13 +1728,17 @@ def _reap(pid: int) -> None:
 async def ws_terminal(websocket: WebSocket, sid: str):
     with open_line(websocket) as gone:
         user = await asyncio.to_thread(get_ws_user, websocket)
+        who = await asyncio.to_thread(auth.client_ip, websocket)
         if not user:
+            # Fremmede kan gentage det i det uendelige, så det skrives højst én gang i minuttet.
+            await asyncio.to_thread(security_log.record, "terminal_open", ip=who, ok=False, every=60)
             await websocket.close(code=4401)
             return
         if not await asyncio.to_thread(session_exists, sid):
             await websocket.close(code=4404)
             return
         await websocket.accept()
+        await asyncio.to_thread(security_log.record, "terminal_open", actor=user, ip=who, ok=True, detail={"sid": sid})
         await _terminal(websocket, sid, gone)
 
 

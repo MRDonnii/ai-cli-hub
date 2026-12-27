@@ -64,9 +64,8 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           VER="${GITHUB_REF_NAME#v}"
-          BASE_VER="${VER%%-*}"
-          sed -i '' "s/\"version\": \"[^\"]*\"/\"version\": \"$BASE_VER\"/" src-tauri/tauri.conf.json
-          sed -i '' "s/^version = \"[^\"]*\"/version = \"$BASE_VER\"/" src-tauri/Cargo.toml
+          sed -i '' "s/\"version\": \"[^\"]*\"/\"version\": \"$VER\"/" src-tauri/tauri.conf.json
+          sed -i '' "s/^version = \"[^\"]*\"/version = \"$VER\"/" src-tauri/Cargo.toml
           npx --yes "$TAURI_CLI" icon app-icon.png
           # Without the key the app is built as usual, just with no update package
           extra=()
@@ -153,9 +152,8 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           VER="${GITHUB_REF_NAME#v}"
-          BASE_VER="${VER%%-*}"
-          sed -i "s/\"version\": \"[^\"]*\"/\"version\": \"$BASE_VER\"/" src-tauri/tauri.conf.json
-          sed -i "s/^version = \"[^\"]*\"/version = \"$BASE_VER\"/" src-tauri/Cargo.toml
+          sed -i "s/\"version\": \"[^\"]*\"/\"version\": \"$VER\"/" src-tauri/tauri.conf.json
+          sed -i "s/^version = \"[^\"]*\"/version = \"$VER\"/" src-tauri/Cargo.toml
           npx --yes "$TAURI_CLI" icon app-icon.png
           # Without the key the app is built as usual, just with no update package
           extra=()

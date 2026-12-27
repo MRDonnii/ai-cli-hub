@@ -5,17 +5,27 @@ const STEP = 0.055; // sekunder pr. streg i bølgen
 const join = (...parts) => parts.map((x) => x.trim()).filter(Boolean).join(' ');
 
 function wav(bufs, rate) {
-  const step = rate / 16000, all = bufs.reduce((n, b) => n + b.length, 0), n = Math.floor(all / step), flat = new Float32Array(all);
+  const all = bufs.reduce((n, b) => n + b.length, 0);
+  const step = rate > 0 ? rate / 16000 : 0;
+  const n = all && step > 0 ? Math.floor(all / step) : 0;
+  const flat = new Float32Array(all);
   let at = 0;
   for (const b of bufs) { flat.set(b, at); at += b.length; }
   const out = new DataView(new ArrayBuffer(44 + n * 2));
   [0x52494646, 36 + n * 2, 0x57415645, 0x666d7420, 16, 0x00010001, 16000, 32000, 0x00100002, 0x64617461, n * 2]
     .forEach((v, i) => out.setUint32(i * 4, v, [1, 4, 5, 6, 7, 8, 10].includes(i)));
   for (let i = 0; i < n; i += 1) {
-    const a = Math.floor(i * step), b = Math.max(a + 1, Math.floor((i + 1) * step));
-    let sum = 0;
-    for (let k = a; k < b; k += 1) sum += flat[k];
-    out.setInt16(44 + i * 2, Math.max(-1, Math.min(1, sum / (b - a))) * 32767, true);
+    let sample;
+    if (step < 1) {
+      const pos = i * step, idx = Math.min(all - 1, Math.floor(pos)), next = Math.min(all - 1, idx + 1), frac = pos - idx;
+      sample = flat[idx] * (1 - frac) + flat[next] * frac;
+    } else {
+      const a = Math.min(all - 1, Math.floor(i * step)), b = Math.min(all, Math.max(a + 1, Math.floor((i + 1) * step)));
+      let sum = 0;
+      for (let k = a; k < b; k += 1) sum += flat[k];
+      sample = sum / (b - a);
+    }
+    out.setInt16(44 + i * 2, Math.max(-1, Math.min(1, sample || 0)) * 32767, true);
   }
   return new Blob([out], { type: 'audio/wav' });
 }

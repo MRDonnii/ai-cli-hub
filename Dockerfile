@@ -51,7 +51,7 @@ RUN curl -fsSL https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg -o /us
     && curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc \
     && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable" > /etc/apt/sources.list.d/docker.list \
     && apt-get update && apt-get install -y --no-install-recommends tailscale docker-ce-cli sshpass tini \
-    && install -d -o 1000 -g 1000 /var/run/tailscale \
+    && install -d -m 700 -o 1000 -g 1000 /var/run/tailscale \
     && rm -rf /var/lib/apt/lists/*
 
 # uv (Python package/MCP runner)

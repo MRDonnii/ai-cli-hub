@@ -51,8 +51,13 @@ FETCH_MAX = 60 << 20
 KEEP = 30 * 86400
 SKIP = {"node_modules", "__pycache__", "venv"}
 # Navne, der plejer at gemme på nøgler. Skjulte filer (.env, .git) kommer heller ikke med.
-_SECRET = re.compile(r"(?i)(?:^|[._-])(?:secrets?|credentials?|passwords?|passwd|adgangskoder?|kodeord|tokens?)(?:[._-].*)?\.(?:json|ya?ml|toml|ini|env|txt|conf|cfg|csv)$"
-                     r"|\.(?:pem|key|p12|pfx|kdbx|keystore|jks|ovpn|gpg|ppk)$|^id_(?:rsa|dsa|ecdsa|ed25519)")
+_SECRET = re.compile(
+    r"(?i)(?:^|[._-])(?:secrets?|credentials?|passwords?|passwd|adgangskoder?|kodeord|tokens?)(?:[._-].*)?\.(?:json|ya?ml|toml|ini|env|txt|conf|cfg|csv)$"
+    r"|^(?:hub\.env|auth\.json|guests\.json|machines\.json|browsers\.json|push\.json|config\.toml|secrets\.ya?ml|master\.key)$"
+    r"|\.(?:pem|key|p12|pfx|kdbx|keystore|jks|ovpn|gpg|ppk|db|sqlite|sqlite3|tfstate)(?:-(?:wal|shm|journal))?$"
+    r"|\.tfstate\.backup$"
+    r"|^id_(?:rsa|dsa|ecdsa|ed25519)"
+)
 _START = "import sys; sys.path.insert(0, sys.argv[1]); from app import gaesterum; gaesterum."
 _APP = str(Path(__file__).resolve().parent.parent)
 # seccomp: [arkitektur, nummeret på socket, nummeret på mq_open]

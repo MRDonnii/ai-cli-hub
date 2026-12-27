@@ -3,7 +3,7 @@
 Dens egne ord bliver til en dansk sætning, og beskeder i kø til den samme konto sættes på pause, så de ikke bliver brugt op én efter én.
 Pausen er et mærke (`hold`) på hver besked i køen. Derfor kan den altid ses, den overlever en genstart, og den kan aldrig blive
 hængende uden en besked, man kan trykke på. Den slutter, når kontoen svarer igen, eller når brugeren selv sender beskeden.
-Skal køen senere fortsætte af sig selv, står tidspunktet i hold["until"], og waiting._ready er stedet at se på det.
+Kender hubben tidspunktet, hvor forbruget kommer igen (hold["until"]), sender waiting._ready beskederne, når det er nået.
 """
 from __future__ import annotations
 
@@ -16,12 +16,36 @@ from zoneinfo import ZoneInfo
 
 Item = dict[str, Any]
 USED_UP = "Forbruget er brugt op"
+BUSY = "Har for travlt lige nu"
+LOGIN = "Skal logges ind igen"
 QUIET_S = 600  # så længe siges det kun én gang på telefonen, når det er beskeder i køen, der bliver afvist
 _told: dict[str, float] = {}
 _SAID = {  # ordene fra raad._REASONS som en hel sætning: dansk og engelsk
     USED_UP: ("Forbruget er brugt op.", "The quota is used up."),
-    "Har for travlt lige nu": ("{who} har for travlt lige nu. Prøv igen om lidt.", "{who} is too busy right now. Try again in a moment."),
-    "Skal logges ind igen": ("{who} skal logges ind igen. Det gør du under Konti og login.", "{who} needs to be signed in again. You do that under Accounts and login."),
+    BUSY: ("{who} har for travlt lige nu. Prøv igen om lidt.", "{who} is too busy right now. Try again in a moment."),
+    LOGIN: ("{who} skal logges ind igen. Det gør du under Konti og login.", "{who} needs to be signed in again. You do that under Accounts and login."),
+}
+_TRANSIENT_RE = re.compile(
+    r"\boverloaded?(?:_error)?\b|\bservice\s+unavailable\b|\bat\s+capacity\b|\bno\s+capacity\b|\bcapacity\s+exceeded\b"
+    r"|\btemporarily\s+unavailable\b|\bbad\s+gateway\b|\bgateway\s+timeout\b|\bconnection\s+reset\b|\beconnreset\b"
+    r"|\betimedout\b|\bremote\s+disconnected\b|\bfetch\s+failed\b|\bnetwork\s+error\b"
+    r"|(?:api\s+error|http|status|error)[:\s(]*(?:502|503|504|529)\b|\b(?:502|503|504|529)\s+(?:overloaded|service\s+unavailable|bad\s+gateway|gateway\s+timeout)\b",
+    re.I,
+)
+_MCP_TOOL_ERR_RE = re.compile(r"\bmcp(?:__|\s+server\b|\s+tool\b|\s+error\b)|\btool\s+(?:call\s+)?error\b|\btool_result\b", re.I)
+_CODES = {  # udbydernes egne koder for en fejl
+    "429": USED_UP,
+    "rate_limit": USED_UP,
+    "rate_limit_error": USED_UP,
+    "quota_exceeded": USED_UP,
+    "503": BUSY,
+    "529": BUSY,
+    "overloaded": BUSY,
+    "overloaded_error": BUSY,
+    "401": LOGIN,
+    "authentication_error": LOGIN,
+    "authentication_failed": LOGIN,
+    "invalid_api_key": LOGIN,
 }
 _MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split()
 _AT = re.compile(r"(?:resets?|try again)(?: at| on)?\s+(?:([a-z]{3})[a-z]* (\d{1,2})(?:st|nd|rd|th)?,?(?: (\d{4}),?)?(?: at)? )?(\d{1,2})(?::(\d\d))?\s*([ap]m)?\b(?!\s*[dhms]\w*\b)(?: \(([\w/+-]+)\))?", re.I)
@@ -42,10 +66,39 @@ def plain(raw: Any) -> str:
     return str(raw or "").strip()
 
 
-def reason(text: str) -> str:
+def _reason_from_code(code: str) -> str:
+    for tok in re.findall(r"[a-z0-9_]+", str(code or "").lower()):
+        if tok in _CODES:
+            return _CODES[tok]
+    return ""
+
+
+def reason(text: str, code: str = "") -> str:
     from app import raad
 
-    return next((words for pattern, words in raad._REASONS if re.search(pattern, text, re.I)), "")
+    if code and (hit := _reason_from_code(code)):
+        return hit
+    raw = str(text or "")
+    # Løse MCP-/værktøjsfejl (fx 401/429 fra en ekstern integration) må aldrig pause kontoen
+    if _MCP_TOOL_ERR_RE.search(raw) and not re.search(r"api\s+error:|rate_limit|you(?:'ve| have)\s+hit\s+your|resource.?exhausted", raw, re.I):
+        return ""
+    return next((words for pattern, words in raad._REASONS if re.search(pattern, raw, re.I)), "")
+
+
+def is_transient(text: str, code: str = "") -> bool:
+    """Midlertidig overbelastning (503/529) eller kort netværksfejl — ikke kvote eller login."""
+    why = reason(text, code)
+    if why in (USED_UP, LOGIN):
+        return False
+    if why == BUSY:
+        return True
+    toks = {t.lower() for t in re.findall(r"[a-z0-9_]+", str(code or ""))}
+    if toks & {"502", "503", "504", "529", "overloaded", "overloaded_error"}:
+        return True
+    raw = str(text or "")
+    if _MCP_TOOL_ERR_RE.search(raw) and not re.search(r"api\s+error:", raw, re.I):
+        return False
+    return bool(_TRANSIENT_RE.search(raw))
 
 
 def back_at(text: str, now: float | None = None) -> int:
@@ -90,9 +143,10 @@ def _from_usage(account: str) -> int:
 
 def look(account: str, who: str, raw: str, code: str = "", until: int = 0) -> dict[str, Any]:
     """Hvad der skal stå om en fejl. why er tom, når den ikke er en af de kendte, for så er der ingen grund til at stoppe køen."""
-    why = reason(f"{raw} {code}")
+    why = reason(raw, code)
+    transient = is_transient(raw, code)
     if why not in _SAID:
-        return {"why": "", "da": "", "en": "", "until": 0}
+        return {"why": "", "da": "", "en": "", "until": 0, "transient": transient, "kind": "transient" if transient else ""}
     da, en = (words.format(who=who) for words in _SAID[why])
     until = (until or back_at(raw) or _from_usage(account)) if why == USED_UP else 0
     until = until // 1000 if until > 10**11 else until
@@ -103,7 +157,8 @@ def look(account: str, who: str, raw: str, code: str = "", until: int = 0) -> di
         en += f" It's back {f'on {day} ' if day else ''}at {at.hour}:{at.minute:02}."
     else:
         until = 0
-    return {"why": why, "da": da, "en": en, "until": until}
+    kind = "quota" if why == USED_UP else "transient" if why == BUSY else "auth"
+    return {"why": why, "da": da, "en": en, "until": until, "transient": transient, "kind": kind}
 
 
 def mark(account: str, no: dict[str, Any]) -> dict[str, Any]:
@@ -119,7 +174,7 @@ def put_back(line: list[Item], back: list[tuple[int, Item]], held: dict[str, Any
 
 
 def _with(item: Item, held: dict[str, Any]) -> Item:
-    return {**{k: v for k, v in item.items() if k not in ("now", "given", "error", "advice")}, "hold": held}
+    return {**{k: v for k, v in item.items() if k not in ("now", "given", "error", "advice", "exclude_providers")}, "hold": held}
 
 
 def without(item: Item) -> Item:
@@ -127,7 +182,8 @@ def without(item: Item) -> Item:
 
 
 def hold(account: str, no: dict[str, Any], chat_id: str = "", asked_for: str = "") -> bool:
-    """Alt i kø til kontoen venter. asked_for: det, brugeren selv havde valgt i samtalen, fx Auto. Sandt, når noget venter i samtalen."""
+    """Alt i kø til kontoen venter. asked_for: det, brugeren selv havde valgt i samtalen, fx Auto. Sandt, når noget venter i samtalen.
+    Auto-beskeder låses aldrig til én bestemt konto, så Smart kan lave failover til næste ledige udbyder."""
     from app import chat_manager as chats
 
     held, waits = mark(account, no), False
@@ -135,9 +191,14 @@ def hold(account: str, no: dict[str, Any], chat_id: str = "", asked_for: str = "
         with chats.CHAT_LOCK:
             chat = chats.load_chat(cid) or {}
             line = chat.get("queue") or []
-            mine = {account, asked_for} - {""} if cid == chat_id else {account}
-            new = [_with(q, held) if not q.get("error") and (q.get("provider") or chat.get("provider")) in mine else q for q in line]
-            if new != line:
+            mine = {account} if asked_for == "auto" else ({account, asked_for} - {""}) if cid == chat_id else {account}
+            new = [
+                _with(q, held)
+                if not q.get("error") and (q.get("provider") or chat.get("provider")) in mine and (q.get("provider") or "") != "auto"
+                else q
+                for q in line
+            ]
+            if new != line and chat:
                 chats.save_changes(cid, {"queue": new})
             waits = waits or cid == chat_id and any(q.get("hold") for q in new)
     return waits

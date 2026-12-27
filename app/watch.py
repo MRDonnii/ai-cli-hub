@@ -10,21 +10,24 @@ import contextlib
 import hashlib
 import json
 import secrets
+import threading
 import time
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from app import accounts, afvist, branch, claude_live, handover, push, resume, scheduler_manager, smart, spoerg, usage_manager, waiting
+from app import accounts, afvist, branch, claude_live, handover, programs, push, resume, scheduler_manager, smart, spoerg, usage_manager, waiting
 from app.auth import get_current_user
 from app.chat_manager import (
     _ACTIVE_RUNS,
+    _RUNNING_PROCS,
     CHAT_LOCK,
     _auto_rows,
     _busy_for,
     _room,
     cancel_and_wait,
+    how_it_stands,
     is_running,
     list_chats,
     load_chat,
@@ -43,6 +46,7 @@ ORDER = {"stalled": 0, "paused": 1, "failed": 2, "schedule": 3, "account": 4}
 router = APIRouter()
 _task: asyncio.Task[None] | None = None
 _notified: dict[str, float] = {}
+_beats_lock = threading.Lock()
 _beats: dict[str, tuple[str, float]] = {}  # agent -> (det, den sidst sås lave, hvornår det var nyt)
 _summary_cache: tuple[float, int] = (-9.0, 0)
 SUMMARY_TTL_S = 5.0
@@ -116,10 +120,11 @@ def quiet_seconds(agent: dict[str, Any], now: float | None = None, chat_id: str 
     ref = agent.get("at")
     if not isinstance(ref, (int, float)) or ref <= 0:
         key, sign = f"{chat_id}|{agent.get('kind')}|{agent.get('name') or agent.get('role') or ''}|{agent.get('since')}", _sign(chat_id, agent)
-        seen = _beats.get(key)
-        if not seen or seen[0] != sign:
-            _beats[key] = seen = (sign, ts)
-        ref = seen[1]
+        with _beats_lock:
+            seen = _beats.get(key)
+            if not seen or seen[0] != sign:
+                _beats[key] = seen = (sign, ts)
+            ref = seen[1]
     return max(0, int(ts - ref))
 
 
@@ -140,9 +145,10 @@ def mark_stalled(working_chats: list[dict[str, Any]], now: float | None = None) 
             agents.append({**a, **({"stalled": True, "quiet": q} if stalled else {})})
         stuck = not busy and any(a.get("stalled") for a in agents)
         out.append({**c, "agents": agents if stuck else [{k: v for k, v in a.items() if k not in ("stalled", "quiet")} for a in agents], **({"stalled": True} if stuck else {})})
-    if len(_beats) > 400:  # de ældste er for længst færdige
-        for key in sorted(_beats, key=lambda k: _beats[k][1])[:200]:
-            _beats.pop(key, None)
+    with _beats_lock:
+        if len(_beats) > 400:  # de ældste er for længst færdige
+            for key in sorted(_beats, key=lambda k: _beats[k][1])[:200]:
+                _beats.pop(key, None)
     return out
 
 
@@ -215,22 +221,24 @@ def alerts(working_chats: list[dict[str, Any]] | None = None, now: float | None 
         cid = str(meta.get("id") or "")
         if not cid:
             continue
-        try:
-            chat = load_chat(cid)
-        except ValueError:
-            continue
-        if not chat or chat.get("deleted"):
-            continue
-        surface = str(chat.get("surface") or "agent")
-        queue = chat.get("queue") or []
-        held = next((q for q in queue if q.get("hold") or q.get("error")), None)
+        if "queue_held" not in meta:  # listen har det med, så samtalerne ikke skal læses igen
+            try:
+                chat = load_chat(cid)
+            except ValueError:
+                continue
+            if not chat or chat.get("deleted"):
+                continue
+            meta = {**meta, **how_it_stands(chat), "surface": chat.get("surface") or "agent", "resume": bool(chat.get("resume"))}
+        surface = str(meta.get("surface") or "agent")
+        held = meta.get("queue_held")
         if held:
             seen_chats.add(cid)
             hold = held.get("hold") or {}
             reason = str(held.get("error") or hold.get("why") or "Køen er sat på pause.")
-            prov = str(hold.get("for") or held.get("provider") or chat.get("provider") or "")
+            limit = hold.get("kind") == "budget"  # venter på loftet og ikke på en konto, så en anden konto hjælper ikke
+            prov = str((not limit and hold.get("for")) or held.get("provider") or meta.get("provider") or "")
             acts = [{"id": "send_now", "label": "Send nu", "chat_id": cid, "message_id": str(held.get("id") or "")}]
-            if spare := spare_agent(prov, surface):
+            if spare := None if limit else spare_agent(prov, surface):
                 acts.append({
                     "id": "move_queue",
                     "label": f"Flyt til {spare['label']}",
@@ -252,21 +260,19 @@ def alerts(working_chats: list[dict[str, Any]] | None = None, now: float | None 
             })
             continue
 
-        if cid in seen_chats or is_running(cid) or chat.get("resume"):
+        if cid in seen_chats or is_running(cid) or meta.get("resume"):
             continue
-        vis = branch.visible(chat)
-        last = vis[-1] if vis else None
-        is_failed = bool(last and last.get("role") == "assistant" and (last.get("failed") or last.get("interrupted")))
+        is_failed = bool(meta.get("last_failed") or meta.get("last_interrupted"))
         unread_failed = bool((news.get(cid) or {}).get("failed"))
         if is_failed or unread_failed:
-            at = int((last or {}).get("created_at") or meta.get("updated_at") or 0)
+            at = int(meta.get("last_at") or meta.get("updated_at") or 0)
             if not unread_failed and ts - at > FAILED_WINDOW_S:
                 continue
-            prov = str((last or {}).get("provider") or meta.get("provider") or "")
-            if last and last.get("interrupted"):
+            prov = str(meta.get("last_provider") or meta.get("provider") or "")
+            if meta.get("last_interrupted"):
                 line = "Svaret blev afbrudt, før det var færdigt."
             else:
-                line = push.first_line(str((last or {}).get("content") or "").replace("⚠️", ""), 160) or "Svaret fejlede."
+                line = str(meta.get("last_content") or "") or "Svaret fejlede."
             out.append({
                 "key": f"failed:{cid}:{at}",
                 "kind": "failed",
@@ -275,7 +281,7 @@ def alerts(working_chats: list[dict[str, Any]] | None = None, now: float | None 
                 "provider": prov,
                 "line": line,
                 "at": at or int(ts),
-                "actions": _actions_for_failed(cid, prov, surface) if _last_user_id(chat) else [],
+                "actions": _actions_for_failed(cid, prov, surface) if meta.get("last_user_id") else [],
             })
 
     # 3. Fejlede planlagte opgaver
@@ -319,7 +325,8 @@ def alerts(working_chats: list[dict[str, Any]] | None = None, now: float | None 
                 "actions": [{"id": "open_accounts", "label": "Åbn Konti"}],
             })
         elif status == "ok":
-            windows = [w for w in sub.get("windows") or () if not w.get("model")]
+            every = list(sub.get("windows") or ())
+            windows = [w for w in every if not w.get("model")] or every  # nogle konti har kun forbrug pr. model
             if windows and all(float(w.get("used_percent") or 0) >= smart.FULL for w in windows):
                 out.append({
                     "key": f"account:full:{pid}",
@@ -347,6 +354,8 @@ class ActionBody(BaseModel):
 
 async def _stop_chat(chat_id: str) -> bool:
     live = claude_live.live_of(chat_id)
+    proc = _RUNNING_PROCS.get(chat_id)
+    pid = getattr(proc, "pid", 0) if proc else 0
     stopped = False
     if (load_chat(chat_id) or {}).get("resume"):
         resume.drop(chat_id)
@@ -359,6 +368,9 @@ async def _stop_chat(chat_id: str) -> bool:
     elif live and (not live.idle.is_set() or spoerg.waiting(chat_id)):
         await claude_live.stop_current(chat_id)
         stopped = True
+    if pid and (ending := programs._ending.get(pid)):
+        with contextlib.suppress(asyncio.TimeoutError, Exception):
+            await asyncio.wait_for(asyncio.shield(ending), timeout=programs.GRACE_S + 2)
     return stopped
 
 
@@ -488,7 +500,7 @@ async def check_once(now: float | None = None) -> int:
         if prev is not None and ts - prev < cooldown:
             continue
         _notified[key] = ts
-        link = f"/?chat={item['chat_id']}" if item.get("chat_id") else ""
+        link = f"/?samtale={item['chat_id']}" if item.get("chat_id") else ""
         await push.tell(f"Opsyn · {item['title']}", item["line"], topic=_topic(key), link=link)
         sent += 1
 
@@ -508,7 +520,7 @@ async def check_once(now: float | None = None) -> int:
         _notified[key] = ts
         chat = await asyncio.to_thread(load_chat, cid) or {}
         title = str(chat.get("title") or "Samtale")
-        await push.tell(f"Opsyn · {title}", "Venter stadig på dit svar.", topic=_topic(key), link=f"/?chat={cid}")
+        await push.tell(f"Opsyn · {title}", "Venter stadig på dit svar.", topic=_topic(key), link=f"/?samtale={cid}")
         sent += 1
 
     # Ryd gamle nøgler, når problemet er løst

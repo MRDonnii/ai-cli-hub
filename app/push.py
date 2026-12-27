@@ -8,10 +8,12 @@ import asyncio
 import base64
 import contextlib
 import fcntl
+import ipaddress
 import json
 import os
 import re
 import secrets
+import socket
 import struct
 import time
 from pathlib import Path
@@ -443,11 +445,83 @@ class EndpointBody(BaseModel):
     endpoint: str
 
 
+_BLOCKED_V4_NETS = (
+    ipaddress.ip_network("0.0.0.0/8"),
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("100.64.0.0/10"),  # CGNAT / Tailscale
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.0.0.0/24"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("198.18.0.0/15"),
+)
+_BLOCKED_V6_NETS = (
+    ipaddress.ip_network("::/128"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("64:ff9b::/96"),
+    ipaddress.ip_network("64:ff9b:1::/48"),
+    ipaddress.ip_network("2002::/16"),
+    ipaddress.ip_network("fc00::/7"),
+    ipaddress.ip_network("fe80::/10"),
+)
+_BLOCKED_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".lan", ".home", ".arpa")
+
+
+def _is_public_ip(ip_str: str) -> bool:
+    try:
+        from app import pictures
+        if hasattr(pictures, "is_public_ip"):
+            return bool(pictures.is_public_ip(ip_str))
+    except Exception:
+        pass
+    raw = str(ip_str).strip()
+    if not raw or "%" in raw:
+        return False
+    try:
+        addr = ipaddress.ip_address(raw)
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address):
+        if addr.ipv4_mapped is not None:
+            addr = addr.ipv4_mapped
+        elif addr.teredo is not None or addr.sixtofour is not None:
+            return False
+        elif any(addr in net for net in _BLOCKED_V6_NETS):
+            return False
+    if isinstance(addr, ipaddress.IPv4Address) and any(addr in net for net in _BLOCKED_V4_NETS):
+        return False
+    return bool(addr.is_global and not addr.is_multicast and not addr.is_private and not addr.is_loopback and not addr.is_link_local and not addr.is_reserved and not addr.is_unspecified)
+
+
 def _valid_endpoint(endpoint: str) -> bool:
-    url = urlparse(endpoint)
-    own = int(os.environ.get("AI_HUB_PORT", "8560"))
-    local = url.scheme == "http" and url.hostname in ("127.0.0.1", "localhost") and url.port != own
-    return len(endpoint) < 2000 and bool(url.hostname) and (url.scheme == "https" or local)
+    if not endpoint or len(endpoint) >= 2000:
+        return False
+    try:
+        url = urlparse(endpoint)
+    except ValueError:
+        return False
+    if url.scheme != "https" or url.username or url.password:
+        return False
+    host = (url.hostname or "").strip().lower().rstrip(".")
+    if not host or host == "localhost" or host.endswith(_BLOCKED_HOST_SUFFIXES):
+        return False
+    if "%" in host:
+        return False
+    # Afvis direkte IPv4/IPv6-adresser og alternative tal/octal/hex-notationer i private/LAN/CGNAT/loopback/link-local-områder.
+    try:
+        ipaddress.ip_address(host)
+        return _is_public_ip(host)
+    except ValueError:
+        pass
+    try:
+        packed = socket.inet_aton(host)
+        return _is_public_ip(str(ipaddress.IPv4Address(packed)))
+    except OSError:
+        pass
+    if "." not in host:
+        return False
+    return bool(re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?", host))
 
 
 @router.get("/sw.js", include_in_schema=False)

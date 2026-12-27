@@ -8,7 +8,8 @@ self.addEventListener('push', (e) => {
   const jobs = [self.registration.showNotification(m.title || 'AI CLI Hub', {
     body: m.body || '', tag: m.chat || m.topic || 'proeve', renotify: true, icon: '/static/icon-192.png', data: { chat: m.chat || '', link: m.link || '' },
   })];
-  if (m.badge && self.navigator.setAppBadge) jobs.push(self.navigator.setAppBadge(m.badge).catch(() => {}));
+  // 0 betyder, at der ikke venter noget: så skal tallet på ikonet væk.
+  if (typeof m.badge === 'number' && self.navigator.setAppBadge) jobs.push((m.badge ? self.navigator.setAppBadge(m.badge) : self.navigator.clearAppBadge()).catch(() => {}));
   e.waitUntil(Promise.all(jobs));
 });
 

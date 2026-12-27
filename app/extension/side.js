@@ -271,7 +271,6 @@
     if (el.disabled || el.getAttribute('aria-disabled') === 'true') throw new Error('Den er slået fra lige nu');
     if (kind === 'filvælger') throw new Error('Filer skal brugeren selv vælge');
     if (el.tagName === 'SELECT') throw new Error(`Det er en liste. Vælg med browser type ${nr} "<valget>"`);
-    if (el.tagName === 'A' && /^https?:/.test(el.href) && /^_?(blank|new)/i.test(el.target)) return { open: el.href };
     el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
     mine(true); // bjælken nederst må ikke være i vejen
     try {

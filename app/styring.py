@@ -27,7 +27,7 @@ except ImportError:  # kommer med udvidelsen til browseren
     browser_link = None  # type: ignore[assignment]
 
 router = APIRouter()
-COMMANDS = ("pc", "usb", "browser", "udbyder")
+COMMANDS = ("pc", "usb", "browser", "udbyder", "maskine", "proeverum", "testmaskine")
 
 
 def _parts() -> list[Any]:
@@ -82,7 +82,10 @@ async def from_agent(request: Request, chat_id: str) -> bool:
 
     Ellers skal Tailscale spørges, og den kan være så længe om at svare på en travl server, at det blev et nej."""
     client = request.client.host if request.client else ""
-    local = client in ("127.0.0.1", "::1") and not any(request.headers.get(h) for h in ("x-forwarded-for", "x-real-ip", "forwarded", "x-forwarded-host"))
+    local = client in ("127.0.0.1", "::1") and not any(
+        request.headers.get(h)
+        for h in ("x-forwarded-for", "x-real-ip", "forwarded", "x-forwarded-host", "tailscale-user-login", "sec-fetch-site")
+    )
     if local and (request.headers.get("x-ai-hub-proof") or "") and is_from(request, chat_id):
         return True  # et bevis fra en anden maskine må ikke være nok
     return await asyncio.to_thread(is_direct_local, request)
@@ -186,11 +189,19 @@ def _payload(action: str, args: dict[str, Any]) -> tuple[dict[str, Any], float]:
     if action == "drag":
         return _num(args, "x", "y", "to_x", "to_y"), 40
     if action == "scroll":
-        return {**_num(args, "x", "y"), "direction": str(args.get("direction")), "steps": int(args.get("steps") or 5)}, 40
+        direction = str(args.get("direction") or "")
+        if direction not in ("up", "down", "left", "right"):
+            raise Refused("args", "Retningen skal være up, down, left eller right")
+        steps = max(1, min(100, int(args.get("steps") or 5)))
+        return {**_num(args, "x", "y"), "direction": direction, "steps": steps}, 40
     if action == "type":
-        return {"text": str(args.get("text") or "")}, 180
+        text = str(args.get("text") or "")
+        if len(text) > 10_000:
+            raise Refused("args", "Teksten er for lang (højst 10000 tegn)")
+        return {"text": text}, 180
     if action == "key":
-        return {"keys": str(args.get("keys") or "")[:60], "times": int(args.get("times") or 1)}, 40
+        times = max(1, min(50, int(args.get("times") or 1)))
+        return {"keys": str(args.get("keys") or "")[:60], "times": times}, 40
     if action == "open":
         return {"target": str(args.get("target") or "")[:2000]}, 60
     if action == "run":
@@ -223,9 +234,12 @@ async def use_pc(request: Request, body: dict[str, Any]):
                 return {"confirmed": True}
             return await pcs.ask(cid, str(chat.get("title") or ""), text, lambda: chat_for(own))
         if action == "screenshot":
-            payload: dict[str, Any] = {"screen": int(args.get("screen") or 1)}
-            if args.get("zoom"):
-                payload["zoom"] = [float(n) for n in args["zoom"]][:4]
+            payload: dict[str, Any] = {"screen": max(1, min(16, int(args.get("screen") or 1)))}
+            if args.get("zoom") is not None:
+                zoom = [float(n) for n in args["zoom"]]
+                if len(zoom) != 4 or zoom[0] < 0 or zoom[1] < 0 or zoom[2] <= 0 or zoom[3] <= 0:
+                    raise Refused("args", "Udsnit skal have 4 tal: x y bredde højde (bredde og højde > 0)")
+                payload["zoom"] = zoom
             return await pcs.screenshot(cid, own, payload)
         reply = await pcs.command(cid, *_with(action, args))
         return {k: reply[k] for k in ("code", "output") if k in reply}
@@ -244,13 +258,17 @@ def offer_commands() -> None:
     """En opdatering uden nyt Docker-billede kan ikke lægge kommandoerne i /usr/local/bin, så indtil da ligger de i agenternes egen mappe."""
     for name in COMMANDS:
         source, own = Path(__file__).resolve().parent.parent / "bin" / name, Path(os.environ.get("HOME", "/home/aihub")) / ".local/bin" / name
+        if not source.is_file():
+            continue
+        code = source.read_bytes()
         ours = own.is_file() and b"AI_HUB_RUN_DIR" in own.read_bytes()
-        if Path("/usr/local/bin", name).exists() or not source.is_file():
+        img = Path("/usr/local/bin", name)
+        if img.is_file() and img.read_bytes() == code:
             if ours:
                 own.unlink()
-        elif ours or not own.exists():  # en fil med samme navn, som brugeren selv har lagt der, får lov at være
+        elif (ours and own.read_bytes() != code) or not own.exists():  # en fil med samme navn, som brugeren selv har lagt der, får lov at være
             own.parent.mkdir(parents=True, exist_ok=True)
             tmp = own.with_name(f".{name}.ny")
-            tmp.write_bytes(source.read_bytes())
+            tmp.write_bytes(code)
             tmp.chmod(0o755)
             tmp.replace(own)

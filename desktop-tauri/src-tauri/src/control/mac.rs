@@ -269,7 +269,9 @@ impl Machine for This {
 
     fn kill(&self, child: &mut Child) {
         // SAFETY: takes no pointer. The command is the leader of its own group, see `shell`, and has not been waited for.
-        unsafe { kill(-(child.id() as i32), 9) };
+        if let Some(pid) = i32::try_from(child.id()).ok().filter(|&p| p > 0) {
+            unsafe { kill(-pid, 9) };
+        }
     }
 
     fn watch(&self, tell: Sender<Touch>) -> Result<Box<dyn Send>, String> {

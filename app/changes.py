@@ -65,6 +65,15 @@ def allowed(path: str, cwd: str = "") -> Path | None:
         return None
     try:
         real = Path(path).resolve()
+        if real.is_relative_to(media.ROOMS.resolve()):
+            return None
+        data = media.DATA_DIR.resolve()
+        if real.is_relative_to(data) and not real.is_relative_to(data / "uploads"):  # hubbens egne filer, også når samtalens mappe er en, der ligger udenom
+            return None
+        if real.is_relative_to(media.TMP.resolve()) and real.exists() and real.stat().st_uid != os.getuid():
+            return None
+        if media.loose(real):
+            return real
         for root in (*media._roots(), *([Path(cwd)] if cwd.startswith("/") else ())):
             root = root.resolve()
             if real != root and real.is_relative_to(root) and all(not p.startswith(".") or _PLAIN_HIDDEN.fullmatch(p) for p in real.relative_to(root).parts):

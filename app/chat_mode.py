@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import time
@@ -30,6 +31,7 @@ _CODEX_OFF = (
     "memories", "browser_use", "computer_use", "image_generation", "view_image",
 )
 _known: dict[tuple[str, int], set[str]] = {}
+# read_file er ikke slået fra: Gemini læser selv vedhæftede billeder og PDF'er og meget lange beskeder i samtalens mappe. Alt uden for den er lukket.
 _GEMINI_SETTINGS = {
     "toolPermission": "request-review",
     "allowNonWorkspaceAccess": False,
@@ -38,6 +40,23 @@ _GEMINI_SETTINGS = {
         "deny": ["command(*)", "write_file(*)", "unsandboxed(*)", "mcp(*)", "execute_url(*)"],
     },
 }
+
+
+def _write_if_changed(path: Path, text: str) -> None:
+    """Skriver atomisk via .tmp + replace(), men kun hvis indholdet faktisk er ændret."""
+    try:
+        if path.read_text(encoding="utf-8") == text:
+            return
+    except OSError:
+        pass
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{secrets.token_hex(3)}.tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        tmp.replace(path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def _family(provider: str) -> str:
@@ -88,12 +107,22 @@ def inline_files(attachments: list[dict[str, Any]]) -> str:
     return "\n\n".join(parts)
 
 
+def _gemini_settings() -> dict[str, Any]:
+    """agy lader read_file nå ind i /tmp, selv om den ligger uden for samtalens mappe, så den spærres for sig.
+    Ligger hubbens egne data i /tmp (prøver), ville det også spærre samtalens mappe."""
+    rules = _GEMINI_SETTINGS["permissions"]
+    deny = list(rules["deny"])
+    if not DATA_DIR.resolve().is_relative_to("/tmp"):
+        deny.append("read_file(/tmp)")
+    return {**_GEMINI_SETTINGS, "permissions": {**rules, "deny": deny}}
+
+
 def _gemini_home(account: str) -> Path:
     """Egen profil til Gemini-chat, for tilladelserne i agent-profilen flettes ellers ind og giver fuld adgang."""
     top = GEMINI_HOME if account == "agy" else GEMINI_HOME.with_name(f"{GEMINI_HOME.name}-{account}")
     conf = top / ".gemini" / "antigravity-cli"
     conf.mkdir(parents=True, exist_ok=True)
-    (conf / "settings.json").write_text(json.dumps(_GEMINI_SETTINGS), encoding="utf-8")
+    _write_if_changed(conf / "settings.json", json.dumps(_gemini_settings()))
     token = conf / "antigravity-oauth-token"
     source = accounts.login_file(account)
     if source.exists() and not (token.is_symlink() and token.readlink() == source):
@@ -118,6 +147,17 @@ def codex_off(binary: str, env: dict[str, str]) -> list[str]:
     if not known:  # listen kunne ikke læses. Så hellere et svar, der ikke starter, end et med adgang
         known = set(_CODEX_OFF)
     return [part for name in _CODEX_OFF if name in known for part in ("--disable", name)]
+
+
+def learn_codex(binary: str, account: str) -> None:
+    """Spørger Codex om flagene på forhånd. Når et svar sættes i gang, må der ikke ventes på det (chat_manager.stream_chat_turn)."""
+    if account == "auto":
+        account = next(iter(accounts.ids("codex")), "")
+    if not account or _family(account) != "codex":
+        return
+    env = dict(os.environ)
+    accounts.environ(account, env)
+    codex_off(binary, env)
 
 
 def _guest_codex(account: str) -> Path:
@@ -152,18 +192,21 @@ def build_command(
     attachments: list[dict[str, Any]],
     room: tuple[str, str] | None = None,
     guest: bool = False,
+    allow_fetch: bool = True,
 ) -> list[str]:
     """Kommandoen til én besked. Retter `env` til den valgte konto. room: gæsten og projektet i et lukket rum (gaesterum.py).
-    guest: ChatGPT skal køre uden ejerens egne regler."""
+    guest: ChatGPT skal køre uden ejerens egne regler. allow_fetch: om Claude må hente vilkårlige URL'er."""
     folder.mkdir(parents=True, exist_ok=True)
     attachments = own_files(folder, attachments)
     family = _family(provider)
 
     if family == "claude":
+        web_tools = "WebSearch,WebFetch" if allow_fetch else "WebSearch"
+        tools = web_tools if room else f"{web_tools},Read"
         cmd = [
             binary, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
             "--safe-mode", "--setting-sources=", "--strict-mcp-config", "--disable-slash-commands",
-            "--tools", "WebSearch,WebFetch,Read", "--allowedTools", "WebSearch,WebFetch",
+            "--tools", tools, "--allowedTools", web_tools,
             "--permission-mode", "default", "--system-prompt", system_prompt(provider),
         ]
         if room:
@@ -184,7 +227,7 @@ def build_command(
         if guest:  # HOME også, for Codex leder efter skills i ~/.agents
             env["CODEX_HOME"] = env["HOME"] = str(_guest_codex(provider))
         instructions = DATA_DIR / "chatgpt-chat.md"
-        instructions.write_text(system_prompt(provider), encoding="utf-8")
+        _write_if_changed(instructions, system_prompt(provider))
         files = inline_files(attachments)
         cmd = [binary, "exec", *(["resume", session_id] if session_id else []), "--json", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", *codex_off(binary, env)]
         for setting in (

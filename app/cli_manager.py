@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import re
@@ -20,8 +21,10 @@ LOCAL_BIN = HOME / ".local" / "bin"
 
 _VERSION_CACHE: dict[str, tuple[float, str | None]] = {}
 _CACHE_TTL = 600  # 10 minutter
+UPDATE_TIMEOUT_S = 300  # maks. tid for en CLI-opdatering, så slot-skift aldrig blokeres permanent
 
 _UPDATE_JOBS: dict[str, dict[str, Any]] = {}
+_UPDATE_TASKS: dict[str, asyncio.Task[None]] = {}
 
 
 def _find_bin(name: str) -> str | None:
@@ -165,7 +168,7 @@ async def start_cli_update(cli_id: str) -> dict[str, Any]:
         raise ValueError(f"Ukendt CLI: {cli_id}")
 
     existing = _UPDATE_JOBS.get(cli_id)
-    if existing and existing.get("status") == "running":
+    if existing and existing.get("status") == "running" and time.time() - (existing.get("started_at") or 0) <= UPDATE_TIMEOUT_S + 30:
         return existing
 
     bin_path = _find_bin(cli_id)
@@ -184,26 +187,42 @@ async def start_cli_update(cli_id: str) -> dict[str, Any]:
 
     async def _runner() -> None:
         cmd = [bin_path, "update"]
+        proc: asyncio.subprocess.Process | None = None
         try:
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
+                stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
                 env=os.environ.copy(),
             )
             chunks: list[str] = []
             assert proc.stdout is not None
+            deadline = time.monotonic() + UPDATE_TIMEOUT_S
             while True:
-                line = await proc.stdout.readline()
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise asyncio.TimeoutError
+                line = await asyncio.wait_for(proc.stdout.readline(), timeout=left)
                 if not line:
                     break
                 text = line.decode("utf-8", errors="replace")
                 chunks.append(text)
                 job["output"] = "".join(chunks)[-12000:]
-            rc = await proc.wait()
+            left = max(0.1, deadline - time.monotonic())
+            rc = await asyncio.wait_for(proc.wait(), timeout=left)
             job["exit_code"] = rc
             job["status"] = "success" if rc == 0 else "error"
             _VERSION_CACHE.clear()
+        except asyncio.TimeoutError:
+            if proc and proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(proc.wait(), timeout=5)
+            job["output"] = (job["output"] + f"\nTimeout: opdatering overskred {int(UPDATE_TIMEOUT_S)} sekunder og blev afbrudt.\n")[-12000:]
+            job["exit_code"] = 124
+            job["status"] = "error"
         except Exception as exc:
             job["output"] += f"\nFejl: {exc}\n"
             job["exit_code"] = 1
@@ -211,7 +230,7 @@ async def start_cli_update(cli_id: str) -> dict[str, Any]:
         finally:
             job["finished_at"] = int(time.time())
 
-    asyncio.create_task(_runner())
+    _UPDATE_TASKS[cli_id] = asyncio.create_task(_runner())
     return job
 
 

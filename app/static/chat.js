@@ -274,13 +274,13 @@
   };
 
   const EFFORT_LABELS = {
-    low: 'Low',
-    medium: 'Medium',
-    high: 'High',
-    xhigh: 'XHigh',
-    max: 'Max',
+    low: 'Lav',
+    medium: 'Mellem',
+    high: 'Høj',
+    xhigh: 'Ekstra',
+    max: 'Maks',
     ultra: 'Ultra',
-    persistent: 'Persistent',
+    persistent: 'Vedholdende',
   };
 
   // Det nye udseende har ordet "Grundighed" ved siden af.
@@ -411,6 +411,7 @@
   // Valg sendes ét ad gangen. Sendt samtidig kunne et ældre valg nå frem sidst og vinde over det nye.
   const picking = {};
   function savePick(cid, body) {
+    chatState.sendCount[cid] = (chatState.sendCount[cid] || 0) + 1; // et svar fra poll, der allerede er på vej, har det gamle valg med
     const now = picking[cid];
     if (now) { Object.assign(now.next ||= {}, body); return now.done; }
     const mine = picking[cid] = { next: { ...body } };
@@ -563,10 +564,7 @@
       : (isUnread ? '<span class="unread-dot" title="Nyt svar klar!"></span>' : '');
     return `
       <div class="chat-thread-item ${c.id === chatState.activeChatId ? 'active' : ''}"
-           draggable="true"
-           ondragstart="window.__dragChat(event, '${esc(c.id)}')"
-           oncontextmenu="window.__chatCtxMenu(event, '${esc(c.id)}')"
-           onclick="window.__openChat('${esc(c.id)}')">
+           draggable="true" data-tap="chat" data-id="${esc(c.id)}">
         <div style="min-width:0;flex:1;">
           <div class="chat-thread-title" style="display:flex;align-items:center;gap:6px;">
             <span style="color:${esc(p?.color || tag.color)}">●</span>
@@ -578,7 +576,7 @@
           </div>
         </div>
         ${badgeDot}
-        <button class="chat-thread-del" onclick="event.stopPropagation(); window.__deleteChat('${esc(c.id)}')" title="Slet">✕</button>
+        <button class="chat-thread-del" data-tap="chat-delete" data-id="${esc(c.id)}" title="Slet">✕</button>
       </div>
     `;
   }
@@ -594,6 +592,8 @@
     }
     return true;
   }
+
+  const hexColor = (c) => (/^#[0-9a-f]{3,8}$/i.test(c || '') ? c : '#a19e94');
 
   function renderChatThreads() {
     const el = $('chat-thread-list');
@@ -621,24 +621,18 @@
       const hiddenCount = Math.max(0, items.length - visibleItems.length);
       const moreBtn = (!chatState.filterQuery && items.length > DEFAULT_LIMIT)
         ? (isExpandedMore
-          ? `<button type="button" class="proj-more-btn" onclick="window.__collapseProjMore('${esc(g.id)}')">▴ Vis færre</button>`
-          : `<button type="button" class="proj-more-btn" onclick="window.__expandProjMore('${esc(g.id)}')">▾ Vis flere (${hiddenCount} mere)</button>`)
+          ? `<button type="button" class="proj-more-btn" data-tap="proj-fewer" data-id="${esc(g.id)}">▴ Vis færre</button>`
+          : `<button type="button" class="proj-more-btn" data-tap="proj-more" data-id="${esc(g.id)}">▾ Vis flere (${hiddenCount} mere)</button>`)
         : '';
       return `
-        <div class="proj-group ${isCol ? 'collapsed' : ''}" data-proj="${esc(g.id)}" style="--proj-color:${esc(g.color)};">
-          <div class="proj-group-head"
-               ${g.id ? `draggable="true" ondragstart="window.__dragProj(event, '${esc(g.id)}')" ondragend="window.__dragProjEnd()"` : ''}
-               onclick="window.__toggleProjGroup('${esc(g.id)}')"
-               ${g.id ? `oncontextmenu="window.__projCtxMenu(event, '${esc(g.id)}')"` : ''}
-               ondragover="window.__projDragOver(event, '${esc(g.id)}', this)"
-               ondragleave="this.classList.remove('drag-over', 'proj-drop-before')"
-               ondrop="window.__dropOnProjHead(event, '${esc(g.id)}', this)">
+        <div class="proj-group ${isCol ? 'collapsed' : ''}" data-proj="${esc(g.id)}" style="--proj-color:${hexColor(g.color)};">
+          <div class="proj-group-head" data-tap="proj" data-id="${esc(g.id)}" ${g.id ? 'draggable="true"' : ''}>
             ${g.id ? '<span class="proj-drag-grip" title="Træk for at ændre rækkefølge">⋮⋮</span>' : ''}
             <span class="proj-arrow">${isCol ? '▸' : '▾'}</span>
             <span class="proj-icon">${esc(g.icon)}</span>
             <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(g.name)}</span>
             <span class="proj-group-count">${items.length}</span>
-            ${g.id ? `<button class="proj-group-add" onclick="event.stopPropagation(); window.__newChatInProj('${esc(g.id)}')" title="Ny opgave i ${esc(g.name)}">+</button>` : ''}
+            ${g.id ? `<button class="proj-group-add" data-tap="proj-add" data-id="${esc(g.id)}" title="Ny opgave i ${esc(g.name)}">+</button>` : ''}
           </div>
           <div class="proj-group-items">
             ${visibleItems.map(renderThreadItem).join('') || '<div class="muted" style="font-size:11px;padding:4px 8px;">Træk samtaler herind</div>'}
@@ -989,6 +983,7 @@
     renderChatThreads();
   };
   window.__reloadChats = loadChats;
+  window.__reloadProjects = () => loadChatProjects().then(() => renderChatThreads()).catch(() => {});
 
   // Den åbne samtale er slettet fra en anden enhed. Er den helt væk, følger det, man var ved at skrive, med til forsiden.
   function goneElsewhere(cid, forGood) {
@@ -1049,19 +1044,19 @@
           <h2>Hvad skal vi lave i dag?</h2>
           <p>Skift frit mellem alle dine modeller og udbydere i samme samtale — eller skriv <code>/</code> for at aktivere en skill.</p>
           <div class="starter-grid">
-            <button type="button" class="starter-card" onclick="window.__useStarter('/ha Tjek status på mit Home Assistant-system og fortæl hvis noget kræver opmærksomhed.')">
+            <button type="button" class="starter-card" data-tap="starter" data-text="/ha Tjek status på mit Home Assistant-system og fortæl hvis noget kræver opmærksomhed.">
               <div class="starter-card-title">🏠 Home Assistant-tjek</div>
               <div class="starter-card-sub">Status på entiteter, logs og automationer</div>
             </button>
-            <button type="button" class="starter-card" onclick="window.__useStarter('/plan Jeg vil bygge en ny funktion — lad os lægge en skarp plan først.')">
+            <button type="button" class="starter-card" data-tap="starter" data-text="/plan Jeg vil bygge en ny funktion — lad os lægge en skarp plan først.">
               <div class="starter-card-title">📋 Planlæg ny opgave</div>
               <div class="starter-card-sub">Trin-for-trin arkitektur før vi koder</div>
             </button>
-            <button type="button" class="starter-card" onclick="window.__useStarter('/review Gennemgå de seneste git-ændringer i dette projekt for fejl og forbedringer.')">
+            <button type="button" class="starter-card" data-tap="starter" data-text="/review Gennemgå de seneste git-ændringer i dette projekt for fejl og forbedringer.">
               <div class="starter-card-title">🔍 Code Review</div>
               <div class="starter-card-sub">Find bugs, sikkerhed og edge cases</div>
             </button>
-            <button type="button" class="starter-card" onclick="window.__useStarter('/debug Hjælp mig med at finde rodårsagen til en fejl.')">
+            <button type="button" class="starter-card" data-tap="starter" data-text="/debug Hjælp mig med at finde rodårsagen til en fejl.">
               <div class="starter-card-title">🐛 Fejlfinding</div>
               <div class="starter-card-sub">Systematisk diagnose via logs og test</div>
             </button>
@@ -1288,6 +1283,10 @@
       return;
     }
     const list = chatState.activeChat?.queue || [];
+    if (what.startsWith('budget-')) {
+      await window.__loft?.act(cid, what.slice(7));
+      return;
+    }
     if (what === 'other') {
       const hold = list.find((q) => q.id === id)?.hold;
       if (hold) window.__actions?.sendOther(cid, id, hold.for);
@@ -1562,7 +1561,7 @@
           }
           if (applyEvent(runObj, ev)) {
             syncLiveDom();
-          } else if (ev.type === 'received') {
+          } else if (ev.type === 'received' || ev.type === 'resync') { // resync: siden er for langt bagud og henter samtalen igen
             lost = true;
           } else if (ev.type === 'error' && ev.code === 'busy') {
             busy = true;
@@ -1681,6 +1680,10 @@
         Object.assign(run, { provider: ev.provider, model: ev.model });
         renderMessages();
       }
+    } else if (ev.type === 'budget') {
+      if (ev.status?.message) window.__ui?.toast(ev.status.message, ev.status.paused, 'Loft', () => window.__loft?.open(chatState.activeChatId));
+    } else if (ev.type === 'team_conflict') {
+      if (ev.message) window.__ui?.toast(ev.message, true);
     } else return false;
     return true;
   }
@@ -1705,7 +1708,7 @@
     if (following?.cid === cid || chatState.streamingChats.has(cid)) return;
     following?.ac.abort();
     const mine = following = { cid, ac: new AbortController(), heard: Date.now() };
-    let run = null;
+    let run = null, resync = false;
     try {
       const res = await fetch(`/api/chats/${cid}/stream`, { credentials: 'same-origin', signal: mine.ac.signal });
       if (!res.ok) return;
@@ -1720,13 +1723,15 @@
         const chunks = buf.split('\n\n');
         buf = chunks.pop() || '';
         for (const chunk of chunks) {
-          if (!chunk.startsWith('data:')) continue;
+          if (!chunk.startsWith('data:')) continue; // bl.a. hubbens livstegn (": keepalive")
           const ev = JSON.parse(chunk.slice(5));
+          if (ev.type === 'resync') { resync = true; continue; }
           if (ev.type === 'snapshot') {
             run = chatState.activeRuns[cid] = Object.assign(chatState.activeRuns[cid] || {}, runFrom(ev.run));
             syncLive(cid, run);
           } else if (run && applyEvent(run, ev)) syncLive(cid, run);
         }
+        if (resync) break;
       }
       if (following === mine && chatState.activeChatId === cid) await window.__story.finish();
     } catch {} finally {
@@ -1828,7 +1833,7 @@
     if (!bar) return;
     const activeSkills = chatState.skills.filter((s) => s.enabled);
     bar.innerHTML = '<span class="muted" style="font-size:11px;">Skills:</span>' + activeSkills.map((s) => `
-      <button type="button" class="skill-chip ${chatState.selectedSkillIds.has(s.id) ? 'active' : ''}" onclick="window.__toggleChatSkill('${esc(s.id)}')" title="${esc(s.builtin ? s.description : window.__raa(s.description))}">
+      <button type="button" class="skill-chip ${chatState.selectedSkillIds.has(s.id) ? 'active' : ''}" data-tap="skill" data-id="${esc(s.id)}" title="${esc(s.builtin ? s.description : window.__raa(s.description))}">
         /${esc(s.slug)}
       </button>
     `).join('');
@@ -1855,7 +1860,7 @@
       return;
     }
     menu.innerHTML = matches.map((s) => `
-      <button type="button" class="slash-item" onclick="window.__pickSlash('${esc(s.slug)}')">
+      <button type="button" class="slash-item" data-tap="slash" data-id="${esc(s.slug)}">
         <span><strong>/${esc(s.slug)}</strong> · ${esc(s.builtin ? s.name : window.__raa(s.name))}</span>
         <span class="muted">${window.__raa(esc(s.builtin ? window.__t(s.description) : s.description).slice(0, 45))}</span>
       </button>
@@ -1887,12 +1892,12 @@
     dispatchEvent(new Event('aihub-filer'));
     bar.innerHTML = chatState.attachments.map((a, i) => `
       <div class="att-chip">
-        ${a.is_image && ownFile(a.url) ? `<img src="${esc(a.url)}" alt="${esc(window.__raa(a.name))}" onclick="window.__openLightbox(this.getAttribute('src'))" />` : '<span style="font-size:18px;">📄</span>'}
+        ${a.is_image && ownFile(a.url) ? `<img src="${esc(a.url)}" alt="${esc(window.__raa(a.name))}" data-tap="picture" />` : '<span style="font-size:18px;">📄</span>'}
         <div class="att-chip-info">
           <span class="att-chip-name" title="${esc(a.name)}">${esc(a.name)}</span>
           <span class="att-chip-size">${fmtBytes(a.size)}</span>
         </div>
-        <button type="button" class="chat-thread-del" onclick="window.__rmAtt(${i})" title="Fjern">✕</button>
+        <button type="button" class="chat-thread-del" data-tap="att-remove" data-id="${i}" title="Fjern">✕</button>
       </div>
     `).join('');
   }
@@ -2034,10 +2039,14 @@
     if (m) { m.classList.add('hidden'); m.innerHTML = ''; }
   }
 
+  let ctxBack = null; // der, hvor markøren stod, før menuen kom frem
   function showCtxMenu(x, y, html) {
     const m = $('chat-ctx-menu');
     if (!m) return;
+    if (m.classList.contains('hidden')) ctxBack = document.activeElement;
     m.innerHTML = html;
+    m.setAttribute('role', 'menu');
+    m.querySelectorAll('.ctx-item').forEach((b) => b.setAttribute('role', 'menuitem'));
     m.classList.remove('hidden');
     const vw = window.innerWidth;
     const vh = window.innerHeight;
@@ -2046,10 +2055,18 @@
     const top = Math.max(8, Math.min(y, vh - rect.height - 8));
     m.style.left = `${left}px`;
     m.style.top = `${top}px`;
+    // Med mus og tastatur står man straks i menuen, så piletasterne virker
+    if (matchMedia('(pointer:fine)').matches) m.querySelector('.ctx-item')?.focus({ preventScroll: true });
   }
 
   document.addEventListener('click', hideCtxMenu);
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideCtxMenu(); });
+  document.addEventListener('keydown', (e) => {
+    const m = $('chat-ctx-menu');
+    if (!['Escape', 'Tab'].includes(e.key) || !m || m.classList.contains('hidden')) return;
+    if (e.key === 'Tab') e.preventDefault();
+    hideCtxMenu();
+    if (ctxBack?.isConnected) ctxBack.focus({ preventScroll: true });
+  });
   window.addEventListener('blur', hideCtxMenu);
 
   window.__renameChat = (cid) => {
@@ -2118,24 +2135,25 @@
     const curProj = c?.project_id || '';
     const projBtns = [
       ...chatState.chatProjects.map((p) => `
-        <button type="button" class="ctx-item" onclick="window.__moveChatToProj('${esc(cid)}', '${esc(p.id)}')">
+        <button type="button" class="ctx-item" data-tap="move" data-id="${esc(cid)}" data-proj-id="${esc(p.id)}">
           <span>${esc(p.icon || '📁')}</span>
           <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(window.__raa(p.name))}${curProj === p.id ? ' ✓' : ''}</span>
         </button>
       `),
-      `<button type="button" class="ctx-item" onclick="window.__moveChatToProj('${esc(cid)}', '')"><span>💬</span><span>Uden projekt${curProj === '' ? ' ✓' : ''}</span></button>`,
+      `<button type="button" class="ctx-item" data-tap="move" data-id="${esc(cid)}" data-proj-id=""><span>💬</span><span>Uden projekt${curProj === '' ? ' ✓' : ''}</span></button>`,
     ].join('');
     showCtxMenu(ev.clientX, ev.clientY, `
-      <button type="button" class="ctx-item" onclick="window.__find.inChat('${esc(cid)}')"><span>⌕</span><span>Find i samtalen</span></button>
+      <button type="button" class="ctx-item" data-tap="find" data-id="${esc(cid)}"><span>⌕</span><span>Find i samtalen</span></button>
       ${/^https:\/\/claude\.ai\//.test(c?.app_url || '') ? `<a class="ctx-item" href="${esc(c.app_url)}" target="_blank" rel="noopener"><span>↗</span><span>Åbn i Claude-appen</span></a>` : ''}
-      <button type="button" class="ctx-item" onclick="window.__pages?.pin('${esc(cid)}', ${!c?.pinned})"><span>📌</span><span>${c?.pinned ? 'Frigør' : 'Fastgør'} samtale</span></button>
-      <button type="button" class="ctx-item" onclick="window.__renameChat('${esc(cid)}')"><span>✏️</span><span>Omdøb samtale</span></button>
-      <button type="button" class="ctx-item" onclick="window.open('/api/chats/${esc(cid)}/export', '_blank')"><span>💾</span><span>Eksportér (Markdown)</span></button>
+      <button type="button" class="ctx-item" data-tap="pin" data-id="${esc(cid)}" data-on="${c?.pinned ? '' : '1'}"><span>📌</span><span>${c?.pinned ? 'Frigør' : 'Fastgør'} samtale</span></button>
+      <button type="button" class="ctx-item" data-tap="rename" data-id="${esc(cid)}"><span>✏️</span><span>Omdøb samtale</span></button>
+      <button type="button" class="ctx-item" data-tap="export" data-id="${esc(cid)}"><span>💾</span><span>Eksportér (Markdown)</span></button>
       <div class="ctx-sep"></div>
       <div class="ctx-label">Flyt til projekt</div>
       ${projBtns}
       <div class="ctx-sep"></div>
-      <button type="button" class="ctx-item danger" onclick="window.__deleteChat('${esc(cid)}')"><span>🗑️</span><span>Slet samtale</span></button>
+      <button type="button" class="ctx-item" data-tap="budget" data-id="${esc(cid)}"><span>⏱</span><span>Loft for samtalen …</span></button>
+      <button type="button" class="ctx-item danger" data-tap="chat-delete" data-id="${esc(cid)}"><span>🗑️</span><span>Slet samtale</span></button>
     `);
   };
 
@@ -2143,12 +2161,51 @@
     ev.preventDefault();
     ev.stopPropagation();
     showCtxMenu(ev.clientX, ev.clientY, `
-      <button type="button" class="ctx-item" onclick="window.__newChatInProj('${esc(pid)}')"><span>➕</span><span>Ny opgave i projekt</span></button>
-      <button type="button" class="ctx-item" onclick="window.__editProj('${esc(pid)}')"><span>✏️</span><span>Omdøb / redigér projekt</span></button>
+      <button type="button" class="ctx-item" data-tap="proj-add" data-id="${esc(pid)}"><span>➕</span><span>Ny opgave i projekt</span></button>
+      <button type="button" class="ctx-item" data-tap="proj-edit" data-id="${esc(pid)}"><span>✏️</span><span>Omdøb / redigér projekt</span></button>
       <div class="ctx-sep"></div>
-      <button type="button" class="ctx-item danger" onclick="window.__deleteProj('${esc(pid)}')"><span>🗑️</span><span>Slet projekt</span></button>
+      <button type="button" class="ctx-item danger" data-tap="proj-delete" data-id="${esc(pid)}"><span>🗑️</span><span>Slet projekt</span></button>
     `);
   };
+
+  // Rækker og menupunkter bærer kun data-tap. Intet fra hubben står som JavaScript i HTML'en.
+  const ACTS = {
+    chat: (d) => window.__openChat(d.id),
+    'chat-delete': (d) => window.__deleteChat(d.id),
+    proj: (d) => window.__toggleProjGroup(d.id),
+    'proj-add': (d) => window.__newChatInProj(d.id),
+    'proj-more': (d) => window.__expandProjMore(d.id),
+    'proj-fewer': (d) => window.__collapseProjMore(d.id),
+    'proj-edit': (d) => window.__editProj(d.id),
+    'proj-delete': (d) => window.__deleteProj(d.id),
+    starter: (d) => window.__useStarter(d.text),
+    skill: (d) => window.__toggleChatSkill(d.id),
+    slash: (d) => window.__pickSlash(d.id),
+    picture: (d, n) => window.__openLightbox(n.getAttribute('src'), n),
+    'att-remove': (d) => window.__rmAtt(Number(d.id)),
+    move: (d) => window.__moveChatToProj(d.id, d.projId),
+    find: (d) => window.__find.inChat(d.id),
+    pin: (d) => window.__pages?.pin(d.id, d.on === '1'),
+    rename: (d) => window.__renameChat(d.id),
+    export: (d) => window.open(`/api/chats/${encodeURIComponent(d.id)}/export`, '_blank'),
+    budget: (d) => window.__loft?.open(d.id),
+  };
+  const acting = (e, name) => { const n = e.target.closest?.('[data-tap]'); return n && (!name || n.dataset.tap === name) ? n : null; };
+  document.addEventListener('click', (e) => { const n = acting(e); if (n && ACTS[n.dataset.tap]) ACTS[n.dataset.tap](n.dataset, n); });
+  document.addEventListener('contextmenu', (e) => {
+    const row = e.target.closest?.('[data-tap="chat"], [data-tap="proj"]');
+    if (row?.dataset.tap === 'chat') window.__chatCtxMenu(e, row.dataset.id);
+    else if (row?.dataset.id) window.__projCtxMenu(e, row.dataset.id);
+  });
+  document.addEventListener('dragstart', (e) => {
+    const row = e.target.closest?.('[data-tap="chat"], [data-tap="proj"]');
+    if (row?.dataset.tap === 'chat') window.__dragChat(e, row.dataset.id);
+    else if (row?.dataset.id) window.__dragProj(e, row.dataset.id);
+  });
+  document.addEventListener('dragend', (e) => { if (e.target.closest?.('[data-tap="proj"]')) window.__dragProjEnd(); });
+  document.addEventListener('dragover', (e) => { const h = e.target.closest?.('[data-tap="proj"]'); if (h) window.__projDragOver(e, h.dataset.id, h); });
+  document.addEventListener('dragleave', (e) => { e.target.closest?.('[data-tap="proj"]')?.classList.remove('drag-over', 'proj-drop-before'); });
+  document.addEventListener('drop', (e) => { const h = e.target.closest?.('[data-tap="proj"]'); if (h) window.__dropOnProjHead(e, h.dataset.id, h); });
 
   $('chat-search-input')?.addEventListener('input', (e) => {
     chatState.filterQuery = e.target.value || '';
@@ -2380,12 +2437,12 @@
       }
     } catch {}
   }
-  setInterval(slowSync, 5000);
+  window.__every(slowSync, 5000, { awake: true });
   document.addEventListener('visibilitychange', slowSync);
 
   // Automatisk live-synk af aktiv chat, igangværende server-proces (active_run) + samtaleliste (hvert 1,5 sek)
-  let syncing = false;
-  const pollSoon = window.__pollSoon = () => setTimeout(poll, 60);
+  let syncing = false, again = false;
+  const pollSoon = window.__pollSoon = () => setTimeout(() => poll(true), 60);
   // Mens siden selv får svaret, hentes kun køen, for den kan være ændret på en anden enhed.
   async function syncQueue(cid) {
     const chat = chatState.activeChat, had = chat?.queue;
@@ -2396,8 +2453,9 @@
     chat.queue = queue;
     renderQueue();
   }
-  async function poll() {
-    if (!loggedIn() || document.hidden || syncing) return;
+  async function poll(soon) {
+    if (!loggedIn() || document.hidden) return;
+    if (syncing) { again ||= soon === true; return; } // bedt om midt i en runde: tag en til bagefter
     const chatView = $('view-chat');
     // I den nye opbygning er samtalelisten altid synlig og skal derfor altid holdes frisk.
     const listVisible = document.documentElement.classList.contains('shell');
@@ -2486,8 +2544,9 @@
       }
     } catch {} finally {
       syncing = false;
+      if (again) { again = false; pollSoon(); }
     }
   }
-  setInterval(poll, 1500);
+  window.__every(poll, 1500, { awake: true });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { leaveQuiet(3000); poll(); } });
 })();

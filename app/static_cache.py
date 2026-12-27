@@ -9,6 +9,7 @@ from pathlib import Path
 
 STATIC_DIR = Path(__file__).parent / "static"
 
+# Rækkefølgen er vigtig: poller.js først, og senere stilark går forud for tidligere.
 BUNDLE_CSS = (
     "vendor/xterm.css",
     "app.css",
@@ -21,8 +22,34 @@ BUNDLE_CSS = (
     "media.css",
     "ui.css",
     "guests.css",
+    "shell.css",
+    "theme.css",
+    "story.css",
+    "viewer.css",
+    "changes.css",
+    "pages.css",
+    "mobile.css",
+    "kind.css",
+    "extras.css",
+    "actions.css",
+    "raad.css",
+    "voice.css",
+    "dikt.css",
+    "husk.css",
+    "forbrug.css",
+    "modeller.css",
+    "since.css",
+    "agenter.css",
+    "spoerg.css",
+    "advisor.css",
+    "kortned.css",
+    "styring.css",
+    "welcome.css",
+    "find.css",
+    "nyt.css",
 )
 BUNDLE_JS = (
+    "poller.js",
     "ui.js",
     "app.js",
     "story.js",
@@ -41,9 +68,39 @@ BUNDLE_JS = (
     "settings.js",
     "media.js",
     "guests.js",
+    "spoerg.js",
+    "kind.js",
+    "shell.js",
+    "find.js",
+    "arkiv.js",
+    "viewer.js",
+    "changes.js",
+    "pages.js",
+    "mobile.js",
+    "extras.js",
+    "actions.js",
+    "raad.js",
+    "voice.js",
+    "husk.js",
+    "modeller.js",
+    "forbrug.js",
+    "dikt.js",
+    "since.js",
+    "agenter.js",
+    "assistent.js",
+    "advisor.js",
+    "kortned.js",
+    "styring.js",
+    "theme.js",
+    "welcome.js",
+    "browser.js",
+    "backup.js",
+    "nyt.js",
 )
 
-_STATIC_URL_RE = re.compile(r'(/static/[^"\'\s?]+)(?:\?v=[^"\'\s]+)?')
+_STATIC_URL_RE = re.compile(r'(/static/[^"\'\s?)]+)(?:\?v=[^"\'\s)]+)?')
+_CSS_TAG_RE = re.compile(r'<link rel="stylesheet" href="/static/bundle\.css[^"]*"\s*/?>')
+_JS_TAG_RE = re.compile(r'<script src="/static/bundle\.js[^"]*" defer></script>')
 
 _lock = threading.Lock()
 _version_cache: dict[str, tuple[tuple[tuple[str, int, int], ...], str]] = {}
@@ -116,6 +173,30 @@ def stamp_static(text: str, static_dir: Path = STATIC_DIR) -> str:
     return _STATIC_URL_RE.sub(_repl, text)
 
 
+def bundling() -> bool:
+    """AI_HUB_BUNDLE=0 slår samlingen fra, så siden henter filerne enkeltvis (til fejlsøgning og som nødudgang)."""
+    return os.environ.get("AI_HUB_BUNDLE", "1") != "0"
+
+
+def unbundle(html: str) -> str:
+    """Skifter de to samlede filer i forsiden ud med de enkelte filer i samme rækkefølge."""
+    css = "\n  ".join(f'<link rel="stylesheet" href="/static/{name}" />' for name in BUNDLE_CSS)
+    js = "\n  ".join(f'<script src="/static/single/{name}" defer></script>' for name in BUNDLE_JS)
+    return _JS_TAG_RE.sub(lambda _m: js, _CSS_TAG_RE.sub(lambda _m: css, html))
+
+
+def single_js(name: str, static_dir: Path = STATIC_DIR, home: str = "") -> str | None:
+    """Én af de samlede JS-filer for sig, med samme hjemmemappe som i bundtet."""
+    if name not in BUNDLE_JS or not (static_dir / name).is_file():
+        return None
+    return _with_home((static_dir / name).read_text(encoding="utf-8"), home)
+
+
+def _with_home(text: str, home: str) -> str:
+    """Filerne er skrevet med standardmappen. Har hubben en anden hjemmemappe, bruges den."""
+    return text.replace("/home/aihub", home) if home and home != "/home/aihub" else text
+
+
 def _bundle_fp(static_dir: Path, names: tuple[str, ...]) -> tuple[tuple[str, int, int], ...]:
     fp: list[tuple[str, int, int]] = []
     for name in names:
@@ -161,10 +242,11 @@ def bundle_js(static_dir: Path = STATIC_DIR, home: str = "") -> str:
     for name in BUNDLE_JS:
         f = static_dir / name
         if f.is_file():
-            parts.append(f"\n;/* === {name} === */\n" + f.read_text(encoding="utf-8"))
-    content = "\n".join(parts)
-    if home and home != "/home/aihub":
-        content = content.replace("/home/aihub", home)
+            # Hver fil for sig i try: fejler én under opstart, kører de næste stadig, som da de var enkelte filer.
+            # Det kræver, at ingen af filerne erklærer noget yderst (det holder en prøve øje med).
+            parts.append(f"\n;/* === {name} === */\ntry {{\n" + f.read_text(encoding="utf-8")
+                         + "\n} catch (err) { reportError(err); }")
+    content = _with_home("\n".join(parts), home)
 
     with _lock:
         _bundle_cache[cache_key] = (fp, content)

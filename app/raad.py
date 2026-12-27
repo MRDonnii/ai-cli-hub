@@ -20,10 +20,14 @@ from app import chat_manager as chats
 Row = dict[str, Any]
 MAX_AGENTS = 6
 _BORN = int(time.time())
+_CODE = r"(?:api\s+error|https?(?:/[\d.]+)?|status(?:[\s_]code)?|error(?:[\s_]code)?|code|request\s+rejected)[\"':=\s(]*"  # et tal alene kan være hvad som helst
 _REASONS = (
-    (r"usage limit|rate.?limit|quota|hit your|too many requests|resource.?exhausted|credit balance|out of (?:usage )?credits|\b429\b", "Forbruget er brugt op"),
-    (r"overload|capacity|\b(?:503|529)\b", "Har for travlt lige nu"),
-    (r"log ?in|logget ind|unauthori[sz]ed|credential|authenticat|\b401\b", "Skal logges ind igen"),
+    (r"\b(?:usage|rate|5-?hour|7-?day|weekly|daily|monthly|session)[\s_-]*limit|\bquota\b|quota_|hit your (?:[\w.-]+ ){0,3}limit|too many requests|resource.?exhausted|credit balance|out of (?:usage )?credits"
+     rf"|{_CODE}429\b|\b429\s+(?:too many|rate|limit|resource)", "Forbruget er brugt op"),
+    (rf"\boverloaded|\b(?:at|no|out of|over|insufficient)\s+capacity\b|\bcapacity\s+(?:exceeded|exhausted|reached)\b|\bservice\s+unavailable\b|{_CODE}(?:503|529)\b|\b(?:503|529)\s+(?:overloaded|service)", "Har for travlt lige nu"),
+    (r"run /login|\b(?:log|sign)(?:ged)?[\s-]*in(?:to)?\s+(?:again|required|first)\b|\bskal logges ind\b|\bikke logget ind\b|\bnot (?:logged|signed) in|\b(?:session|token|credentials?|login) (?:has |have |is |was )?(?:expired|invalid|already used|revoked)"
+     r"|\b(?:invalid|missing|expired) (?:api[\s_-]?key|credentials?|bearer|auth(?:entication)?[\s_]token)|\bauthentication[\s_](?:failed|required|error)|\bfailed to authenticate|\bplease (?:log|sign) in\b"
+     rf"|{_CODE}401\b|\b401\s+unauthori[sz]ed", "Skal logges ind igen"),
     (r"ikke installeret", "Er ikke installeret"),
 )
 
@@ -143,9 +147,9 @@ async def stream(
             try:
                 msg, done = _finish(chat_id, question["id"], rows, stopped)
                 chats._tell(chat_id, {"type": "done", "message": msg, "title": done.get("title")})
-                if msg and not stopped and not run.get("closing"):
+                if msg and not stopped and not run.get("closing") and not run.get("guest"):
                     push.answer_done(chat_id, done["title"], msg, failed=not any(r["state"] == "done" for r in rows))
-                elif msg and run.get("closing"):
+                elif msg and run.get("closing") and not run.get("guest"):
                     push.mark(chat_id, failed=True)
             except (OSError, ValueError) as exc:
                 print(f"[AI-CLI-Hub] Svarene kunne ikke samles: {exc!r}", flush=True)
@@ -172,9 +176,9 @@ async def _one(chat_id: str, question: dict[str, Any], row: Row, run: dict[str, 
     """Én agents svar. En fejl her må aldrig stoppe de andre."""
     t0, tmp, problem = time.time(), row["run"], ""
     try:
-        files = await asyncio.to_thread(branch.lend, attachments, chats.UPLOADS_DIR / tmp)
+        files = await asyncio.to_thread(branch.lend, attachments, chats.UPLOADS_DIR / tmp, chats.UPLOADS_DIR / chat_id)
         async for chunk in chats.stream_chat_turn(
-            tmp, question["content"], provider=row["provider"], model=row["model"], effort=row["effort"] or None, mode="plan", surface="chat", skill_ids=skill_ids, attachments=files, spoken=spoken,
+            tmp, question["content"], provider=row["provider"], model=row["model"], effort=row["effort"] or None, mode="plan", surface="chat", skill_ids=skill_ids, attachments=files, spoken=spoken, guest=question.get("guest") or run.get("guest") or None,
         ):
             if '"type": "error"' in chunk:
                 problem = str(json.loads(chunk.strip()[5:]).get("message") or "")

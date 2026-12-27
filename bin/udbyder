@@ -1,5 +1,6 @@
 #!/bin/sh
 # En agent fra en anden udbyder til en del af opgaven, til brug for agenterne. Brugeren kan se den arbejde og stoppe den.
+# Understøtter bl.a. --plan (skrivebeskyttet plan-tilstand) og --timeout <sek>.
 D=${AI_HUB_RUN_DIR:-/run/ai-hub}/active; [ -f "$D/app/side.py" ] || D=/opt/ai-cli-hub
 [ -d "$D/deps" ] && D=$D:$D/deps  # nye pakker, der fulgte med en opdatering
 PYTHONPATH=$D exec /opt/ai-cli-hub/venv/bin/python -P -m app.side "$@"

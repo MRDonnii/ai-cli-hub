@@ -9,13 +9,15 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import signal
+import threading
 import time
 import uuid
 import weakref
 from pathlib import Path
 from typing import Any
 
-from app import accounts, afvist, flow, handover, ram_guard, spar, spoerg
+from app import accounts, afvist, flow, handover, programs, ram_guard, spar, spoerg
 from app.helpers import Helpers
 
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
@@ -27,6 +29,7 @@ SILENT_S = 60  # så længe ventes der på svaret, når Claude har sagt, at besk
 SETTLE_S = 8  # så længe må Claude være om at gå i gang med en besked, der kom, mens den svarede
 # Så længe må noget i baggrunden være tavst, før det ikke længere holder samtalen åben. En kommando kan være en server, der aldrig slutter.
 BACKGROUND_S = 24 * 3600
+WAKED_S = 1800  # det samme, når Claude selv er gået i gang uden noget i baggrunden
 COMMAND_S = 12 * 3600
 OLD_COMMAND_S = 3 * 3600  # i en udgave, der er afløst. Så længe den kører, kan hubben ikke opdateres igen
 COMMAND_WAIT_S = 600  # så længe venter en ny besked på en kommando, når der skal en ny Claude til
@@ -36,6 +39,7 @@ _live: dict[str, "_Live"] = {}
 # Kun én ad gangen må starte Claude på en samtale. Ellers kunne et svar og _tend starte hver sin.
 _starting: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
 _fails: dict[str, float] = {}
+_sessions_lock = threading.Lock()
 _sessions: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}  # de filer, Claude selv skriver om det, den har åbent
 _loop_task: asyncio.Task[Any] | None = None
 
@@ -122,12 +126,14 @@ def working_elsewhere() -> dict[str, dict[str, Any]]:
     global _sessions
     found: dict[str, dict[str, Any]] = {}
     own = {live.proc.pid for live in list(_live.values()) if live.proc}
+    with _sessions_lock:
+        prev = dict(_sessions)
     seen: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
     for config in accounts.homes("claude"):
         for f in (config / "sessions").glob("*.json"):
             try:  # der ligger tit flere hundrede. Kun de ændrede læses igen
                 st, key = f.stat(), str(f)
-                hit = _sessions.get(key)
+                hit = prev.get(key)
                 d = hit[1] if hit and hit[0] == (st.st_mtime_ns, st.st_size) else json.loads(f.read_text(encoding="utf-8"))
                 seen[key] = ((st.st_mtime_ns, st.st_size), d)
                 if d.get("status") != "busy":
@@ -138,7 +144,8 @@ def working_elsewhere() -> dict[str, dict[str, Any]]:
             ticks = _start_ticks(pid)
             if pid not in own and ticks and str(d.get("procStart") or ticks) == ticks:
                 found[str(d.get("sessionId"))] = {**d, "config": str(config)}
-    _sessions = seen
+    with _sessions_lock:
+        _sessions = seen
     for live in list(_live.values()):  # skrevet i appen til en Claude, hubben selv holder åben
         if live.sid and live.current and live.current not in live.mine:
             found[live.sid] = {"status": "busy", "config": str(live.config)}
@@ -245,7 +252,18 @@ class _Live:
         now = time.time()
         silent = now - self.heard
         command_s = COMMAND_S if handover.is_active() else OLD_COMMAND_S
-        return bool(spoerg.waiting(self.chat_id)) or now < self.grace or ((bool(self.background) or self.waked) and silent < (command_s if self.only_commands() else BACKGROUND_S))
+        return (
+            bool(spoerg.waiting(self.chat_id))
+            or now < self.grace
+            or (bool(self.background) and silent < (command_s if self.only_commands() else BACKGROUND_S))
+            or (self.waked and silent < WAKED_S)
+        )
+
+    def doze(self) -> None:
+        """Claude gik selv i gang, men er blevet tavs uden at melde sig færdig. Ellers ville den næste besked vente på den for altid."""
+        if self.waked and not self.background and time.time() - self.heard >= WAKED_S:
+            self.waked = False
+            self.rest()
 
     def only_commands(self) -> bool:
         """Ingen agenter. En kommando kan være en server, der aldrig bliver færdig."""
@@ -505,6 +523,7 @@ class _Live:
                 self.idle.clear()
             elif ev.get("state") != "queued" and command == self.current:  # stoppet uden et svar
                 self.current = ""
+                self.waked = False
                 if self.turn and command in self.mine:
                     self.tasks.append(asyncio.create_task(self._unanswered(self.turn)))
                 self.rest()
@@ -595,14 +614,18 @@ class _Live:
         if not proc:
             return
         if force:
-            proc.terminate()
+            programs.stop(proc)
         elif proc.stdin:
             proc.stdin.close()
         try:
             await asyncio.wait_for(proc.wait(), 8)
         except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
+            programs.stop(proc)
+            try:
+                await asyncio.wait_for(proc.wait(), programs.GRACE_S + 3)
+            except asyncio.TimeoutError:
+                await asyncio.to_thread(programs.send, programs.family(proc.pid), signal.SIGKILL)
+                await proc.wait()
 
 
 # --- Samtalens fil i hubben ---
@@ -770,7 +793,11 @@ async def _start_turn(chat: dict[str, Any], account: str, cmd: list[str], cwd: s
         # En samtale fra appen passer appen selv videre, når hubben er færdig med sit svar.
         live.ours = live.keep = bool(app["mine"]) if "mine" in app else not (chat.get("imported_uid") or other or await asyncio.to_thread(_known_to_app, path))
         live.moved(_size(path) or None)
-        await live.start(str(chat.get("title") or ""), str((other or {}).get("bridgeSessionId") or ""))
+        try:
+            await live.start(str(chat.get("title") or ""), str((other or {}).get("bridgeSessionId") or ""))
+        except BaseException:
+            await live.close()
+            raise
         _live[chat_id] = live
     turn = Turn(live, text)
     live.say(turn)
@@ -1018,8 +1045,9 @@ async def _tend() -> None:
     recent = await asyncio.to_thread(_recent)
     ids = {c["id"] for c in recent}
     for cid, live in list(_live.items()):
-        if cid not in ids and live.idle.is_set() and not live.at_work() and time.time() - live.used > 60:
-            await live.close()
+        if cid not in ids and live.idle.is_set() and not live.at_work() and time.time() - live.used > 60 and not (lock := _start_lock(cid)).locked():
+            async with lock:  # så en ny besked venter, til den er helt lukket
+                await live.close()
     for meta in recent:
         cid = meta["id"]
         if cid in _live or time.time() - _fails.get(cid, 0) < 900 or not handover.is_active() or not ram_guard.room_for(0.35):
@@ -1062,6 +1090,11 @@ async def _open(cid: str) -> None:
     except OSError:
         _live.pop(cid, None)
         _fails[cid] = time.time()
+        await live.close()
+    except BaseException:
+        _live.pop(cid, None)
+        await live.close()
+        raise
 
 
 async def _loop() -> None:
@@ -1069,6 +1102,7 @@ async def _loop() -> None:
     while True:
         try:
             for live in list(_live.values()):
+                live.doze()
                 live.remember()
             if enabled() and handover.is_active():
                 await _tend()

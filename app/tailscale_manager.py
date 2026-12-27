@@ -200,7 +200,9 @@ def _check() -> float:
             me = st.get("Self") or {}
             owner = ((st.get("User") or {}).get(str(me.get("UserID"))) or {}).get("LoginName") or ""
             if owner != auth.tailscale_config().get("owner") and not me.get("Tags"):
-                _save(owner=owner)
+                # Automatisk login er et valg. Skrives det ikke, så gælder reglen for en hub fra før 4.41 (auth.tailscale_sso_on).
+                cfg = auth.tailscale_config()
+                _save(owner=owner, **({} if "sso" in cfg or cfg.get("owner") else {"sso": False}))
             if not _external():
                 _publish()
             return 15 if _serve_link else 60

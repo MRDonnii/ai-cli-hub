@@ -19,10 +19,10 @@ _OWN_COMMAND = Path(os.environ.get("HOME", "/home/aihub")) / ".local/bin/proever
 
 def _offer_command() -> None:
     """En opdatering uden nyt Docker-billede kan ikke lægge kommandoen i /usr/local/bin, så indtil da ligger den i agenternes egen mappe."""
-    if _IMAGE_COMMAND.exists():
+    code = (Path(__file__).resolve().parent.parent / "bin/proeverum").read_bytes()
+    if _IMAGE_COMMAND.is_file() and _IMAGE_COMMAND.read_bytes() == code:
         _OWN_COMMAND.unlink(missing_ok=True)
         return
-    code = (Path(__file__).resolve().parent.parent / "bin/proeverum").read_bytes()
     if _OWN_COMMAND.is_file() and _OWN_COMMAND.read_bytes() == code:
         return
     _OWN_COMMAND.parent.mkdir(parents=True, exist_ok=True)

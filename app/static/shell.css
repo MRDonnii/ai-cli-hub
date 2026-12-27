@@ -328,7 +328,7 @@
 .shell .app-shell:not(.in-chat) .chat-thread-item.active { background:transparent; }
 .shell .ctx-menu { background:var(--panel); border-color:var(--border); }
 .shell .ctx-item > span:first-child:not(:last-child) { display:none; }
-.shell .ctx-item:hover { background:var(--active); }
+.shell .ctx-item:is(:hover, :focus-visible) { background:var(--active); }
 .shell .ctx-label { text-transform:none; letter-spacing:0; font-size:12px; font-weight:400; color:var(--muted); }
 .shell .git-diff-pre:empty { display:none; }
 .shell .term-stage { background:var(--term-bg); }

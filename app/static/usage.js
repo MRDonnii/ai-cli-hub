@@ -7,12 +7,15 @@
   window.__startChatWithProvider = (provider) => {
     if (window.__mobile) window.__mobile.newChat();
     else document.querySelector('.nav-item[data-view="chat"]').click();
-    setTimeout(() => {
+    // Modelvalget fyldes først, når samtalen er klar, så der ventes på det i stedet for et fast tidsrum.
+    const pick = (tries) => {
       const sel = $('chat-provider');
+      if (![...sel.options].some((o) => o.value === provider)) { if (tries < 40) setTimeout(() => pick(tries + 1), 100); return; }
       sel.value = provider;
       sel.dispatchEvent(new Event('change'));
       if (!ui.phone.matches) $('chat-input').focus();
-    }, 120);
+    };
+    setTimeout(() => pick(0), 120);
   };
 
   const live = (s) => s.status === 'ok' && (s.windows.length || s.resets?.available > 0);

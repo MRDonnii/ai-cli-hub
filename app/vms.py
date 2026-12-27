@@ -337,6 +337,7 @@ def _remember(mid: str, name: str, **facts: Any) -> None:
 def _forget(mid: str, name: str) -> None:
     _probes.pop((mid, name), None)
     _use_file(mid, name).unlink(missing_ok=True)
+    (DATA_DIR / "vm-locks" / f"{mid}.{_name(name)}").unlink(missing_ok=True)
     with mm.edit_json(STATE_FILE, {}) as data:
         data.get(mid, {}).pop(name, None)
 
@@ -443,6 +444,8 @@ def start_action(mid: str, name: str, action: str) -> None:
     job = _jobs.get((mid, _name(name)))
     vm = next((v for v in list_vms(mid, probe=False) if v["name"] == name), None)
     if vm and job and job["action"] == "create" and job["error"] and action == "start":
+        with alone(mid, name):
+            pass
         _start_job(mid, job["vm"], "create")
         return
     if not vm:
@@ -450,6 +453,8 @@ def start_action(mid: str, name: str, action: str) -> None:
             raise ValueError("Testmaskinen findes ikke" if not job else "Vent, til den er oprettet")
         if action not in ("start", "delete"):
             raise ValueError("Testmaskinen blev ikke oprettet. Prøv igen, eller slet den.")
+        with alone(mid, name):
+            pass
         _start_job(mid, job["vm"], "create" if action == "start" else "delete")
         return
     if action in ("save", "reset"):
@@ -460,6 +465,8 @@ def start_action(mid: str, name: str, action: str) -> None:
             raise ValueError("Gem først en ren tilstand")
     if action == "move" and (vm.get("inside") or not vm_inside.here(mid)):
         raise ValueError("Testmaskinen kører allerede inde i hubben" if vm.get("inside") else "Kun testmaskiner på hubbens egen server kan flytte ind i den")
+    with alone(mid, name):
+        pass
     _start_job(mid, {**vm, "on": vm["state"] == "running"}, action)
 
 
@@ -873,8 +880,10 @@ def create_vm(mid: str, spec: dict[str, Any], later: bool = False) -> dict[str, 
     info = host_info(mid)
     if not info["kvm"]:
         raise ValueError("Serveren har ikke virtualisering (KVM) slået til. Slå Intel VT-x eller AMD-V til i BIOS.")
-    if not 2 <= ram <= max(2, info["ram_free"] - info["spare"]):
-        raise ValueError(f"Der er kun {info['ram_free']:.0f} GB ledig hukommelse. Vælg højst {max(2, int(info['ram_free'] - info['spare']))} GB.")
+    avail = int(info["ram_free"] - info["spare"])
+    if avail < 2 or not 2 <= ram <= avail:
+        more = f" Der skal være mindst {2 + info['spare']} GB fri." if avail < 2 else f" Vælg højst {avail} GB."
+        raise ValueError(f"Der er kun {info['ram_free']:.0f} GB ledig hukommelse.{more}")
     if not 1 <= cpu <= info["cpu"]:
         raise ValueError(f"Vælg mellem 1 og {info['cpu']} kerner")
     if not 20 <= disk <= 4000:
@@ -1201,7 +1210,7 @@ def guest_copy(mid: str, name: str, source: str, target: str, fetch: bool = Fals
 
 
 _QMP_CLIENT = r"""
-import base64, json, socket, sys
+import base64, json, os, socket, sys
 s = socket.socket(socket.AF_UNIX); s.settimeout(20); s.connect(sys.argv[1]); f = s.makefile("rw")
 json.loads(f.readline())
 def call(c):
@@ -1213,7 +1222,13 @@ call({"execute": "qmp_capabilities"})
 out = [call(c) for c in json.loads(base64.b64decode(sys.argv[2]))]
 png = ""
 if sys.argv[3:]:
-    png = base64.b64encode(open(sys.argv[3], "rb").read()).decode()
+    try:
+        png = base64.b64encode(open(sys.argv[3], "rb").read()).decode()
+    finally:
+        try:
+            os.unlink(sys.argv[3])
+        except OSError:
+            pass
 print(json.dumps({"out": out, "png": png}))
 """
 
@@ -1252,7 +1267,13 @@ def screenshot(mid: str, name: str) -> bytes:
 def click(mid: str, name: str, x: int, y: int, button: str = "left", double: bool = False) -> None:
     if button not in ("left", "right", "middle"):
         raise ValueError("Ukendt museknap")
-    width, height = struct.unpack(">II", screenshot(mid, name)[16:24])
+    shot = screenshot(mid, name)
+    try:
+        width, height = struct.unpack(">II", shot[16:24])
+    except struct.error:
+        raise RuntimeError("Skærmbilledet kunne ikke læses")
+    if width <= 1 or height <= 1:
+        raise RuntimeError(f"Skærmen er ikke klar ({width}x{height})")
     if not (0 <= x < width and 0 <= y < height):
         raise ValueError(f"Punktet ligger uden for skærmen ({width}x{height})")
     move = [{"type": "abs", "data": {"axis": a, "value": int(v * 32767 / (size - 1))}} for a, v, size in (("x", x, width), ("y", y, height))]
@@ -1334,7 +1355,7 @@ def type_text(mid: str, name: str, text: str) -> None:
         return
     else:
         save = f"umask 077; cat > ~/.{task}"
-        show = f"command -v xdotool >/dev/null || sudo apt-get install -y -q xdotool; xdotool type --delay 20 --file ~/.{task}; rm -f ~/.{task}"
+        show = f"command -v xdotool >/dev/null || (sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq xdotool); xdotool type --delay 20 --file ~/.{task}; rm -f ~/.{task}"
         finish = f"i=0; while [ -e ~/.{task} ] && [ $i -lt {wait * 5} ]; do sleep 0.2; i=$((i+1)); done; [ ! -e ~/.{task} ] || {{ rm -f ~/.{task}; exit 1; }}"
         data = text.encode()
     res = guest_exec(mid, name, save, vm=vm, data=data)
@@ -1351,11 +1372,15 @@ def type_text(mid: str, name: str, text: str) -> None:
 def usb_devices(mid: str) -> list[dict[str, Any]]:
     script = ("for d in /sys/bus/usb/devices/*; do [ -f $d/idVendor ] || continue; [ \"$(cat $d/bDeviceClass)\" = 09 ] && continue; "
               "drv=$(for i in $d/*:*/driver; do [ -e $i ] && basename $(readlink -f $i); done | sort -u | tr '\\n' ' '); "
-              "printf '%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' \"${d##*/}\" \"$(cat $d/idVendor)\" \"$(cat $d/idProduct)\" \"$(cat $d/manufacturer 2>/dev/null)\" "
-              "\"$(cat $d/product 2>/dev/null)\" \"$drv\" \"$(readlink -f $d | grep -c vhci)\"; done")
+              "clean() { tr '\\t\\r\\n' '   ' 2>/dev/null; }; "
+              "printf '%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' \"$(printf %s \"${d##*/}\" | clean)\" \"$(cat $d/idVendor | clean)\" \"$(cat $d/idProduct | clean)\" "
+              "\"$(cat $d/manufacturer 2>/dev/null | clean)\" \"$(cat $d/product 2>/dev/null | clean)\" \"$(printf %s \"$drv\" | clean)\" \"$(readlink -f $d | grep -c vhci)\"; done")
     items = []
     for line in _run(mid, script, host=True).decode("utf-8", "replace").splitlines():
-        port, vid, pid, maker, product, drivers, remote = line.split("\t")
+        parts = line.split("\t", 6)
+        if len(parts) != 7:
+            continue
+        port, vid, pid, maker, product, drivers, remote = (p.strip() for p in parts)
         items.append({"port": port, "vendor": vid, "product": pid, "name": " ".join(x for x in (maker, product) if x) or f"USB {vid}:{pid}",
                       "drivers": drivers.split(), "remote": remote != "0"})
     return items
@@ -1366,11 +1391,32 @@ def usb_attached(mid: str, name: str) -> list[str]:
     return [i["name"].removeprefix("aihubusb").replace("_", ".") for i in out if i["name"].startswith("aihubusb")]
 
 
+def vm_usb_devices(mid: str, name: str, address: str = "") -> dict[str, Any]:
+    """USB-enheder på værten (og evt. delt USB/IP-adresse) samt hvilke der er tilsluttet testmaskinen."""
+    vm = _vm(mid, name)
+    if vm.get("inside"):
+        return {"supported": False, "reason": vm_inside.NO_USB, "attached": [], "devices": []}
+    devices = usb_devices(mid)
+    attached = usb_attached(mid, name) if vm["state"] == "running" else []
+    attached_set = set(attached)
+    out: dict[str, Any] = {
+        "supported": True,
+        "attached": attached,
+        "devices": [{**d, "attached": d["port"] in attached_set} for d in devices],
+    }
+    if address:
+        out["remote"] = remote_usb(mid, address)
+    return out
+
+
 def usb_connect(mid: str, name: str, port: str, on: bool, force: bool = False) -> None:
     if not re.fullmatch(r"\d+-\d+(\.\d+)*", port):
         raise ValueError("Ugyldig USB-port")
-    if _vm(mid, name).get("inside"):
+    vm = _vm(mid, name)
+    if vm.get("inside"):
         raise ValueError(vm_inside.NO_USB)
+    if vm["state"] != "running":
+        raise ValueError("Start testmaskinen først")
     dev_id = "aihubusb" + port.replace(".", "_")
     if not on:
         qmp(mid, name, [{"execute": "device_del", "arguments": {"id": dev_id}}])
@@ -1382,6 +1428,11 @@ def usb_connect(mid: str, name: str, port: str, on: bool, force: bool = False) -
         raise ValueError(f"{dev['name']} bruges af serveren ({', '.join(dev['drivers'])}). Den holder op med at virke dér, mens testmaskinen har den.")
     bus, hostport = port.split("-", 1)
     qmp(mid, name, [{"execute": "device_add", "arguments": {"driver": "usb-host", "id": dev_id, "hostbus": int(bus), "hostport": hostport}}])
+
+
+def usb_disconnect(mid: str, name: str, port: str) -> None:
+    """Afbryder en USB-enhed fra testmaskinen."""
+    usb_connect(mid, name, port, on=False)
 
 
 def _usbip(mid: str, command: str) -> str:
@@ -1432,6 +1483,7 @@ def sync_agent_skill() -> None:
 - `testmaskine open <navn> "<program>"` starter et program synligt på skrivebordet.
 - `testmaskine screenshot <navn> <fil.png>` tager et skærmbillede. Se på det, før du klikker.
 - `testmaskine click <navn> <x> <y> [left|right] [double]`, `testmaskine type <navn> "<tekst>"` og `testmaskine key <navn> <tast>` (f.eks. `ret`, `alt-f4`).
+- `testmaskine usb <navn>`, `testmaskine usb-connect <navn> <port> [--force]` og `testmaskine usb-disconnect <navn> <port>` styrer USB-enheder på testmaskiner i egen container.
 - `testmaskine stop <navn>` slukker den, når du er færdig. Har en anden lige brugt den, bliver den tændt og slukker selv senere. Så skal du ikke gøre mere. Brug kun `--force`, hvis brugeren beder om at få den slukket nu.
 - `testmaskine start|save|reset <navn>`. `save` gemmer den nuværende tilstand som ren, `reset` går tilbage til den.
 
@@ -1481,7 +1533,7 @@ def _find(name: str) -> tuple[str, str]:
 
 def main(argv: list[str]) -> int:
     if not argv or argv[0] in ("-h", "--help", "help"):
-        print("testmaskine list | install | wait | exec | put | get | open | screenshot | click | type | key | start | stop | save | reset")
+        print("testmaskine list | install | wait | exec | put | get | open | screenshot | click | type | key | usb | usb-connect | usb-disconnect | start | stop | save | reset")
         return 0
     cmd, *rest = argv
     if cmd == "list":
@@ -1500,8 +1552,8 @@ def main(argv: list[str]) -> int:
         with Use(mid, name):
             wake(mid, name, guest=cmd not in ("screenshot", "click", "key"))
             return _do_command(cmd, mid, name, args)
-    if cmd == "usb":
-        raise ValueError(vm_inside.NO_USB if vm_inside.has(name) else "USB-enheder kan ikke styres herfra")
+    if cmd in ("usb", "usb-connect", "usb-disconnect"):
+        return _usb_command(cmd, mid, name, args)
     if cmd == "stop":
         if why := stop_if_free(mid, name, "--force" in args):
             print(why)
@@ -1546,6 +1598,49 @@ def _do_command(cmd: str, mid: str, name: str, args: list[str]) -> int:
         type_text(mid, name, args[0])
     elif cmd == "key":
         press(mid, name, args[0])
+    return 0
+
+
+def _usb_command(cmd: str, mid: str, name: str, args: list[str]) -> int:
+    if vm_inside.has(name):
+        raise ValueError(vm_inside.NO_USB)
+    if cmd == "usb" and args and args[0] in ("connect", "disconnect"):
+        cmd, args = f"usb-{args[0]}", args[1:]
+    if cmd == "usb":
+        address = ""
+        if "--remote" in args:
+            at = args.index("--remote")
+            address = args[at + 1]
+        info = vm_usb_devices(mid, name, address=address)
+        for d in info["devices"]:
+            state = "tilsluttet" if d["attached"] else "ledig"
+            drv = ",".join(d["drivers"]) or "-"
+            print(f"{d['port']}\t{d['vendor']}:{d['product']}\t{d['name']}\t{state}\t{drv}")
+        for r in info.get("remote") or []:
+            print(f"remote:{r['busid']}\t{r['name']}")
+        if not info["devices"] and not info.get("remote"):
+            print("Ingen USB-enheder fundet.")
+        return 0
+    force = "--force" in args
+    clean = [a for a in args if a != "--force"]
+    if cmd == "usb-connect":
+        if "--remote" in clean:
+            at = clean.index("--remote")
+            address, busid = clean[at + 1], clean[at + 2]
+        else:
+            port = clean[0]
+        with Use(mid, name):
+            wake(mid, name, guest=False)
+            if "--remote" in clean:  # først når maskinen er tændt, ellers bliver enheden hængende på serveren
+                port = remote_usb_attach(mid, address, busid)["port"]
+            usb_connect(mid, name, port, on=True, force=force)
+        print(f"Tilsluttet USB {port} til {name}.")
+        return 0
+    if cmd == "usb-disconnect":
+        port = clean[0]
+        usb_disconnect(mid, name, port)
+        print(f"Afbrudt USB {port} fra {name}.")
+        return 0
     return 0
 
 

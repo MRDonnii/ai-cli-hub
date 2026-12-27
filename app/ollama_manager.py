@@ -5,6 +5,7 @@ læse filer og bruge kommandoer ligesom de andre agenter. Intet af det går uden
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -229,6 +230,14 @@ def _context_for(name: str) -> int:
 
 # ---------- Agent ----------
 
+def codex_home_for(model: str = "") -> Path:
+    """Model-specifik CODEX_HOME, så parallelle Ollama-agenter med forskellige modeller ikke overskriver hinandens config.toml."""
+    if not model:
+        return CODEX_HOME
+    slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", model).strip("-.")[:60]
+    return HOME / f".codex-ollama-{slug}-{hashlib.sha256(model.encode()).hexdigest()[:6]}"  # to navne kan ellers blive til det samme
+
+
 def prepare_agent(model: str) -> str:
     """Laver udgaven af modellen med lang hukommelse. Den deler filer med originalen og fylder ikke noget."""
     url = config().get("url")
@@ -238,6 +247,7 @@ def prepare_agent(model: str) -> str:
     if info and not info["tools"]:
         raise OllamaError(f"{model} kan ikke arbejde som agent, for den kan ikke bruge værktøjer. Skift til Chat, eller vælg en anden model.")
     alias, size = f"{model}{_ALIAS}", _context_for(model)
+    home = codex_home_for(model)
     with _LOCK:
         aliases = config().get("aliases") or []
         # Kun det, hubben selv laver, må fjernes igen. Flere hubber kan bruge samme Ollama.
@@ -245,22 +255,32 @@ def prepare_agent(model: str) -> str:
         _call(url, "/api/create", {"model": alias, "from": model, "parameters": {"num_ctx": size}, "stream": False}, timeout=60)
         if ours and alias not in aliases:
             _change(aliases=[*aliases, alias])
-        CODEX_HOME.mkdir(parents=True, exist_ok=True)
-        tmp = CODEX_HOME / "config.toml.ny"  # skiftes på én gang, så en agent, der starter imens, ikke læser en halv fil
-        tmp.write_text(
-            "# Skrives af AI CLI Hub, når en Ollama-model arbejder som agent.\n"
-            'model_provider = "hub_ollama"\n'
-            f"model_context_window = {size}\n"
-            f"model_auto_compact_token_limit = {int(size * 0.75)}\n"
-            f"project_doc_max_bytes = {size // 4}\n"
-            'web_search = "disabled"\n'
-            "[model_providers.hub_ollama]\n"
-            'name = "Ollama"\n'
-            f"base_url = {json.dumps(url + '/v1')}\n"
-            'wire_api = "responses"\n',
-            encoding="utf-8",
-        )
-        tmp.replace(CODEX_HOME / "config.toml")
+        home.mkdir(parents=True, exist_ok=True)
+        # Samtalerne ligger samlet, så de kan fortsætte, også når der skiftes model, og hubben kan finde dem ét sted.
+        kept, link = CODEX_HOME / "sessions", home / "sessions"
+        kept.mkdir(parents=True, exist_ok=True)
+        if not link.exists():
+            link.unlink(missing_ok=True)
+            link.symlink_to(kept)
+        tmp = home / "config.toml.ny"  # skiftes på én gang, så en agent, der starter imens, ikke læser en halv fil
+        try:
+            tmp.write_text(
+                "# Skrives af AI CLI Hub, når en Ollama-model arbejder som agent.\n"
+                'model_provider = "hub_ollama"\n'
+                f"model_context_window = {size}\n"
+                f"model_auto_compact_token_limit = {int(size * 0.75)}\n"
+                f"project_doc_max_bytes = {size // 4}\n"
+                'web_search = "disabled"\n'
+                "[model_providers.hub_ollama]\n"
+                'name = "Ollama"\n'
+                f"base_url = {json.dumps(url + '/v1')}\n"
+                'wire_api = "responses"\n',
+                encoding="utf-8",
+            )
+            tmp.replace(home / "config.toml")
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
     return alias
 
 
@@ -416,11 +436,15 @@ def disconnect() -> None:
 
 def _remove_aliases() -> None:
     """Fjerner de udgaver af modellerne, hubben selv har lavet i Ollama."""
-    conf = config()
-    for alias in conf.get("aliases") or []:
-        if not str(alias).endswith(_ALIAS):
-            continue
-        try:
-            _call(conf["url"], "/api/delete", {"model": alias}, timeout=10, method="DELETE")
-        except (OllamaError, KeyError):
-            continue
+    with _LOCK:
+        conf = dict(config())
+        url = conf.get("url")
+        if not url:
+            return
+        for alias in list(conf.get("aliases") or []):
+            if not str(alias).endswith(_ALIAS):
+                continue
+            try:
+                _call(url, "/api/delete", {"model": alias}, timeout=10, method="DELETE")
+            except (OllamaError, KeyError, OSError):
+                continue

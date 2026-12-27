@@ -50,7 +50,7 @@ def lower(want: dict[str, Any], effort: str, efforts: list[str], size: str) -> d
 def bigger(entry: dict[str, Any], provider: str, model: str) -> str | None:
     """Den større model hos samme udbyder, når den valgte er en af de mindre. Aldrig Fable (smart.model)."""
     family = accounts.family(provider)
-    small = {"claude": r"haiku|sonnet", "codex": r"luna|mini|nano", "agy": r"carbon"}.get(family)
+    small = {"claude": r"haiku|sonnet", "codex": r"luna|mini|nano", "agy": r"helium|carbon"}.get(family)
     if not small or not re.search(small, model, re.I):
         return None
     big = smart.model(entry, {"claude": "opus", "codex": "", "agy": "neon"}[family])

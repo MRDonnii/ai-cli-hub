@@ -90,9 +90,9 @@
       story.follow();
     }
   }
-  setInterval(() => { for (const b of document.querySelectorAll('.ad-box')) b.__tick?.(); }, 200);
+  window.__every(() => { for (const b of document.querySelectorAll('.ad-box')) b.__tick?.(); }, 200, { hidden: true });
   // Mens der tænkes, og mens der tælles ned, spørges der oftere, så svaret ikke lader vente på sig.
-  setInterval(() => { if (!document.hidden && holding(S.activeChatId)) window.__pollSoon?.(); }, 700);
+  window.__every(() => { if (!document.hidden && holding(S.activeChatId)) window.__pollSoon?.(); }, 700);
 
   // --- Indstillinger ---
   const pick = ui.select('Tid til at svare', [['0', 'Slået fra'], ['15', '15 sekunder'], ['30', '30 sekunder'], ['60', '60 sekunder']], '30');
@@ -107,6 +107,8 @@
   });
   document.getElementById('advisor-box')?.append(el('div', 'u-group', help.box, el('p', 'u-foot', 'Sætter Claude hjælpere i gang, bruger de en billigere model, så dit forbrug rækker længere. Er en del svær, kan den stadig vælge en større.')));
   ui.onView('advisor', () => load().then(() => { pick.value = String(wait); help.value = helpers; }).catch(() => {}));
-  load().catch(() => {});
+  // Først efter login: ellers svarer hubben 401 allerede ved opstart.
+  if (!document.getElementById('app-shell').classList.contains('hidden')) load().catch(() => {});
+  window.addEventListener('aihub-login', () => load().catch(() => {}));
   window.__advisor = { wants, holding, row, fill, saved };
 })();

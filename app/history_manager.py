@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import json
 import os
 import re
@@ -22,7 +23,88 @@ from app.context_use import ContextUse
 HOME = Path(os.environ.get("HOME", "/home/aihub"))
 _INDEX_CACHE: tuple[float, list[dict[str, Any]]] | None = None
 _INDEX_TTL = 45
+_SAFETY_REFRESH_SEC = 60.0
+_LAST_DIR_STAMP: tuple[Any, ...] | None = None
+_LAST_FULL_SYNC: float = 0.0
+_LAST_SCAN_NS = 0  # hvornår den seneste fulde gennemgang begyndte
+_WATCHED = 40  # så mange af de nyeste filer tjekkes for nye linjer mellem de fulde gennemgange
 _SYNC_TASK: asyncio.Task[Any] | None = None
+
+
+def _primary_claude_id() -> str:
+    """Finder den primære Claude-konto dynamisk via accounts.listed('claude')."""
+    listed = accounts.listed("claude")
+    base = next((a["id"] for a in listed if a.get("base")), None)
+    if base:
+        return str(base)
+    if listed:
+        return str(listed[0]["id"])
+    return "claude-primary"
+
+
+def _source_dirs_stamp() -> tuple[Any, ...]:
+    """Hurtigt mtime_ns/size-fingeraftryk af kildemapper og databaser før fuld filscan."""
+    parts: list[Any] = []
+
+    def add(p: Path) -> None:
+        try:
+            st = p.stat()
+            parts.append((str(p), st.st_mtime_ns, st.st_size))
+        except OSError:
+            parts.append((str(p), 0, 0))
+
+    add(accounts.FILE)
+    add(sources.CLAUDE_RC_DIR)
+    add(sources.AGY_PROJECTS_DIR)
+    add(sources.DATA_DIR / "logs")
+    for acc in accounts.everyone():
+        pid = acc["id"]
+        base = accounts.home(pid)
+        if accounts.is_claude(pid):
+            proj_root = base / "projects"
+            add(proj_root)
+            add(base / "sessions")
+            try:
+                for sub in sorted(proj_root.iterdir()):
+                    if sub.is_dir():
+                        add(sub)
+                        rc = sub / "remote-control"
+                        if rc.is_dir():
+                            add(rc)
+            except OSError:
+                pass
+        elif acc["family"] == "codex":
+            add(base / "session_index.jsonl")
+            add(base / "archived_sessions")
+            sess = base / "sessions"
+            add(sess)
+            try:
+                for folder, subs, _files in os.walk(sess):
+                    subs.sort()
+                    for d in subs:
+                        add(Path(folder) / d)
+            except OSError:
+                pass
+            for db in sorted(base.glob("state_*.sqlite*")):
+                add(db)
+        else:
+            agy = base / "antigravity-cli"
+            add(agy)
+            for db in sorted(agy.glob("conversation_summaries.db*")):
+                add(db)
+    return tuple(parts)
+
+
+def _recent_changed() -> bool:
+    """Nye linjer i en fil ændrer ikke mappens tid, så de senest brugte samtaler tjekkes hver for sig."""
+    for it in (_INDEX_CACHE[1][:_WATCHED] if _INDEX_CACHE else ()):
+        try:
+            # Lidt slæk, for filsystemets ur er grovere end vores.
+            if os.stat(str(it.get("source_path") or "")).st_mtime_ns > _LAST_SCAN_NS - 20_000_000:
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
 
 
 def _decode_claude_dir_name(name: str) -> str:
@@ -297,11 +379,13 @@ def _scan_agy_conversations(provider_id: str, base: Path, label: str, color: str
 
 
 def get_history_index(force_refresh: bool = False) -> list[dict[str, Any]]:
-    global _INDEX_CACHE
+    global _INDEX_CACHE, _LAST_DIR_STAMP, _LAST_FULL_SYNC, _LAST_SCAN_NS
     now = time.time()
     if not force_refresh and _INDEX_CACHE and (now - _INDEX_CACHE[0] < _INDEX_TTL):
         return _INDEX_CACHE[1]
 
+    _LAST_SCAN_NS = time.time_ns()
+    dir_stamp = _source_dirs_stamp()
     all_items: list[dict[str, Any]] = []
     for acc in accounts.everyone():
         pid, first = acc["id"], bool(acc.get("base"))
@@ -321,6 +405,8 @@ def get_history_index(force_refresh: bool = False) -> list[dict[str, Any]]:
             it["auto_import"] = False
     all_items.sort(key=lambda x: x["updated_at"], reverse=True)
     _INDEX_CACHE = (now, all_items)
+    _LAST_DIR_STAMP = dir_stamp
+    _LAST_FULL_SYNC = time.monotonic()
     return all_items
 
 
@@ -334,7 +420,7 @@ def _throwaway(cwd: str) -> bool:
 def query_history(source: str = "all", q: str = "", limit: int = 80, refresh: bool = False) -> dict[str, Any]:
     # Det, brugeren har slettet, står under "Slettet for nylig" og skal ikke også stå her.
     gone = {uid for m in _chat_metas() if m["deleted"] for uid in m["uids"]} | set(sources.hidden()["uids"])
-    items = [it for it in get_history_index(force_refresh=refresh) if it["uid"] not in gone and not _throwaway(it["cwd"])]
+    items = [it for it in get_history_index(force_refresh=refresh) if it.get("visible", True) and it["uid"] not in gone and not _throwaway(it["cwd"])]
     counts: dict[str, int] = {
         "all": len(items),
     }
@@ -451,8 +537,18 @@ def _read_from(src: Path, start: int, stop: int | None = None) -> tuple[list[str
         begin = fh.tell()
         raw = fh.read() if stop is None else fh.read(max(0, stop - begin))
     end = raw.rfind(b"\n") + 1
-    lines = [ln.decode("utf-8", errors="replace") for ln in raw[:end].split(b"\n") if any(w in ln for w in (b'"text"', b'"content"', b'"queued_command"', b'"FileChange"', b'"tool_calls"', b'"token_count"', b'_call"', b'_call_output"'))]
+    lines = [ln.decode("utf-8", errors="replace") for ln in raw[:end].split(b"\n") if any(w in ln for w in (b'"text"', b'"content"', b'"queued_command"', b'"FileChange"', b'"tool_calls"', b'"token_count"', b'_call"', b'_call_output"', b'"compacted"', b'"compact_boundary"'))]
     return lines, begin + end
+
+
+def _msgs_size(msgs: list[dict[str, Any]]) -> int:
+    return sum(
+        len(str(m.get("content") or ""))
+        + (len(str(m["work"])) if "work" in m else 0)
+        + (len(str(m["parts"])) if "parts" in m else 0)
+        + 128
+        for m in msgs
+    )
 
 
 def _load_messages_from_source(item: dict[str, Any], max_messages: int = 30) -> list[dict[str, Any]]:
@@ -472,7 +568,7 @@ def _load_messages_from_source(item: dict[str, Any], max_messages: int = 30) -> 
                 if st.st_size > hit["offset"]:
                     lines, hit["offset"] = _read_from(src, hit["offset"])
                     hit["msgs"] = flow.fold([*hit["msgs"], *_parse_messages(provider, lines, item)])[-_MSG_KEEP:]
-                    hit["size"] += sum(map(len, lines))
+                    hit["size"] = _msgs_size(hit["msgs"])
             else:
                 # Store værktøjssvar kan fylde det meste af filen, så gå længere tilbage, til der er beskeder nok.
                 span = 1_000_000
@@ -482,12 +578,13 @@ def _load_messages_from_source(item: dict[str, Any], max_messages: int = 30) -> 
                     if len(msgs) >= _MSG_KEEP or span >= min(st.st_size, _MSG_MAX_BYTES):
                         break
                     span *= 6
-                hit = {"inode": st.st_ino, "offset": offset, "msgs": msgs[-_MSG_KEEP:], "size": sum(map(len, lines))}
+                kept_msgs = msgs[-_MSG_KEEP:]
+                hit = {"inode": st.st_ino, "offset": offset, "msgs": kept_msgs, "size": _msgs_size(kept_msgs)}
             _msg_cache.pop(key, None)
             _msg_cache[key] = hit  # den, der er brugt sidst, står sidst
             while len(_msg_cache) > 1 and sum(h["size"] for h in _msg_cache.values()) > _MSG_ROOM:
                 del _msg_cache[next(iter(_msg_cache))]
-            return [dict(m) for m in hit["msgs"][-max_messages:]]
+            return copy.deepcopy(hit["msgs"][-max_messages:])
     except Exception:
         return []
 
@@ -693,7 +790,7 @@ def _resolve_source_file(chat: dict[str, Any]) -> tuple[str, Path] | None:
         p = Path(src_path)
         if p.exists():
             # Ikke chat["provider"], for den skifter, når brugeren vælger en anden model i samtalen.
-            return (uid.split(":", 1)[0] or chat.get("provider") or "claude-primary", p)
+            return (uid.split(":", 1)[0] or chat.get("provider") or _primary_claude_id(), p)
 
     ps = chat.get("provider_sessions") or {}
     for pid in accounts.ids("agy"):
@@ -843,14 +940,22 @@ def _chat_metas() -> list[dict[str, Any]]:
     return out
 
 
-def auto_sync_latest_to_chats(limit: int = 300) -> dict[str, int]:
+def auto_sync_latest_to_chats(limit: int = 300, force_refresh: bool = False) -> dict[str, int]:
     """Holder samtaler, navne og projekter ens med Claude, GPT og Google. Kører i en baggrundstråd."""
     from app.chat_manager import CHAT_LOCK, get_active_runs_summary, is_busy, list_chat_projects
 
     if not _sync_lock.acquire(blocking=False):
         return {"imported": 0, "updated": 0}
     try:
-        items = get_history_index(force_refresh=True)
+        need_full = (
+            force_refresh
+            or _INDEX_CACHE is None
+            or (time.monotonic() - _LAST_FULL_SYNC) >= _SAFETY_REFRESH_SEC
+            or _source_dirs_stamp() != _LAST_DIR_STAMP
+            or _recent_changed()
+        )
+        items = get_history_index(force_refresh=need_full)
+        primary_claude = _primary_claude_id()
         project_ids = sources.sync_projects(sources.source_projects())
         hub_projects = list_chat_projects()
         hidden_uids = set(sources.hidden()["uids"])
@@ -899,7 +1004,7 @@ def auto_sync_latest_to_chats(limit: int = 300) -> dict[str, int]:
                 if uid in hidden_uids or not it.get("visible", True) or not it.get("auto_import", True):
                     continue
                 # Den anden Claude-konto er kun historik, så herfra hentes ikke mere end de nyeste.
-                if count[provider] > (limit if accounts.key(provider) == "claude-primary" or not accounts.is_claude(provider) else 20):
+                if count[provider] > (limit if accounts.key(provider) == primary_claude or not accounts.is_claude(provider) else 20):
                     continue
                 if provider in active and (now - int(it.get("updated_at") or 0)) < 30:
                     continue
@@ -915,7 +1020,7 @@ def auto_sync_latest_to_chats(limit: int = 300) -> dict[str, int]:
 
 def auto_categorize_and_sync_all(per_provider: int = 300, recategorize_all: bool = False) -> dict[str, int]:
     """Knappen "Hent og sortér": henter det hele nu. Samtaler, brugeren selv har flyttet, bliver liggende."""
-    res = auto_sync_latest_to_chats(limit=per_provider)
+    res = auto_sync_latest_to_chats(limit=per_provider, force_refresh=True)
     return {"total": len(_chat_metas()), "categorized": res["updated"], **res}
 
 
@@ -944,13 +1049,14 @@ def start_history_sync_loop() -> None:
 
 
 def import_history_item(uid: str) -> dict[str, Any]:
-    existing = _find_existing_imported_chat(uid)
-    if existing and existing.get("deleted"):  # bedt om fra historikken: hent den frem
-        from app.chat_manager import save_changes
+    from app.chat_manager import CHAT_LOCK, list_chat_projects, save_changes
 
-        shown = {"sync_hidden": False, "brought_back": True} if existing.get("sync_hidden") else {}
-        existing = save_changes(existing["id"], {"deleted": 0, **shown})  # None: slettet helt imens, og så hentes den forfra
-    if existing:
+    with CHAT_LOCK:
+        existing = _find_existing_imported_chat(uid)
+        if existing and existing.get("deleted"):  # bedt om fra historikken: hent den frem
+            shown = {"sync_hidden": False, "brought_back": True} if existing.get("sync_hidden") else {}
+            existing = save_changes(existing["id"], {"deleted": 0, **shown})  # None: slettet helt imens, og så hentes den forfra
+    if existing:  # uden for låsen: filen kan være stor
         return sync_chat_from_disk(existing)
 
     items = {it["uid"]: it for it in get_history_index(force_refresh=False)}
@@ -960,7 +1066,6 @@ def import_history_item(uid: str) -> dict[str, Any]:
         item = items.get(uid)
     if not item:
         raise ValueError("Samtale ikke fundet i historikken")
-    from app.chat_manager import list_chat_projects
 
     sources.unhide("uids", [uid])
     mapped = sources.sync_projects(sources.source_projects())
@@ -969,7 +1074,7 @@ def import_history_item(uid: str) -> dict[str, Any]:
 
 def _import_item(item: dict[str, Any], project_id: str, auto: bool = False) -> dict[str, Any]:
     """auto: hentet af synkroniseringen. Så kommer den ikke ind, hvis brugeren har slettet den imens, eller den er her allerede."""
-    from app.chat_manager import CHAT_LOCK
+    from app.chat_manager import CHAT_LOCK, save_changes
 
     uid = item["uid"]
     messages = _load_messages_from_source(item, max_messages=_MSG_KEEP)
@@ -996,6 +1101,8 @@ def _import_item(item: dict[str, Any], project_id: str, auto: bool = False) -> d
         "imported_uid": uid,
         "source_path": item.get("source_path"),
         "source_mtime": src_mtime,
+        "kept": _MSG_KEEP,
+        "text_version": plain_text.VERSION,
         "title": item["title"],
         "cwd": item["cwd"],
         "provider": item["provider"],
@@ -1010,8 +1117,18 @@ def _import_item(item: dict[str, Any], project_id: str, auto: bool = False) -> d
         "messages": messages,
     }
     with CHAT_LOCK:
-        if auto and (uid in sources.hidden()["uids"] or any(uid in m["uids"] for m in _chat_metas())):
+        if auto and uid in sources.hidden()["uids"]:
             return {}
+        existing_meta = next((m for m in _chat_metas() if uid in m["uids"]), None)
+        if existing_meta:
+            if auto:
+                return {}
+            existing = load_chat(existing_meta["id"])
+            if existing and existing.get("deleted"):
+                shown = {"sync_hidden": False, "brought_back": True} if existing.get("sync_hidden") else {}
+                existing = save_changes(existing["id"], {"deleted": 0, **shown})
+            if existing:
+                return existing
         _save_chat(chat)
     return chat
 

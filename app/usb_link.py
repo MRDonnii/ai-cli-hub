@@ -1059,13 +1059,23 @@ async def run(chat: str, title: str, action: str, args: dict[str, Any], still: C
         await _present(use)
         return _about(use)
     path = str(args.get("path") or "")
-    if action in ("ls", "rm", "mkdir", "get", "put"):
+    if action in ("ls", "rm", "mkdir", "get", "put", "stat", "mv"):
         _needs(use, "storage")
         await _present(use)
     if action == "ls":
         items = (await use.do("ls", {"path": path}, 60)).get("items")
         return {"items": [{"name": _line(i.get("name"), 255), "dir": i.get("dir") is True, "size": int(i.get("size") or 0), "mtime": int(i.get("mtime") or 0)}
                           for i in (items if isinstance(items, list) else [])[:5000] if isinstance(i, dict)]}
+    if action == "stat":
+        reply = await use.do("stat", {"path": path}, 60)
+        return {"name": _line(reply.get("name") or path.rstrip("/").rsplit("/", 1)[-1], 255), "dir": reply.get("dir") is True,
+                "size": int(reply.get("size") or 0), "mtime": int(reply.get("mtime") or 0)}
+    if action == "mv":
+        target = str(args.get("target") or "")
+        if not path or not target:
+            raise Refused("args", "Skriv både gammel og ny sti")
+        await use.do("mv", {"path": path, "target": target}, 60)
+        return {}
     if action in ("rm", "mkdir"):
         await use.do(action, {"path": path}, 60)
         return {}

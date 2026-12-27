@@ -404,8 +404,10 @@
         paused.add(q.hold.for);
         if (qi >= qStart) {
           const back = q.hold.until && q.hold.until * 1000 < Date.now() ? 'Forbruget skulle være kommet igen.' : q.hold.why;
-          const actsHtml = `<div class="q-foot">${more ? '<span>På pause</span>' : `<span class="q-bad">På pause: ${esc(back)}</span><button type="button" data-q="now">Prøv igen</button>`}`
-            + `${more || window.__me?.guest ? '' : '<button type="button" data-q="other">Send til en anden</button>'}<button type="button" data-q="edit">Ret</button><button type="button" data-q="drop">Fjern</button></div>`;
+          const loft = q.hold.kind === 'budget'; // venter på loftet, ikke på en konto
+          const acts2 = loft ? '<button type="button" data-q="budget-go">Fortsæt</button><button type="button" data-q="budget-raise">Hæv loft</button><button type="button" data-q="budget-off">Fjern loft</button>' : '<button type="button" data-q="now">Prøv igen</button>';
+          const actsHtml = `<div class="q-foot">${more ? '<span>På pause</span>' : `<span class="q-bad">På pause: ${esc(back)}</span>${acts2}`}`
+            + `${more || loft || window.__me?.guest ? '' : '<button type="button" data-q="other">Send til en anden</button>'}<button type="button" data-q="edit">Ret</button><button type="button" data-q="drop">Fjern</button></div>`;
           out.push({ key: `u${q.id}`, cls: 'user queued', q: q.id, html: userHtml({ content: q.prompt, attachments: q.attachments }, actsHtml) });
         }
         qi += 1;
@@ -843,7 +845,7 @@
     const s = Math.floor((Date.now() - (run.startedAt || Date.now())) / 1000);
     if (t) t.textContent = s < 3 ? '' : s < 60 ? `${s} s` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
   }
-  setInterval(() => { const el = document.getElementById('live-run-row'); if (el?.__run) tick(el, el.__run); }, 1000);
+  window.__every(() => { const el = document.getElementById('live-run-row'); if (el?.__run) tick(el, el.__run); }, 1000);
 
   // Teksten kommer i klumper. Den vises i et jævnt tempo, og de nyeste ord toner frem.
   const FADE = 420;

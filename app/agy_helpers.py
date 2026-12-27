@@ -6,15 +6,22 @@ from __future__ import annotations
 
 import json
 import re
+import signal
+import threading
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
-from app import accounts, flow
+from app import accounts, flow, programs
 
 MOST = 24
+MAX_DEPTH = 3
+CACHE_MAX = 250
+RECENT_STEPS = 3
 SLACK_S = 5  # filen kan være skrevet lige inden, hubben noterede, at svaret var begyndt
 
-_read: dict[Path, tuple[tuple[int, int], dict[str, Any]]] = {}
+_lock = threading.Lock()
+_read: OrderedDict[Path, tuple[tuple[int, int, int], dict[str, Any]]] = OrderedDict()
 
 
 def _brain(provider: str) -> Path:
@@ -54,30 +61,109 @@ def _plan(calls: list[dict[str, Any]]) -> str:
 
 def _progress(log: Path) -> dict[str, Any]:
     st = log.stat()
-    mark = (st.st_mtime_ns, st.st_size)
-    if (kept := _read.get(log)) and kept[0] == mark:
-        return kept[1]
-    calls: list[dict[str, Any]] = []
-    last: dict[str, Any] = {}
-    model, steps = "", 0
-    with log.open(encoding="utf-8", errors="replace") as f:
-        for line in f:
+    mark = (st.st_mtime_ns, st.st_size, st.st_ino)
+    with _lock:
+        kept = _read.get(log)
+        if kept and kept[0] == mark:
+            _read.move_to_end(log)
+            return kept[1]["out"]
+        prev = kept[1] if kept else None
+
+    if prev and prev["ino"] == st.st_ino and st.st_size >= prev["offset"]:
+        offset = int(prev["offset"])
+        model = str(prev["model"])
+        steps = int(prev["count"])
+        plan = str(prev["plan"])
+        recent: list[dict[str, Any]] = list(prev["recent"])
+        tokens = int(prev.get("tokens") or 0)
+        last: dict[str, Any] = dict(prev["last"])
+    else:
+        offset, model, steps, plan, recent, last = 0, "", 0, "", [], {}
+        tokens = 0
+
+    if st.st_size > offset:
+        with log.open("rb") as f:
+            f.seek(offset)
+            chunk = f.read()
+        pos = 0
+        for raw_line in chunk.splitlines(keepends=True):
+            has_nl = raw_line.endswith(b"\n")
             try:
-                row = json.loads(line)
+                row = json.loads(raw_line)
             except ValueError:  # den sidste linje kan være halvt skrevet
+                if has_nl:
+                    pos += len(raw_line)
+                    continue
+                break
+            pos += len(raw_line)
+            if not isinstance(row, dict):
                 continue
-            last = row
-            model = row.get("model") or model
+            last = {"type": row.get("type"), "status": row.get("status"), "has_calls": bool(row.get("tool_calls"))}
+            model = str(row.get("model") or model)
+            # Det, den selv har læst og skrevet. Genlæst fra cache tælles ikke, for det ville tælle det samme mange gange
+            tokens += sum(v for k in ("input_tokens", "output_tokens") if isinstance(v := row.get(k), int))
             for call in row.get("tool_calls") or ():
+                if not isinstance(call, dict):
+                    continue
                 steps += 1
-                calls.append(call)
+                if call.get("name") == "update_steps":
+                    updated = _plan([call])
+                    if updated:
+                        plan = updated
+                recent.append(_step(call))
+                if len(recent) > RECENT_STEPS:
+                    del recent[:-RECENT_STEPS]
+        offset += pos
+
     # Et svar uden flere værktøjer er dens sidste ord
-    done = last.get("type") == "PLANNER_RESPONSE" and last.get("status") == "DONE" and not last.get("tool_calls")
-    out = {"model": str(model), "count": steps, "done": done, "at": st.st_mtime, "plan": _plan(calls), "step": None if done or not calls else _step(calls[-1])}
-    if len(_read) > 200:
-        _read.clear()
-    _read[log] = (mark, out)
+    done = last.get("type") == "PLANNER_RESPONSE" and last.get("status") == "DONE" and not last.get("has_calls")
+    out = {
+        "model": str(model),
+        "count": steps,
+        "tokens": tokens,
+        "done": done,
+        "at": st.st_mtime,
+        "plan": plan,
+        "step": None if done or not recent else recent[-1],
+        "recent_steps": list(recent),
+    }
+    state = {"ino": st.st_ino, "offset": offset, "model": model, "count": steps, "tokens": tokens, "plan": plan, "recent": recent, "last": last, "out": out}
+    with _lock:
+        _read[log] = (mark, state)
+        _read.move_to_end(log)
+        while len(_read) > CACHE_MAX:
+            _read.popitem(last=False)
     return out
+
+
+def _own_programs(cids: set[str], session: str) -> dict[str, list[int]]:
+    """De hjælpere, der kører som deres egen agy. Kun dem kan stoppes for sig. Et program, der bare nævner nummeret, er det ikke."""
+    found: dict[str, list[int]] = {}
+    for d in Path("/proc").glob("[0-9]*"):
+        try:
+            words = (d / "cmdline").read_bytes().decode("utf-8", "replace").split("\0")[:-1]
+        except OSError:
+            continue
+        if "agy" not in (Path(w).name for w in words[:2]) or session in words:
+            continue
+        said = {w.split("=", 1)[-1] for w in words if re.fullmatch(r"(?:--?[\w-]+=)?[\w-]{6,64}", w)}
+        for cid in cids & said:
+            found.setdefault(cid, []).append(int(d.name))
+    return found
+
+
+def stop_helper(provider: str, session: str, helper_id: str) -> dict[str, Any]:
+    """Stopper én af Geminis hjælpere, når den har sit eget program."""
+    cid = helper_id.removeprefix(f"g:{provider}:")
+    h = next((h for h in rows(provider, session, 0) if h["id"] == cid and not h.get("done")), None) if cid != session else None
+    if not h:
+        return {"ok": False, "reason": "Den er allerede færdig"}
+    pids = _own_programs({cid}, session).get(cid) or []
+    if not pids:
+        return {"ok": False, "reason": "Den kan ikke stoppes for sig selv. Stop hele svaret i stedet"}
+    for pid in pids:
+        programs.send(programs.family(pid), signal.SIGTERM)
+    return {"ok": True, "reason": ""}
 
 
 def rows(provider: str, session: str, since: float) -> list[dict[str, Any]]:
@@ -103,17 +189,36 @@ def rows(provider: str, session: str, since: float) -> list[dict[str, Any]]:
                 try:
                     p = _progress(log)
                 except OSError:  # lige sat i gang og har ikke skrevet endnu
-                    p = {"model": "", "count": 0, "done": False, "at": born, "plan": "", "step": None}
+                    p = {"model": "", "count": 0, "done": False, "at": born, "plan": "", "step": None, "recent_steps": []}
                 if max(born, p["at"]) < since - SLACK_S:
                     continue
                 role = str((d.get("subagentDescriptor") or {}).get("role") or "")[:flow.LABEL]
-                out.append({"kind": "helper", "name": role, "model": re.sub(r"-(low|medium|high|xhigh|max)$", "", p["model"]), "since": born, "at": p["at"], "step": p["step"], "steps": p["count"], "plan": p["plan"],
-                            **({"done": True} if p["done"] else {"say": "Tænker" if p["count"] else "Går i gang"})})
-                if deep:
+                out.append({
+                    "kind": "helper",
+                    "id": cid,
+                    "helper_id": f"g:{provider}:{cid}",
+                    "name": role,
+                    "model": re.sub(r"-(low|medium|high|xhigh|max)$", "", p["model"]),
+                    "since": born,
+                    "at": p["at"],
+                    "step": p["step"],
+                    "recent_steps": p["recent_steps"],
+                    "steps": p["count"],
+                    **({"tokens": p["tokens"]} if p.get("tokens") else {}),
+                    "plan": p["plan"],
+                    "can_stop": False,
+                    **({"done": True} if p["done"] else {"say": "Tænker" if p["count"] else "Går i gang"}),
+                })
+                if deep > 1:
                     look(cid, deep - 1)
             except (OSError, ValueError, KeyError, TypeError):
                 continue
 
-    look(session, 1)
+    look(session, MAX_DEPTH)
+    if active := {h["id"] for h in out if not h.get("done")}:
+        own = _own_programs(active, session)
+        for h in out:
+            if h["id"] in own:
+                h.update(can_stop=True, task=h["helper_id"])  # task er det, siden viser en stopknap for
     out.sort(key=lambda h: (bool(h.get("done")), h["since"]))
     return out[:MOST]

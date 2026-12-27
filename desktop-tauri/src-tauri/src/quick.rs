@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 use tauri::image::Image;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::webview::WebviewWindowBuilder;
 #[cfg(target_os = "macos")]
@@ -56,9 +56,11 @@ fn state(app: &AppHandle) -> MutexGuard<'_, Inner> {
 pub fn start(app: &AppHandle) -> tauri::Result<()> {
     let ask = MenuItem::with_id(app, "quick_ask", "Nyt spørgsmål", true, None::<&str>)?;
     let open = MenuItem::with_id(app, "quick_main", "Åbn AI CLI Hub", true, None::<&str>)?;
+    let switch_hub = Submenu::with_items(app, "Skift hub", true, &[])?;
+    crate::register_hub_menu(app, switch_hub.clone());
     let quit = MenuItem::with_id(app, "quick_quit", "Afslut", true, None::<&str>)?;
     let control = MenuItem::with_id(app, "control", control::TITLE, true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&ask, &open, &control])?;
+    let menu = Menu::with_items(app, &[&ask, &open, &switch_hub, &control])?;
     usb::add_to(app, usb::Place::Tray(menu.clone()))?;
     menu.append_items(&[&PredefinedMenuItem::separator(app)?, &quit])?;
     let mut tray = TrayIconBuilder::with_id(TRAY)

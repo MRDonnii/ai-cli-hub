@@ -1,16 +1,43 @@
 from __future__ import annotations
 
+import fcntl
+import json
 import os
 import re
+import shutil
+import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from app import filer, sprog
 
 HOME = Path(os.environ.get("HOME", "/home/aihub"))
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
 SKILLS_FILE = DATA_DIR / "skills.json"
+_LOCK = threading.RLock()
+_depth = 0  # kun rørt, mens _LOCK holdes
+
+
+@contextmanager
+def _sync_lock() -> Iterator[None]:
+    """Én ad gangen, både mellem tråde og mellem to hubber under en opdatering. Må gerne tages igen i samme tråd."""
+    global _depth
+    with _LOCK:
+        # flock på en ny filbeskrivelse venter på den, vi selv holder, så den tages kun yderst.
+        if _depth:
+            yield
+            return
+        SKILLS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        with open(SKILLS_FILE.with_name("skills-sync.lock"), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            _depth = 1
+            try:
+                yield
+            finally:
+                _depth = 0
+
 
 DEFAULT_SKILLS: list[dict[str, Any]] = [
     {
@@ -81,54 +108,64 @@ def _defaults() -> list[dict[str, Any]]:
 def _load_skills() -> list[dict[str, Any]]:
     """Rejser filer.FilFejl, hvis filen er der, men ikke kan læses. Ellers ville brugerens egne skills blive slettet, også hos agenterne."""
     if not SKILLS_FILE.exists():
-        with filer.edit(SKILLS_FILE, []) as items:
-            items.extend([] if items else _defaults())
-        sync_skills_to_clis(items)
-        return items
+        with _sync_lock():
+            with filer.edit(SKILLS_FILE, []) as items:
+                items.extend([] if items else _defaults())
+            sync_skills_to_clis(items)
+            return items
     return filer.read(SKILLS_FILE, [])
+
+
+def _yaml_description(text: str) -> str:
+    raw = str(text or "").replace("\r", "")
+    lines = [ln for ln in raw.splitlines() if ln.strip() != "---"]
+    cleaned = " ".join(ln.strip() for ln in lines if ln.strip()).strip()
+    return json.dumps(cleaned, ensure_ascii=False)
 
 
 def sync_skills_to_clis(items: list[dict[str, Any]] | None = None) -> dict[str, int]:
     """Synkroniserer aktiverede AI CLI Hub-skills til Claude, Codex og Antigravity som SKILL.md."""
-    skills = items if items is not None else _load_skills()
-    targets = [
-        HOME / ".claude" / "skills",
-        HOME / ".codex" / "skills",
-        HOME / ".gemini" / "config" / "skills",
-    ]
-    # Konti, der er tilføjet, peger på de samme mapper (se accounts.prepare).
-    counts: dict[str, int] = {}
-    for base in targets:
-        try:
-            base.mkdir(parents=True, exist_ok=True)
-            # Fjern gamle aihub-* skill-mapper der ikke længere findes/er aktive
-            active_dirs = {f"aihub-{s['slug']}" for s in skills if s.get("enabled", True)}
-            for child in base.iterdir():
-                if child.is_dir() and child.name.startswith("aihub-") and child.name not in active_dirs:
-                    for sub in child.rglob("*"):
-                        if sub.is_file():
-                            sub.unlink(missing_ok=True)
-                    child.rmdir()
-            written = 0
-            for s in skills:
-                if not s.get("enabled", True):
-                    continue
-                sdir = base / f"aihub-{s['slug']}"
-                sdir.mkdir(parents=True, exist_ok=True)
-                content = (
-                    f"---\n"
-                    f"name: {s['slug']}\n"
-                    f"description: {s.get('description', '').replace(chr(10), ' ')}\n"
-                    f"---\n\n"
-                    f"# {s['name']}\n\n"
-                    f"{_spoken(s)['prompt']}\n"
-                )
-                (sdir / "SKILL.md").write_text(content, encoding="utf-8")
-                written += 1
-            counts[str(base)] = written
-        except Exception:
-            counts[str(base)] = 0
-    return counts
+    with _sync_lock():
+        skills = items if items is not None else _load_skills()
+        targets = [
+            HOME / ".claude" / "skills",
+            HOME / ".codex" / "skills",
+            HOME / ".gemini" / "config" / "skills",
+        ]
+        # Konti, der er tilføjet, peger på de samme mapper (se accounts.prepare).
+        counts: dict[str, int] = {}
+        for base in targets:
+            try:
+                base.mkdir(parents=True, exist_ok=True)
+                # Fjern gamle aihub-* skill-mapper der ikke længere findes/er aktive
+                active_dirs = {f"aihub-{s['slug']}" for s in skills if s.get("enabled", True)}
+                for child in base.iterdir():
+                    if child.name.startswith("aihub-") and child.name not in active_dirs:
+                        if child.is_symlink():
+                            child.unlink(missing_ok=True)
+                        elif child.is_dir():
+                            shutil.rmtree(child)
+                written = 0
+                for s in skills:
+                    if not s.get("enabled", True):
+                        continue
+                    sdir = base / f"aihub-{s['slug']}"
+                    sdir.mkdir(parents=True, exist_ok=True)
+                    safe_name = str(s["name"]).replace("\r", "").replace("\n", " ").strip()
+                    content = (
+                        f"---\n"
+                        f"name: {s['slug']}\n"
+                        f"description: {_yaml_description(s.get('description', ''))}\n"
+                        f"---\n\n"
+                        f"# {safe_name}\n\n"
+                        f"{_spoken(s)['prompt']}\n"
+                    )
+                    (sdir / "SKILL.md").write_text(content, encoding="utf-8")
+                    written += 1
+                counts[str(base)] = written
+            except Exception:
+                counts[str(base)] = 0
+        return counts
 
 
 def list_skills() -> list[dict[str, Any]]:
@@ -146,44 +183,46 @@ def upsert_skill(
     clean_slug = _slugify(slug or name)
     now = int(time.time())
 
-    with filer.edit(SKILLS_FILE, _defaults()) as skills:
-        item = next((s for s in skills if skill_id and s["id"] == skill_id), None)
-        # En skill kan have fået et nyt navn, men beholder sit gamle id, så begge dele skal være ledige
-        taken = {s["slug"] for s in skills if s is not item} | (set() if item else {s["id"] for s in skills})
-        final_slug, idx = clean_slug, 2
-        while final_slug in taken:
-            final_slug, idx = f"{clean_slug}-{idx}", idx + 1
-        if item:
-            item["name"] = name.strip() or item["name"]
-            item["slug"] = final_slug
-            item["description"] = description.strip()
-            item["prompt"] = prompt.strip()
-            item["enabled"] = bool(enabled)
-            item["updated_at"] = now
-        else:
-            item = {
-                "id": final_slug,
-                "slug": final_slug,
-                "name": name.strip() or final_slug,
-                "description": description.strip(),
-                "prompt": prompt.strip(),
-                "enabled": bool(enabled),
-                "builtin": False,
-                "updated_at": now,
-            }
-            skills.append(item)
-    sync_skills_to_clis(skills)
-    return item
+    with _sync_lock():
+        with filer.edit(SKILLS_FILE, _defaults()) as skills:
+            item = next((s for s in skills if skill_id and s["id"] == skill_id), None)
+            # En skill kan have fået et nyt navn, men beholder sit gamle id, så begge dele skal være ledige
+            taken = {s["slug"] for s in skills if s is not item} | (set() if item else {s["id"] for s in skills})
+            final_slug, idx = clean_slug, 2
+            while final_slug in taken:
+                final_slug, idx = f"{clean_slug}-{idx}", idx + 1
+            if item:
+                item["name"] = name.strip() or item["name"]
+                item["slug"] = final_slug
+                item["description"] = description.strip()
+                item["prompt"] = prompt.strip()
+                item["enabled"] = bool(enabled)
+                item["updated_at"] = now
+            else:
+                item = {
+                    "id": final_slug,
+                    "slug": final_slug,
+                    "name": name.strip() or final_slug,
+                    "description": description.strip(),
+                    "prompt": prompt.strip(),
+                    "enabled": bool(enabled),
+                    "builtin": False,
+                    "updated_at": now,
+                }
+                skills.append(item)
+        sync_skills_to_clis(skills)
+        return item
 
 
 def delete_skill(skill_id: str) -> bool:
-    with filer.edit(SKILLS_FILE, _defaults()) as skills:
-        left = [s for s in skills if s["id"] != skill_id]
-        if len(left) == len(skills):
-            return False
-        skills[:] = left
-    sync_skills_to_clis(skills)
-    return True
+    with _sync_lock():
+        with filer.edit(SKILLS_FILE, _defaults()) as skills:
+            left = [s for s in skills if s["id"] != skill_id]
+            if len(left) == len(skills):
+                return False
+            skills[:] = left
+        sync_skills_to_clis(skills)
+        return True
 
 
 def resolve_skills_for_prompt(prompt: str, selected_ids: list[str] | None = None) -> tuple[str, list[dict[str, Any]]]:

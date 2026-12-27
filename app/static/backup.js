@@ -206,7 +206,8 @@
         if (res.snapshot_saved) doneLines.push('En kopi af det, der blev ændret, ligger gemt på serveren.');
         f.done(note(doneLines.join(' ')));
         await load().catch(() => {});
-        window.__refreshChats?.();
+        window.__reloadChats?.();
+        window.__reloadProjects?.();
         window.dispatchEvent(new CustomEvent('aihub-backup-restored'));
         return 'bliv';
       },
