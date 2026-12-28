@@ -313,6 +313,9 @@
   /* Fra hjemmeskærmen på iPhone er 100dvh for kort ved åbning. 100vh er hele skærmen og får iPhone til at rette sig. */
   @media (display-mode:standalone), (display-mode:fullscreen) { html.shell, html.shell body { height:100vh; min-height:100vh; } }
   .shell .app-shell { position:fixed; left:0; right:0; top:var(--app-top, 0px); height:var(--app-h, 100dvh); }
+  /* Kun iPhone og iPad. Skubber de siden op bag tastaturet, husker de bagefter en forkert plads til det, der er fixed. Så blev det
+     øverste ikke tegnet: toplinjen og ens egne beskeder var væk, selv om de kunne trykkes på. Siden selv ruller ikke, så absolute står samme sted. */
+  @supports (-webkit-touch-callout:none) { .shell body:not(.has-switch) .app-shell, .shell #mb-layer { position:absolute; } }
   .shell .app-shell .sidebar { height:var(--app-h, 100dvh); bottom:auto; }
   .shell .app-shell .main { height:var(--app-h, 100dvh); }
   .shell :is(.chat-messages, .chat-textarea) { overscroll-behavior:contain; }

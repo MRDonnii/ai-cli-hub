@@ -12,23 +12,15 @@
 }
 @media (hover:none) {
   .own-foot { display:none; }
+  .msg-row.user[data-acts] > .own-foot { display:flex; position:static; opacity:1; margin:2px -8px 0 0; }
   .msg-row.assistant:not(.last, [data-acts]) > .msg-foot { display:none; }
   .msg-row[data-acts] > .msg-foot { animation:wk-in .2s ease-out; }
 }
-/* På telefonen er et langt tryk vores egen menu. Teksten markeres i sit eget ark. */
-@media (pointer:coarse) { #chat-messages .msg-row { -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; } }
-#chat-messages .msg-bubble { transition:transform .3s cubic-bezier(.32,.72,0,1); }
-.pressing > .msg-bubble { transform:scale(.98); }
-.msg-row.lifted > .msg-bubble { visibility:hidden; transition:none; }
+/* Et langt tryk er telefonens eget: det markerer tekst, og på et link kan man kopiere linket. Menuen ligger under beskeden. */
+#chat-messages .msg-bubble { -webkit-user-select:text; user-select:text; -webkit-touch-callout:default; }
 
 /* Menuen */
 .act-veil { position:fixed; inset:0; z-index:300; touch-action:none; }
-.act-veil.dark { background:color-mix(in srgb, var(--bg-2) 76%, transparent); -webkit-backdrop-filter:blur(7px); backdrop-filter:blur(7px); }
-.act-lift { position:fixed; z-index:301; box-sizing:border-box; overflow:hidden; margin:0; min-height:0 !important; max-width:none !important; border-radius:20px; background:var(--bg); pointer-events:none; box-shadow:0 12px 40px var(--shadow-c); }
-.act-lift.user { background:var(--panel); }
-.act-lift.cut-b { -webkit-mask-image:linear-gradient(#000 calc(100% - 48px), transparent); mask-image:linear-gradient(#000 calc(100% - 48px), transparent); }
-.act-lift.cut-t { -webkit-mask-image:linear-gradient(transparent, #000 36px); mask-image:linear-gradient(transparent, #000 36px); }
-.act-lift.cut-t.cut-b { -webkit-mask-image:linear-gradient(transparent, #000 36px calc(100% - 48px), transparent); mask-image:linear-gradient(transparent, #000 36px calc(100% - 48px), transparent); }
 .act-menu { position:fixed; z-index:302; min-width:216px; padding:6px; border:1px solid var(--border); border-radius:16px; background:var(--panel); color:var(--text); box-shadow:0 12px 40px var(--shadow-c); }
 .act-menu button { display:flex; align-items:center; gap:12px; width:100%; min-height:38px; padding:0 14px 0 10px; border:0; border-radius:10px; background:none; color:inherit; font-size:14.5px; text-align:left; cursor:pointer; -webkit-tap-highlight-color:transparent; }
 .act-menu button:is(:hover, :focus-visible, :active, .over) { background:var(--active); outline:none; }

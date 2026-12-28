@@ -997,8 +997,20 @@
       page.style.setProperty('--app-h', `${Math.round(keyboard ? vv.height : full)}px`);
       page.style.setProperty('--app-top', `${Math.round(keyboard ? vv.offsetTop : 0)}px`);
       page.style.setProperty('--short', `${short < 100 ? short : 0}px`);
-      if (!keyboard && (window.scrollX || window.scrollY)) window.scrollTo(0, 0);
+      if (!keyboard && (window.scrollX || window.scrollY || (vv.scale <= 1.01 && vv.offsetTop >= 1))) window.scrollTo(0, 0);
+      watch(keyboard);
     }
+    // iPhone siger det ikke altid, når skærmen er tilbage på plads. Så stod appen for langt nede med et tomt stykke foroven.
+    let watching = 0;
+    function watch(on) {
+      clearTimeout(watching);
+      if (on) watching = setTimeout(() => {
+        const wrong = Math.abs(window.visualViewport.offsetTop - parseFloat(page.style.getPropertyValue('--app-top') || 0)) >= 1;
+        if (wrong && !finger && performance.now() - moved > 900) fitApp(); else watch(true);
+      }, 1000);
+    }
+    // Ældre iPhones kender ikke overflow:clip. Dér lægges det, der ikke må rulle, på plads igen.
+    document.addEventListener('scroll', (e) => { if (e.target.matches?.('.main, .view-chat, .chat-layout, .app-shell, body') && e.target.scrollTop) e.target.scrollTop = 0; }, { passive: true, capture: true });
     // iPhone retter højden lidt efter åbningen og siger det ikke altid
     const fitSoon = () => { for (const ms of [0, 300, 800, 1500, 3000]) setTimeout(fitApp, ms); };
     window.addEventListener('pageshow', fitSoon);

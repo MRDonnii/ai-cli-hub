@@ -182,7 +182,7 @@
     if (!answer) return '';
     return `${(canSpeak || hubVoice()) && !bad ? iconBtn('tale', 'Læs højt', 'data-act="speak"') : ''}${!newest ? '' : bad ? '<button type="button" data-act="retry" data-retry>Prøv igen</button>' : iconBtn('igen', 'Prøv igen', 'data-act="retry"')}${iconBtn('mere', 'Mere', 'data-act="more" aria-haspopup="menu"')}`;
   }
-  const userFoot = (m, current) => (m.content ? `<div class="own-foot msg-foot">${iconBtn('kopi', 'Kopiér', 'data-copy')}${current && m.id ? iconBtn('ret', 'Ret og send igen', 'data-act="edit"') : ''}</div>` : '');
+  const userFoot = (m, current) => (m.content ? `<div class="own-foot msg-foot">${iconBtn('kopi', 'Kopiér', 'data-copy')}${current && m.id ? iconBtn('ret', 'Ret og send igen', 'data-act="edit"') : ''}${touch.matches ? iconBtn('mere', 'Mere', 'data-act="more" aria-haspopup="menu"') : ''}</div>` : '');
 
   function origin() {
     queueMicrotask(moved); // kaldes, hver gang samtalen tegnes
@@ -543,7 +543,7 @@
   };
   function itemsFor(row, short) {
     const { msg, question, current } = row.__row;
-    if (msg.role === 'user') return ['copy', current && msg.id && 'edit', 'reuse', msg.content?.trim() && 'plan'].filter(Boolean);
+    if (msg.role === 'user') return [!short && 'copy', !short && current && msg.id && 'edit', 'reuse', msg.content?.trim() && 'plan'].filter(Boolean);
     const alone = msg.provider === 'team' || msg.agent_role;
     return [!short && 'copy', touch.matches && 'select', 'quote', !short && (canSpeak || hubVoice()) && 'speak', '-', question?.id && !alone && 'ask', msg.id && 'check', msg.id && 'branch'].filter(Boolean);
   }
@@ -552,19 +552,17 @@
   let menu = null;
   function closeMenu(chosen) {
     if (!menu) return;
-    const { veil, node, copyEl, row, before, release } = menu;
+    const { veil, node, before, release } = menu;
     menu = null;
-    box.style.overflow = '';
     release?.();
-    row.classList.remove('lifted');
-    for (const n of [veil, node, copyEl]) if (n) { n.style.pointerEvents = 'none'; move(n, [{}, { opacity: 0 }], 140, { fill: 'forwards' }).finished.finally(() => n.remove()); }
+    for (const n of [veil, node]) { n.style.pointerEvents = 'none'; move(n, [{}, { opacity: 0 }], 140, { fill: 'forwards' }).finished.finally(() => n.remove()); }
     if (chosen !== true) before?.focus?.({ preventScroll: true });
   }
-  // at: hvor den lille menu skal stå. Uden den løftes beskeden frem, og menuen står ved den.
+  // at: hvor menuen skal stå
   function openMenu(row, at, short) {
     closeMenu();
     const items = itemsFor(row, short);
-    const veil = el('div', `act-veil${at ? '' : ' dark'}`), node = el('div', 'act-menu');
+    const veil = el('div', 'act-veil'), node = el('div', 'act-menu');
     node.setAttribute('role', 'menu');
     node.innerHTML = items.map((i) => (i === '-' ? '<hr>' : `<button type="button" role="menuitem" data-do="${i}">${svg(ACTS[i][0])}<span>${ACTS[i][1]}</span></button>`)).join('');
     document.body.append(veil, node);
@@ -572,45 +570,14 @@
     const pad = el('div'); pad.style.cssText = 'position:fixed;visibility:hidden;padding:var(--sat) 0 var(--sab)'; document.body.append(pad);
     const safe = { t: parseFloat(getComputedStyle(pad).paddingTop) + 12, b: view.h - parseFloat(getComputedStyle(pad).paddingBottom) - 12 };
     pad.remove();
-    let copyEl = null, origin;
-    if (at) {
-      const up = at.y + m.h > safe.b && at.top - m.h > safe.t;
-      const top = up ? at.top - m.h : Math.min(at.y, safe.b - m.h), left = Math.max(12, Math.min(at.x, view.w - m.w - 12));
-      node.style.cssText = `left:${left}px;top:${top}px`;
-      origin = `${at.x - left}px ${up ? '100%' : '0'}`;
-    } else {
-      const bubble = row.querySelector(':scope > .msg-bubble') || row;
-      bubble.style.transition = 'none'; // målene skal være uden det lille tryk, fingeren gav
-      const r = bubble.getBoundingClientRect(), user = row.__row.msg.role === 'user';
-      const frame = box.getBoundingClientRect(), floor = Math.min(frame.bottom, wrap.getBoundingClientRect().top);
-      // Præcis det stykke af beskeden, der er på skærmen, løftes frem.
-      const from = Math.max(r.top, frame.top), seen = Math.max(44, Math.min(r.bottom, floor) - from);
-      const pad = user ? 0 : 10; // svaret har ingen bund, så det får lidt kant omkring sig
-      const h = Math.min(seen, safe.b - safe.t - m.h - 10 - pad * 2);
-      const top = Math.max(safe.t + pad, Math.min(from, safe.b - m.h - 10 - pad - h));
-      const width = Math.ceil(r.width) + 1;
-      copyEl = el('div', `act-lift ${row.className}`);
-      const inner = bubble.cloneNode(true);
-      inner.querySelectorAll('[id]').forEach((n) => n.removeAttribute('id'));
-      inner.querySelectorAll('iframe, video').forEach((n) => n.remove());
-      inner.style.cssText = `width:${width}px;max-width:none;margin-top:${r.top - from}px`;
-      copyEl.append(inner);
-      copyEl.style.cssText = `left:${r.left - pad}px;top:${top - pad}px;width:${width + pad * 2}px;height:${h + pad * 2}px;padding:${pad}px`;
-      copyEl.classList.toggle('cut-b', h < r.bottom - from - 2);
-      copyEl.classList.toggle('cut-t', r.top < from - 2);
-      document.body.insertBefore(copyEl, node);
-      row.classList.add('lifted');
-      bubble.style.transition = '';
-      const x = user ? r.right - m.w : Math.max(12, r.left - pad);
-      node.style.cssText = `left:${Math.max(12, Math.min(x, view.w - m.w - 12))}px;top:${top + h + pad + 10}px`;
-      origin = user ? '100% 0' : '0 0';
-      move(copyEl, [{ transform: `translateY(${from - top}px) scale(.98)` }, { transform: `translateY(${(from - top) * 0.1}px) scale(1.025)`, offset: 0.65 }, { transform: 'none' }], 320);
-    }
-    node.style.transformOrigin = origin;
+    const up = at.y + m.h > safe.b && at.top - m.h > safe.t;
+    const top = up ? at.top - m.h : Math.min(at.y, safe.b - m.h), left = Math.max(12, Math.min(at.x, view.w - m.w - 12));
+    node.style.cssText = `left:${left}px;top:${top}px`;
+    node.style.transformOrigin = `${at.x - left}px ${up ? '100%' : '0'}`;
     move(veil, [{ opacity: 0 }, { opacity: 1 }], 200);
-    move(node, [{ opacity: 0, transform: 'scale(.86)' }, { opacity: 1, transform: 'none' }], at ? 160 : 260);
+    move(node, [{ opacity: 0, transform: 'scale(.86)' }, { opacity: 1, transform: 'none' }], 160);
     const before = document.activeElement === document.body ? null : document.activeElement;
-    menu = { veil, node, copyEl, row, before, release: window.__mobile?.layer?.(() => closeMenu()) };
+    menu = { veil, node, before, row, release: window.__mobile?.layer?.(() => closeMenu()) };
     veil.addEventListener('pointerdown', (e) => { e.preventDefault(); closeMenu(); });
     veil.addEventListener('contextmenu', (e) => e.preventDefault());
     node.addEventListener('click', (e) => { const b = e.target.closest('[data-do]'); if (b) pickItem(b); });
@@ -629,51 +596,12 @@
     if (to) { e.preventDefault(); to.focus(); } else if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); e.stopPropagation(); closeMenu(); }
   }, true);
 
-  // Langt tryk. Fingeren kan glide videre ned på et punkt og slippe dér.
   const NOT = 'button, a, input, summary, iframe, video, [data-pic], [data-media], .chk, .alt';
   const rowOf = (n) => { const row = n.closest?.('.msg-row'); return row?.__row?.msg && n.closest('.msg-bubble') ? row : null; };
-  let press = null;
-  function letGo() { if (press) { clearTimeout(press.timer); press.row.classList.remove('pressing'); press = null; } }
-  box.addEventListener('touchstart', (e) => {
-    letGo();
-    const row = e.touches.length === 1 && !e.target.closest(NOT) && rowOf(e.target);
-    if (!row) return;
-    const { clientX: x, clientY: y } = e.touches[0];
-    press = { row, x, y };
-    press.timer = setTimeout(() => {
-      row.classList.remove('pressing');
-      press.open = true;
-      box.style.overflow = 'hidden'; // samtalen må ikke rulle under menuen
-      navigator.vibrate?.(8);
-      input.blur();
-      openMenu(row);
-    }, 430);
-    setTimeout(() => { if (press?.row === row && !press.open) row.classList.add('pressing'); }, 130);
-  }, { passive: true });
-  box.addEventListener('touchmove', (e) => {
-    if (!press) return;
-    const { clientX: x, clientY: y } = e.touches[0];
-    const far = Math.hypot(x - press.x, y - press.y) > 10;
-    if (!press.open) { if (far) letGo(); return; }
-    if (far) press.slid = true;
-    const b = press.slid && document.elementFromPoint(x, y)?.closest('.act-menu [data-do]');
-    menu?.node.querySelectorAll('.over').forEach((n) => { if (n !== b) n.classList.remove('over'); });
-    b?.classList.add('over');
-  }, { passive: true });
-  box.addEventListener('scroll', () => { if (!press?.open) letGo(); }, { passive: true });
-  box.addEventListener('touchcancel', letGo, { passive: true });
-  box.addEventListener('touchend', (e) => {
-    const was = press;
-    letGo();
-    if (!was?.open) return;
-    e.preventDefault(); // ellers tæller slippet som et tryk på det, der ligger under
-    const b = menu?.node.querySelector('.over');
-    if (b) pickItem(b);
-  });
   document.addEventListener('contextmenu', (e) => {
     const row = box.contains(e.target) && !e.target.closest(NOT) && rowOf(e.target);
     if (!row) return;
-    if (touch.matches) { e.preventDefault(); return; }
+    if (touch.matches) return; // et langt tryk markerer tekst
     // Har man selv markeret noget, er browserens egen menu den rigtige.
     if (!getSelection().isCollapsed && getSelection().containsNode(e.target, true)) return;
     e.preventDefault();
@@ -684,7 +612,7 @@
   document.addEventListener('click', (e) => {
     const t = e.target.closest?.('[data-act], [data-alt], [data-chk], [data-origin], [data-talk], [data-edit-stop]');
     if (!t) {
-      // Ikonerne under et ældre svar vises ved et tryk på svaret.
+      // Ikonerne under et ældre svar og under ens egen besked vises ved et tryk på den.
       const row = touch.matches && !e.target.closest?.(NOT) && rowOf(e.target);
       if (row && !row.classList.contains('last') && getSelection().isCollapsed) {
         const on = 'acts' in row.dataset;

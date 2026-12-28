@@ -629,15 +629,19 @@
   }
   const note = () => { seen = { top: box.scrollTop, all: box.scrollHeight, view: box.clientHeight }; };
   function toEnd(smooth) { stick = true; if (moving()) settled(); if (smooth) { follow(); return; } box.scrollTop = box.scrollHeight; note(); }
+  // Mens man markerer tekst, må den ikke rykke sig.
+  const picking = () => { const s = getSelection(); return !s.isCollapsed && box.contains(s.anchorNode); };
+  let picked = false;
+  document.addEventListener('selectionchange', () => { const now = picking(); if (picked && !now) follow(); picked = now; });
   function follow() {
-    if (!stick || moving()) return;
+    if (!stick || moving() || picking()) return;
     // Beskeder i kø skal stå stille, så man kan ramme knapperne. Så rykker teksten i stedet en linje ad gangen.
     if (box.querySelector('.queued')) { if (left() >= 1) toEnd(); } else gliding ||= requestAnimationFrame((ts) => glide(ts, ts - 16));
   }
   function glide(ts, before) {
     gliding = 0;
     const over = left();
-    if (!stick || moving() || over < 1) return;
+    if (!stick || moving() || picking() || over < 1) return;
     if (calm.matches || over > box.clientHeight * 2) { toEnd(); return; }
     const top = box.scrollTop;
     box.scrollTop = top + Math.max(1, over * (1 - Math.exp((before - ts) / 90)));
@@ -738,7 +742,7 @@
   const finger = matchMedia('(pointer:coarse)');
   let waking = 0;
   function wake() {
-    if (!finger.matches || waking) return;
+    if (!finger.matches || waking || picking()) return;
     waking = requestAnimationFrame(() => {
       const top = box.scrollTop;
       if (moving() || top < 2) { waking = 0; return; }
