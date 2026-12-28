@@ -168,6 +168,7 @@
     // Det, der ikke bruges hver dag, ligger under Mere. Er man inde på en af siderne, bliver den stående, selv om Mere er foldet sammen.
     const folded = el('div', 'sh-more-box', navItem('skills', 'Skills'), navItem('mcp', 'Værktøjer'), navItem('schedules', 'Planlagt'),
       navItem('terminal', 'Terminal'), navItem('machines', 'Maskiner'), navItem('usage', 'Forbrug'), navItem('history', 'Historik'),
+      btn('sh-row', 'Importér chats', 'ned', () => window.__importer?.open()),
       btn('sh-row', 'Arkiverede', 'arkiv', () => window.__away.open()));
     const guestRow = () => {
       const b = btn('sh-row sh-guest', 'Gæsteadgang', 'accounts', () => window.__gaest?.());
@@ -215,7 +216,7 @@
     sidebar.addEventListener('focusin', setTip);
 
     // Elementer, som de andre filer bruger, men som ikke længere vises
-    const old = el('div', 'hidden', nav('chat'), $('chat-prov-pills'), $('chat-search-input'), $('chat-autosort-btn'), $('chat-new-proj-btn'));
+    const old = el('div', 'hidden', nav('chat'), $('chat-prov-pills'), $('chat-search-input'), $('chat-autosort-btn'), $('chat-new-proj-btn'), $('chat-import-btn'));
 
     const account = el('button', 'sh-account');
     account.type = 'button';
@@ -247,7 +248,11 @@
     crumb.title = 'Flyt til et andet projekt';
     const name = btn('sh-name', '', null, rename);
     name.title = 'Klik for at omdøbe';
-    const title = el('div', 'sh-title', crumb, name);
+    const extBadge = el('a', 'sh-ext-pill');
+    extBadge.target = '_blank';
+    extBadge.rel = 'noopener';
+    extBadge.hidden = true;
+    const title = el('div', 'sh-title', crumb, name, extBadge);
     function rename() {
       const c = st.activeChat;
       if (!c) return;
@@ -279,8 +284,10 @@
     const asRow = (id, label) => { const b = $(id); b.className = 'sh-row'; b.textContent = label; b.removeAttribute('title'); return b; };
     const pinRow = btn('sh-row', 'Fastgør', null, () => window.__pages.pin(st.activeChatId, !live()?.pinned));
     const awayRow = btn('sh-row', 'Arkivér', null, () => window.__away.toggle(live() || st.activeChat));
-    moreMenu.append(btn('sh-row', 'Find i samtalen', null, () => window.__find.open()), pinRow, btn('sh-row', 'Flyt til projekt', null, () => window.__pages.moveMenu(under(moreBtn), st.activeChat)), el('hr', ''),
-      asRow('chat-quota-btn', 'Forbrug lige nu'), asRow('chat-open-term-btn', 'Åbn mappen i terminal'), asRow('chat-export-btn', 'Hent samtalen'), btn('sh-row', 'Loft for samtalen', null, () => window.__loft.open(st.activeChatId)),
+    const origRow = btn('sh-row', 'Åbn original chat', null, () => { const u = (live() || st.activeChat)?.external_url; if (u) window.open(u, '_blank', 'noopener'); });
+    const jsonRow = btn('sh-row', 'Hent som JSON', null, () => window.__importer?.exportJson(st.activeChatId));
+    moreMenu.append(btn('sh-row', 'Find i samtalen', null, () => window.__find.open()), origRow, pinRow, btn('sh-row', 'Flyt til projekt', null, () => window.__pages.moveMenu(under(moreBtn), st.activeChat)), el('hr', ''),
+      asRow('chat-quota-btn', 'Forbrug lige nu'), asRow('chat-open-term-btn', 'Åbn mappen i terminal'), asRow('chat-export-btn', 'Hent samtalen'), jsonRow, btn('sh-row', 'Loft for samtalen', null, () => window.__loft.open(st.activeChatId)),
       el('hr', ''), awayRow, btn('sh-row', 'Slet', null, () => window.__away.remove(live() || st.activeChat)));
     const selects = Object.fromEntries(['project-sel', 'provider', 'model', 'effort', 'ultracode', 'mode', 'cwd'].map((k) => [k, $(`chat-${k}`)]));
     const surfaceSwitch = $('chat-surface');
@@ -373,6 +380,15 @@
       setText(crumb.firstChild, window.__raa(proj?.name) || '');
       setText(awayRow.firstChild, window.__away?.archived(c) ? 'Hent frem fra arkivet' : 'Arkivér');
       setText(pinRow.firstChild, live()?.pinned ? 'Frigør' : 'Fastgør');
+      const extUrl = c?.external_url || '';
+      const extLabel = c?.imported_label || '';
+      origRow.hidden = !extUrl;
+      extBadge.hidden = !extLabel;
+      if (extLabel) {
+        setText(extBadge, extUrl ? `${extLabel} ↗` : extLabel);
+        if (extUrl) extBadge.href = extUrl; else extBadge.removeAttribute('href');
+        extBadge.title = extUrl ? 'Åbn den oprindelige chat i et nyt vindue' : `Hentet fra ${extLabel}`;
+      }
 
       const p = selects['project-sel'], where = st.chatProjects.find((x) => x.id === p.value);
       setText(inProject.firstChild, window.__raa(where?.name) || 'Uden projekt');

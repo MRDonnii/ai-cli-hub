@@ -8,18 +8,25 @@
   const chips = el('div', 'u-chips'), listBox = el('div', '');
   chips.setAttribute('role', 'group');
   chips.setAttribute('aria-label', 'Vis samtaler fra');
+  const importBtn = ui.button('Importér chats eller eksportfil', () => window.__importer?.open(), { cls: 'full', icon: 'plus' });
   const more = ui.button('Læg de 20 nyeste ind i hubben', async () => {
     const r = await api('/api/history/import-recent', { source, limit: 20 });
     ui.toast(`${r.imported} ${r.imported === 1 ? 'samtale er' : 'samtaler er'} lagt ind.${r.skipped ? ` ${r.skipped} var her i forvejen.` : ''}`);
     const { chats = [] } = await api('/api/chats');
     if ($('nav-chat-count')) $('nav-chat-count').textContent = chats.length;
   }, { cls: 'full' });
-  $('history-box').append(ui.search('Søg i alle samtaler', (q) => { find = q; load().catch(failed); }), chips, listBox, more);
+  $('history-box').append(ui.search('Søg i alle samtaler', (q) => { find = q; load().catch(failed); }), chips, importBtn, listBox, more);
   listBox.append(ui.loading());
 
-  async function resume(uid) {
-    const { chat } = await api('/api/history/import', { uid });
-    if (window.__mobile) return window.__mobile.openChat(chat.id);
+  async function resume(it) {
+    if (it.chat_id) {
+      if (window.__mobile && ui.phone.matches) return window.__mobile.openChat(it.chat_id);
+      document.querySelector('.nav-item[data-view="chat"]').click();
+      setTimeout(() => window.__openChat(it.chat_id), 80);
+      return;
+    }
+    const { chat } = await api('/api/history/import', { uid: it.uid });
+    if (window.__mobile && ui.phone.matches) return window.__mobile.openChat(chat.id);
     document.querySelector('.nav-item[data-view="chat"]').click();
     setTimeout(() => window.__openChat(chat.id), 80);
   }
@@ -52,7 +59,7 @@
       items.forEach((it) => days.set(dayName(it), [...(days.get(dayName(it)) || []), it]));
       return [...days].map(([name, list]) => group(name, list.map((it) => row({
         color: it.color, title: window.__raa(it.title), sub: [ui.shortAgent(it.provider_label), ui.folderName(it.cwd)].filter(Boolean).join(' · '),
-        value: whenShort(it.updated_at), arrow: false, run: () => resume(it.uid),
+        value: whenShort(it.updated_at), arrow: false, run: () => resume(it),
       }))));
     });
   }
@@ -72,7 +79,7 @@
     paint();
   }
   const failed = (e) => { ui.draw(listBox, `fejl${e.message}`, () => ui.note(e.message, 'bad')); };
-  ui.head('history', () => ({ actions: [ui.round('Hent igen', 'refresh', () => load(true))] }));
+  ui.head('history', () => ({ actions: [ui.round('Importér chats', 'plus', () => window.__importer?.open()), ui.round('Hent igen', 'refresh', () => load(true))] }));
   ui.onView('history', () => load().catch(failed));
   window.addEventListener('aihub-login', () => load().catch(() => {}));
 })();

@@ -94,7 +94,7 @@ EXCLUDED_TOP: frozenset[str] = frozenset({
     "hukommelse.json",
     "usage_last.json",
 })
-EXCLUDED_PREFIXES = ("gemini-chat", "gaest-codex", ".ts-", ".agent-bevis")
+EXCLUDED_PREFIXES = ("gemini-chat", "gaest-codex", "remote_cli", ".ts-", ".agent-bevis")
 EXCLUDED_SUFFIXES = (".lock", ".tmp", ".ny", ".kladde", ".pid", ".sock", ".broken", ".bak", ".tgz")
 
 # Udtrykkelig liste over filer og mapper med adgangskoder, nøgler og logins.
@@ -121,6 +121,7 @@ KNOWN_FILES: frozenset[str] = frozenset({
     "display.json",
     "links.json",
     "browser-log.json",
+    "import_status.json",
     "hub-addresses.json",
     "welcome.json",
     "skills.json",

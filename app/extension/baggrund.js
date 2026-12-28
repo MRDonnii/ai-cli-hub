@@ -7,8 +7,11 @@ const VERSION = MANIFEST.version;
 // Udvidelsen fra Chrome- eller Edge-butikken opdaterer sig selv, så den må ikke bede brugeren hente en zip fra hubben
 const FROM_STORE = Boolean(MANIFEST.update_url);
 const panels = new Set();
-let link = null, always = [], wants = null, free = false, socket = null, online = false, latest = '', tries = 0, again = 0;
+const SYNC_SITES = ['https://claude.ai', 'https://chatgpt.com', 'https://chat.openai.com', 'https://gemini.google.com'];
+const SYNC_ORIGINS = SYNC_SITES.map(patternOf);
+let link = null, always = [], wants = null, free = false, chatSync = null, lastChatSync = null, socket = null, online = false, latest = '', tries = 0, again = 0;
 let control = null, ask = null, card = null, last = ''; // last: hvorfor styringen sluttede
+const lastRecentByHost = new Map();
 
 const hubs = () => [link?.hub, ...(link?.hubs || [])]; // alle de adresser, hubben selv er åbnet på
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -16,14 +19,14 @@ const ready = (async () => {
   // Sider, udvidelsen er lagt ind i, må ikke kunne læse nøglen
   await chrome.storage.local.setAccessLevel?.({ accessLevel: 'TRUSTED_CONTEXTS' });
   await loadRules();
-  ({ link = null, always = [], wants = null } = await chrome.storage.local.get(['link', 'always', 'wants']));
+  ({ link = null, always = [], wants = null, chatSync = null, lastChatSync = null } = await chrome.storage.local.get(['link', 'always', 'wants', 'chatSync', 'lastChatSync']));
   await lookup();
 })();
 let panelQueue = ready;
 
 // --- Panelet ---
 const shape = () => ({
-  type: 'state', linked: !!link, online, name: link?.name || '', hub: link?.hub || '', hubs: hubs(), always, wants, free, ask, card: card && { ...card, done: undefined }, last, missing,
+  type: 'state', linked: !!link, online, name: link?.name || '', hub: link?.hub || '', hubs: hubs(), always, wants, free, chatSync, lastChatSync, ask, card: card && { ...card, done: undefined }, last, missing,
   store: FROM_STORE, update: !FROM_STORE && newer(latest, VERSION) ? latest : '', version: VERSION,
   control: control && { chat: control.chat, title: control.title, tab: control.current, paused: control.paused, tabs: [...control.tabs.keys()], since: control.since },
 });
@@ -64,6 +67,8 @@ async function fromPanel(m) {
   else if (m.type === 'card' && card?.id === m.id) card.done(m.answer);
   else if (m.type === 'show' && control?.current) { const t = await chrome.tabs.update(control.current, { active: true }); chrome.windows.update(t.windowId, { focused: true }); }
   else if (m.type === 'forget-site') { always = always.filter((s) => s !== m.site); await chrome.storage.local.set({ always }); await giveBack([m.site]); }
+  else if (m.type === 'chat-sync-toggle') await setChatSync(m.on);
+  else if (m.type === 'chat-sync-now') await syncChatsNow(m.tabId || null, !m.manual);
   else if (m.type === 'seen') last = '';
   else if (m.type === 'regained') await lookup();
   paint();
@@ -138,8 +143,10 @@ async function forget(tell = true) {
   const all = free;
   wants = null;
   free = false;
-  await chrome.storage.local.remove(['link', 'chat', 'always', 'wants']);
-  await giveBack([...sites, was?.hub].filter(Boolean), all);
+  chatSync = null;
+  lastChatSync = null;
+  await chrome.storage.local.remove(['link', 'chat', 'always', 'wants', 'chatSync', 'lastChatSync']);
+  await giveBack([...sites, ...SYNC_SITES, was?.hub].filter(Boolean), all);
   if (tell && was) await fetch(`${was.hub}/api/browser/me`, { method: 'DELETE', credentials: 'omit', headers: { Authorization: `Bearer ${was.key}` } }).catch(() => {});
   const s = socket;
   socket = null;
@@ -187,7 +194,7 @@ async function end(why, tell = true, keep = '') {
 // Tilladelser, der kun gjaldt nu, gives tilbage til browseren. Hubbens egen og de faste bliver.
 async function giveBack(sites, wide = false) {
   if (free) return; // der er givet lov til alle sider én gang for alle
-  const kept = new Set([link?.hub, ...always].filter(Boolean).map(patternOf));
+  const kept = new Set([link?.hub, ...always, ...(chatSync ? SYNC_SITES : [])].filter(Boolean).map(patternOf));
   const origins = [...new Set(sites.map(patternOf))].filter((p) => !kept.has(p));
   if (wide) origins.push('<all_urls>'); // tager også de faste med sig. Panelet henter dem igen ved næste klik, uden at browseren spørger
   if (origins.length) await chrome.permissions.remove({ origins }).catch(() => {});
@@ -195,7 +202,7 @@ async function giveBack(sites, wide = false) {
 }
 let missing = [];
 async function lookup() {
-  const wanted = [...new Set([link?.hub, ...always].filter(Boolean).map(patternOf))];
+  const wanted = [...new Set([link?.hub, ...always, ...(chatSync ? SYNC_SITES : [])].filter(Boolean).map(patternOf))];
   missing = [];
   const all = await chrome.permissions.contains({ origins: ['<all_urls>'] });
   // Har brugeren fjernet adgangen i browserens egne indstillinger, gælder »Spørg ikke mere« ikke længere. Ellers kom det igen af sig selv ved det næste ja til billeder.
@@ -284,6 +291,90 @@ chrome.tabs.onUpdated.addListener((id, change) => {
 });
 let switches = 0;
 chrome.tabs.onActivated.addListener(() => { switches++; });
+
+// --- Automatisk og manuel synk af chats fra Claude, ChatGPT og Gemini ---
+const isSyncSite = (url) => { const s = siteOf(url); return SYNC_SITES.includes(s) ? s : ''; };
+
+async function sendSyncedChats(chats, auto = true) {
+  if (!link || !chats?.length) return null;
+  try {
+    const r = await fetch(`${link.hub}/api/browser/sync-chats`, {
+      method: 'POST', credentials: 'omit',
+      headers: { Authorization: `Bearer ${link.key}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chats, auto }),
+    });
+    if (!r.ok) return null;
+    const d = await r.json();
+    if (d.imported || d.updated || !auto) {
+      const first = d.chats?.[0];
+      lastChatSync = { at: Math.floor(Date.now() / 1000), imported: d.imported || 0, updated: d.updated || 0, title: first?.title || lastChatSync?.title || '', chatId: first?.chat_id || '' };
+      await chrome.storage.local.set({ lastChatSync });
+      paint();
+    }
+    return d;
+  } catch { return null; }
+}
+
+async function fetchKnownTimestamps() {
+  if (!link) return {};
+  try {
+    const r = await fetch(`${link.hub}/api/browser/sync-status`, { credentials: 'omit', headers: { Authorization: `Bearer ${link.key}` } });
+    if (!r.ok) return {};
+    return (await r.json()).known || {};
+  } catch { return {}; }
+}
+
+async function injectAndCollect(tabId, mode = 'active', known = {}) {
+  try {
+    await chrome.scripting.executeScript({ target: { tabId }, files: ['chat_sync.js'] });
+    const [{ result }] = await chrome.scripting.executeScript({ target: { tabId }, func: (opts) => globalThis.__aihubChatSync?.(opts), args: [{ mode, known }] });
+    return result?.chats || [];
+  } catch { return []; }
+}
+
+async function setChatSync(on) {
+  chatSync = on === null ? null : Boolean(on);
+  await chrome.storage.local.set({ chatSync });
+  if (!chatSync) await giveBack(SYNC_SITES);
+  await lookup();
+  if (chatSync) await syncChatsNow(null, true);
+  paint();
+}
+
+async function syncChatsNow(onlyTabId = null, auto = true) {
+  await ready;
+  if (!link) return;
+  const known = await fetchKnownTimestamps();
+  const tabs = onlyTabId ? [await chrome.tabs.get(onlyTabId).catch(() => null)].filter(Boolean) : await chrome.tabs.query({});
+  const collected = [];
+  for (const t of tabs) {
+    const site = isSyncSite(t.url);
+    if (!site) continue;
+    if (!await chrome.permissions.contains({ origins: [patternOf(site)] })) continue;
+    const found = await injectAndCollect(t.id, onlyTabId ? 'active' : 'recent', known);
+    collected.push(...found);
+  }
+  if (collected.length) await sendSyncedChats(collected, auto);
+}
+
+chrome.runtime.onMessage.addListener((m, sender) => {
+  if (sender.id !== chrome.runtime.id || m?.type !== 'aihub_sync_chats') return;
+  ready.then(() => { if (chatSync && link && Array.isArray(m.chats)) sendSyncedChats(m.chats, m.auto !== false); });
+});
+
+chrome.tabs.onUpdated.addListener((id, change, tab) => {
+  if (change.status !== 'complete') return;
+  ready.then(async () => {
+    if (!chatSync || !link) return;
+    const site = isSyncSite(tab?.url);
+    if (!site || !await chrome.permissions.contains({ origins: [patternOf(site)] })) return;
+    const prev = lastRecentByHost.get(site) || 0, runRecent = Date.now() - prev > 4 * 60 * 1000;
+    if (runRecent) lastRecentByHost.set(site, Date.now());
+    const known = runRecent ? await fetchKnownTimestamps() : {};
+    const found = await injectAndCollect(id, runRecent ? 'recent' : 'active', known);
+    if (found.length) await sendSyncedChats(found, true);
+  });
+});
 
 function fromPage(port) {
   const id = port.sender.tab?.id;

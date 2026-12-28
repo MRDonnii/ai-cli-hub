@@ -1436,6 +1436,89 @@ async def api_history_import_recent(body: HistoryBulkBody, _user: str = Depends(
     return await asyncio.to_thread(import_recent_bulk, body.source, max(1, min(50, body.limit)))
 
 
+# --- Import & Eksport af eksterne chats (Claude, ChatGPT, Gemini, Markdown & andre maskiner) ---
+
+class PasteImportBody(BaseModel):
+    text: str
+    title: str = ""
+    project_id: str = ""
+
+
+@app.get("/api/import/status")
+async def api_import_status(_user: str = Depends(health._only_owner)):
+    from app import chat_import, machine_sync
+
+    st = await asyncio.to_thread(chat_import.get_status)
+    machines = await asyncio.to_thread(machine_sync.eligible_machines)
+    return {**st, "eligible_machines": machines}
+
+
+@app.post("/api/import/preview")
+async def api_import_preview(file: UploadFile = File(...), _user: str = Depends(health._only_owner)):
+    from app import chat_import
+
+    raw = await file.read()
+    if len(raw) > 200 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Filen er for stor (højst 200 MB)")
+    try:
+        return await asyncio.to_thread(chat_import.preview_export, file.filename or "export.json", raw)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Kunne ikke læse filen: {exc}")
+
+
+@app.post("/api/import/upload")
+async def api_import_upload(
+    file: UploadFile = File(...),
+    limit: int = Form(300),
+    query: str = Form(""),
+    project_id: str = Form(""),
+    _user: str = Depends(health._only_owner),
+):
+    from app import chat_import
+
+    raw = await file.read()
+    if len(raw) > 200 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Filen er for stor (højst 200 MB)")
+    try:
+        return await asyncio.to_thread(chat_import.import_export, file.filename or "export.json", raw, limit, query, project_id)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Importen mislykkedes: {exc}")
+
+
+@app.post("/api/import/text")
+async def api_import_text(body: PasteImportBody, _user: str = Depends(health._only_owner)):
+    from app import chat_import
+
+    try:
+        return await asyncio.to_thread(chat_import.import_pasted_text, body.text, body.title, body.project_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/import/sync-machines")
+async def api_import_sync_machines(_user: str = Depends(health._only_owner)):
+    from app import machine_sync
+
+    synced = await asyncio.to_thread(machine_sync.sync_all_machines, True)
+    auto = await asyncio.to_thread(auto_sync_latest_to_chats, 300, True)
+    return {**synced, **auto}
+
+
+@app.get("/api/chats/{chat_id}/export")
+async def api_chat_export(chat_id: str, fmt: str = "md", _user: str = Depends(health._only_owner)):
+    from app import chat_import
+
+    chat = await asyncio.to_thread(load_chat, chat_id)
+    if not chat:
+        raise HTTPException(status_code=404, detail="Samtalen findes ikke")
+    safe_name = re.sub(r"[^A-Za-z0-9._-]+", "-", str(chat.get("title") or "samtale").strip()).strip("-")[:60] or "samtale"
+    if fmt == "json":
+        payload = json.dumps(chat, indent=2, ensure_ascii=False).encode("utf-8")
+        return Response(payload, media_type="application/json; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{safe_name}.json"'})
+    md = await asyncio.to_thread(chat_import.export_chat_markdown, chat)
+    return Response(md.encode("utf-8"), media_type="text/markdown; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{safe_name}.md"'})
+
+
 # --- Desktop App Downloads (macOS & Windows) ---
 
 @app.get("/download/{platform_name}", include_in_schema=False)

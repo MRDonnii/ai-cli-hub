@@ -338,7 +338,14 @@ window.__ui = (() => {
   // Navnet på den, der svarer: fra kataloget, når det er hentet
   function agentName(id) {
     const p = (window.__chatState?.catalog?.providers || []).find((x) => x.id === id);
-    return shortAgent(p?.name || { 'claude-primary': 'Claude', codex: 'ChatGPT', agy: 'Gemini' }[id] || id);
+    const webNames = {
+      'claude-web': 'Claude Chat',
+      'chatgpt-web': 'ChatGPT (web)',
+      'gemini-web': 'Gemini Chat',
+      'other-web': 'Web Chat',
+      markdown: 'Importeret chat',
+    };
+    return shortAgent(p?.name || webNames[id] || { 'claude-primary': 'Claude', codex: 'ChatGPT', agy: 'Gemini' }[id] || id);
   }
   const agents = () => {
     const found = (window.__chatState?.catalog?.providers || []).filter((p) => p.id !== 'auto' && !p.hidden && p.connected !== false).map((p) => [p.id, shortAgent(p.name)]);

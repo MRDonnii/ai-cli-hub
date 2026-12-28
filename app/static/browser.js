@@ -22,7 +22,7 @@
     };
     ui.draw(box, d, () => [
       ...(d.waiting.length ? [group('Vil gerne forbindes', d.waiting.map((w) => row({ dot: 'ask', title: window.__raa(w.name), sub: `Tallet er ${w.code}`, value: 'Svar', run: () => answer(w) })))] : []),
-      group('', [...d.browsers.map(line), row({ icon: 'save', title: 'Hent udvidelsen', sub: 'Til Chrome, Edge og Brave på computeren', href: '/api/browsers/extension.zip' }), row({ icon: 'info', title: 'Sådan lægger du den ind', run: guide })],
+      group('', [...d.browsers.map(line), row({ icon: 'save', title: 'Hent udvidelsen', sub: 'Til Chrome, Edge og Brave på computeren (inkl. automatisk chat-synk)', href: '/api/browsers/extension.zip' }), row({ icon: 'plus', title: 'Importér eksportfil fra Claude, ChatGPT eller Gemini', sub: 'ZIP, JSON, HTML eller kopieret tekst', run: () => window.__importer?.open() }), row({ icon: 'info', title: 'Sådan lægger du den ind', run: guide })],
         'Med udvidelsen har du dine samtaler ved siden af den side, du er på. En agent kan først se eller styre browseren, når du siger ja i selve browseren.'),
       about('Hvad agenten må', 'Agenten spørger i browseren ved nye sider, og før den sender, sletter eller køber noget. Har du valgt »Spørg ikke mere«, spørger den kun før et endeligt køb eller en betaling, f.eks. når knappen hedder Køb nu, Betal eller Gennemfør ordre. Alt andet gør den selv.'),
       about('Altid spærret', 'Banker, MitID, Digital Post, skat, borger.dk, sundhed.dk, virk.dk, pension, forsikring, betalingstjenester, kryptobørser, adgangskodeprogrammer og hubben selv. Adgangskoder, engangskoder og kortnumre kan agenten hverken læse eller udfylde.'),

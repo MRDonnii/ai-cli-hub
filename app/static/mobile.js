@@ -640,7 +640,9 @@
         agent && { icon: 'file', text: 'Filer og ændringer', run: () => $('chat-git-toggle').click() },
         agent && { icon: 'terminal', text: 'Åbn i terminal', run: () => $('chat-open-term-btn').click() },
         { icon: 'meter', text: 'Forbrug lige nu', run: () => window.__forbrug.open() },
+        c?.external_url && { icon: 'globe', text: 'Åbn original chat', run: () => window.open(c.external_url, '_blank', 'noopener') },
         { icon: 'save', text: 'Hent samtalen', run: () => window.__away.save(c.id) },
+        { icon: 'file', text: 'Hent som JSON', run: () => window.__importer?.exportJson(c.id) },
         { icon: 'meter', text: 'Loft for samtalen', run: () => window.__loft.open(c.id) },
         '-',
         archiveItem(c),
@@ -662,7 +664,8 @@
     const agent = !root.classList.contains('chat-surface');
     const more = [
       { icon: 'back', text: 'Tilbage', keep: true, run: () => me.fill(first) }, '-',
-{ icon: 'meter', text: 'Forbrug lige nu', run: () => window.__forbrug.open() },
+      { icon: 'save', text: 'Importér chats', run: () => window.__importer?.open() },
+      { icon: 'meter', text: 'Forbrug lige nu', run: () => window.__forbrug.open() },
       agent && { icon: 'team', text: 'Flere agenter på opgaven', run: () => window.__raad.openTeam() },
     ];
     const first = [

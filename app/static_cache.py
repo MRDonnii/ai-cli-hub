@@ -47,6 +47,7 @@ BUNDLE_CSS = (
     "welcome.css",
     "find.css",
     "nyt.css",
+    "importer.css",
 )
 BUNDLE_JS = (
     "poller.js",
@@ -96,6 +97,7 @@ BUNDLE_JS = (
     "browser.js",
     "backup.js",
     "nyt.js",
+    "importer.js",
 )
 
 _STATIC_URL_RE = re.compile(r'(/static/[^"\'\s?)]+)(?:\?v=[^"\'\s)]+)?')

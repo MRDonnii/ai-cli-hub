@@ -165,9 +165,18 @@ function choice(title, words, yes, no) {
 // Præcis hvad »Spørg ikke mere« betyder. Listen over sider ligger i spaerret.json, og ordene for et køb i side.js.
 const STILL = 'Den spørger stadig før hvert endeligt køb og hver betaling, f.eks. når knappen hedder Køb nu, Betal eller Gennemfør ordre.';
 const CLOSED = 'Helt spærret er banker, MitID, Digital Post, skat, borger.dk, sundhed.dk, virk.dk, pension, forsikring, betalingstjenester, kryptobørser og adgangskodeprogrammer. Adgangskoder, engangskoder og kortnumre kan den hverken læse eller udfylde.';
+const SYNC_ORIGINS = ['https://claude.ai/*', 'https://chatgpt.com/*', 'https://chat.openai.com/*', 'https://gemini.google.com/*'];
+const isChatWebTab = (u) => /^https:\/\/(claude\.ai|chatgpt\.com|chat\.openai\.com|gemini\.google\.com)\//.test(u || '');
+const enableChatSync = async () => {
+  if (!await chrome.permissions.request({ origins: SYNC_ORIGINS })) { note('Browseren fik ikke lov til at læse chatsiderne. Prøv igen.', true); return false; }
+  tell({ type: 'chat-sync-toggle', on: true });
+  note('Automatisk chat-synk er slået til.');
+  return true;
+};
 let shown = '', first = false;
 function cards() {
-  const out = [], a = S.ask, c = S.card, key = JSON.stringify([first, a, c, S.free, S.last, S.linked, S.update, view, a ? [tab?.id, tab?.url] : 0, live?.asks?.map((x) => x.id)]);
+  const onChatSite = isChatWebTab(tab?.url);
+  const out = [], a = S.ask, c = S.card, key = JSON.stringify([first, a, c, S.free, S.chatSync, S.lastChatSync?.at, onChatSite ? tab?.url : '', S.last, S.linked, S.update, view, a ? [tab?.id, tab?.url] : 0, live?.asks?.map((x) => x.id)]);
   if (key === shown) return;
   shown = key;
   const answer = (ok, t) => tell({ type: 'answer', ask: a.id, ok, tab: t, window: myWindow });
@@ -183,6 +192,23 @@ function cards() {
       else out.push(cardBox('Må agenten tage billeder af siden?', 'Browseren kalder det adgang til alle sider, men agenten får kun billeder af de sider, du har sagt ja til. Tilladelsen gives tilbage, når agenten er færdig.', button('Ja', async () => { if (await chrome.permissions.request({ origins: ['<all_urls>'] })) reply('yes'); }, 'btn lead'), button('Nej', () => reply('no'))));
     }
     if (live?.asks?.length && view === 'chat') out.push(...live.asks.map(agentAsk));
+    if (S.chatSync == null && view === 'list' && !a && !c) {
+      const box = cardBox('Hent dine chats ind i hubben automatisk?', 'Udvidelsen kan hente dine chats fra Claude, ChatGPT og Gemini — også dem, du har startet på telefonen — så alt er samlet ét sted.',
+        button('Slå til', enableChatSync, 'btn lead'), button('Ikke nu', () => tell({ type: 'chat-sync-toggle', on: false })));
+      box.classList.add('soft');
+      out.push(box);
+    } else if (onChatSite && view === 'list' && !a && !c) {
+      const box = cardBox('Hent denne chat ind i hubben', S.chatSync ? 'Automatisk synk er slået til. Tryk her for at hente og åbne chatten med det samme.' : 'Hent samtalen fra denne fane ind i AI CLI Hub, så du kan søge i den og fortsætte den dér.',
+        button('Hent og åbn nu', async () => {
+          const site = siteOf(tab.url);
+          if (!await allow(site)) { note(`Browseren fik ikke lov til at læse ${hostOf(site)}.`, true); return; }
+          note('Henter chatten ind i hubben …');
+          tell({ type: 'chat-sync-now', tabId: tab.id, manual: true });
+          setTimeout(async () => { await loadList(); const cid = S.lastChatSync?.chatId; if (cid) openChat(cid); note('Chatten er hentet ind.'); }, 1400);
+        }, 'btn lead'));
+      box.classList.add('soft');
+      out.push(box);
+    }
     if (S.last && !S.control && !a) { const box = cardBox('Agenten styrer ikke browseren mere', S.last, button('OK', () => tell({ type: 'seen' }))); box.classList.add('soft'); out.push(box); }
     if (S.update && view === 'list') { const box = cardBox('Der er en nyere udgave af udvidelsen', 'Hent den på hubben, og læg den oven i den mappe, du brugte første gang. Tryk så på Genindlæs.', button('Hent den', () => chrome.tabs.create({ url: `${link.hub}/?vis=browser` }), 'btn lead'), button('Genindlæs', () => chrome.runtime.reload())); box.classList.add('soft'); out.push(box); }
   }
@@ -648,7 +674,14 @@ function settings() {
     button(S.free ? 'Slå fra' : 'Slå til', async () => { if (S.free) tell({ type: 'free', on: false }); else if (!await always()) note('Browseren fik ikke lov. Prøv igen.', true); setTimeout(() => { if (view === 'settings') settings(); }, 400); }, S.free ? 'btn small' : 'btn small lead'));
   let sure = false;
   const off = button('Kobl browseren fra', () => { if (!sure) { sure = true; off.textContent = 'Tryk igen for at koble fra'; return; } tell({ type: 'unlink' }); }, 'btn full');
+  const syncSub = S.chatSync
+    ? (S.lastChatSync?.at ? `Slået til · sidst hentet ${ago(S.lastChatSync.at)}${S.lastChatSync.title ? ` (${S.lastChatSync.title})` : ''}` : 'Slået til · henter fra åbne Claude-, ChatGPT- og Gemini-faner')
+    : 'Slået fra';
+  const syncRow = line('Automatisk chat-synk', syncSub,
+    button(S.chatSync ? 'Slå fra' : 'Slå til', async () => { if (S.chatSync) tell({ type: 'chat-sync-toggle', on: false }); else await enableChatSync(); setTimeout(() => { if (view === 'settings') settings(); }, 400); }, S.chatSync ? 'btn small' : 'btn small lead'));
+  const syncNowBtn = S.chatSync && button('Hent nyeste chats fra åbne faner nu', () => { note('Synkroniserer åbne chatsider …'); tell({ type: 'chat-sync-now' }); setTimeout(() => { if (view === 'settings') settings(); note('Synkronisering gennemført.'); }, 1600); }, 'btn full');
   main.replaceChildren(el('h2', '', 'Hubben'), line(S.name, S.hub), button('Åbn hubben', () => chrome.tabs.create({ url: S.hub }), 'btn full'),
+    el('h2', '', 'Chats fra Claude, ChatGPT og Gemini'), syncRow, ...(syncNowBtn ? [syncNowBtn] : []),
     el('h2', '', 'Agenten i browseren'), ask, el('p', 'hint', `${S.free ? `Agenten bruger alle andre sider uden at spørge. ${STILL} ` : ''}${CLOSED}`),
     button([el('span', 't', el('b', '', 'Det har agenten gjort'), el('small', '', 'Tid, side og handling'))], showLog, 'row'), ...(S.free ? [] : [el('h2', '', 'Sider, agenten altid må bruge')]), ...(S.free ? [] : sites.length ? sites : [el('p', '', 'Ingen endnu. Du kan vælge det, når agenten spørger om en side.')]),
     el('h2', '', 'Udvidelsen'), line(`Version ${S.version}`, S.store ? 'Opdateres gennem browserens butik' : S.update ? `Version ${S.update} er klar på hubben` : 'Den nyeste'), off);

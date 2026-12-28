@@ -57,6 +57,12 @@ def _source_dirs_stamp() -> tuple[Any, ...]:
     add(sources.CLAUDE_RC_DIR)
     add(sources.AGY_PROJECTS_DIR)
     add(sources.DATA_DIR / "logs")
+    remote_root = Path(os.environ.get("AI_HUB_DATA_DIR", str(sources.DATA_DIR))) / "remote_cli"
+    add(remote_root)
+    if remote_root.is_dir():
+        for sub in sorted(remote_root.iterdir()):
+            if sub.is_dir():
+                add(sub / "_machine.json")
     for acc in accounts.everyone():
         pid = acc["id"]
         base = accounts.home(pid)
@@ -397,6 +403,32 @@ def get_history_index(force_refresh: bool = False) -> list[dict[str, Any]]:
         else:
             all_items.extend(_scan_agy_conversations(pid, base / "antigravity-cli", label, accounts.color(pid)))
 
+    # Samtaler hentet fra brugerens andre SSH-maskiner (remote_cli/<maskin-id>/...)
+    from app import machine_sync
+    primary_claude = _primary_claude_id()
+    primary_codex = (accounts.ids("codex") or ["codex"])[0]
+    primary_agy = (accounts.ids("agy") or ["agy"])[0]
+    for rem in machine_sync.list_synced_dirs():
+        mid, mname, mroot = rem["id"], rem["name"], rem["path"]
+        for sub in sorted(mroot.iterdir()):
+            if not sub.is_dir():
+                continue
+            if sub.name.startswith(".claude"):
+                for it in _scan_claude_dir(sub, primary_claude, f"Claude ({mname})", accounts.color(primary_claude), max_files=150):
+                    it["uid"] = f"{primary_claude}:remote-{mid}-{it['external_id']}"
+                    it["remote_machine"] = mname
+                    all_items.append(it)
+            elif sub.name.startswith(".codex"):
+                for it in _scan_codex_dir(sub, primary_codex, f"ChatGPT ({mname})", accounts.color(primary_codex), max_files=100):
+                    it["uid"] = f"{primary_codex}:remote-{mid}-{it['external_id']}"
+                    it["remote_machine"] = mname
+                    all_items.append(it)
+            elif sub.name == ".gemini":
+                for it in _scan_agy_conversations(primary_agy, sub / "antigravity-cli", f"Gemini ({mname})", accounts.color(primary_agy)):
+                    it["uid"] = f"{primary_agy}:remote-{mid}-{it['external_id']}"
+                    it["remote_machine"] = mname
+                    all_items.append(it)
+
     projects = sources.source_projects()
     for it in all_items:
         if "project_key" not in it:
@@ -418,9 +450,39 @@ def _throwaway(cwd: str) -> bool:
 
 
 def query_history(source: str = "all", q: str = "", limit: int = 80, refresh: bool = False) -> dict[str, Any]:
+    from app import chat_import
+    from app.chat_manager import _list_rows
+
     # Det, brugeren har slettet, står under "Slettet for nylig" og skal ikke også stå her.
     gone = {uid for m in _chat_metas() if m["deleted"] for uid in m["uids"]} | set(sources.hidden()["uids"])
     items = [it for it in get_history_index(force_refresh=refresh) if it.get("visible", True) and it["uid"] not in gone and not _throwaway(it["cwd"])]
+
+    # Tag også importerede web-/app-chats (Claude Chat, ChatGPT, Gemini Chat, Markdown) med i den samlede oversigt
+    seen_uids = {it["uid"] for it in items}
+    for row in _list_rows():
+        if row.get("deleted") or not row.get("imported_web"):
+            continue
+        uid = str(row.get("imported_uid") or f"ext:web:{row['id']}")
+        if uid in gone or uid in seen_uids:
+            continue
+        seen_uids.add(uid)
+        src = str(row.get("imported_source") or "other-web")
+        items.append({
+            "uid": uid,
+            "chat_id": row["id"],
+            "provider": src,
+            "provider_label": str(row.get("imported_label") or chat_import.SOURCE_LABELS.get(src, "Web Chat")),
+            "color": str(row.get("imported_color") or chat_import.SOURCE_COLORS.get(src, "#94a3b8")),
+            "external_id": uid.rsplit(":", 1)[-1],
+            "title": str(row.get("title") or "Samtale"),
+            "preview": str(row.get("preview") or ""),
+            "cwd": "",
+            "updated_at": int(row.get("updated_at") or 0),
+            "visible": True,
+            "auto_import": False,
+        })
+    items.sort(key=lambda x: int(x.get("updated_at") or 0), reverse=True)
+
     counts: dict[str, int] = {
         "all": len(items),
     }
@@ -1030,9 +1092,10 @@ async def _history_sync_loop() -> None:
     while True:
         try:
             if handover.is_active():
-                await asyncio.to_thread(auto_sync_latest_to_chats)
-                from app import putaway
+                from app import machine_sync, putaway
 
+                await asyncio.to_thread(machine_sync.sync_all_machines, False)
+                await asyncio.to_thread(auto_sync_latest_to_chats)
                 await asyncio.to_thread(putaway.purge)
             said = ""
         except Exception as exc:
@@ -1112,8 +1175,9 @@ def _import_item(item: dict[str, Any], project_id: str, auto: bool = False) -> d
         "project_id": project_id,
         "created_at": item["updated_at"],
         "updated_at": int(messages[-1].get("created_at") or item["updated_at"]),
-        "last_provider": item["provider"],
-        "provider_sessions": {item["provider"]: item["external_id"]},
+        "last_provider": f"remote:{item['remote_machine']}" if item.get("remote_machine") else item["provider"],
+        "provider_sessions": {} if item.get("remote_machine") else {item["provider"]: item["external_id"]},
+        **({"imported_label": item["provider_label"], "imported_color": item.get("color", "")} if item.get("remote_machine") else {}),
         "messages": messages,
     }
     with CHAT_LOCK:

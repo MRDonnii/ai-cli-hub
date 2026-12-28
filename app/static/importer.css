@@ -1,0 +1,137 @@
+/* Import & synkronisering af chats fra Claude, ChatGPT, Gemini og andre maskiner */
+.imp-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  flex: 0 0 auto;
+}
+.imp-drop {
+  flex: 0 0 auto;
+  border: 1.5px dashed var(--border, rgba(128, 128, 128, 0.35));
+  border-radius: 14px;
+  padding: 20px 16px;
+  text-align: center;
+  cursor: pointer;
+  background: var(--surface-2, rgba(128, 128, 128, 0.05));
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+.imp-drop:hover,
+.imp-drop.over {
+  border-color: var(--accent, #d97757);
+  background: rgba(217, 119, 87, 0.08);
+}
+.imp-drop strong {
+  display: block;
+  font-size: 14.5px;
+  margin-bottom: 4px;
+}
+.imp-drop span {
+  display: block;
+  font-size: 12.5px;
+  color: var(--muted, #888);
+}
+.imp-preview {
+  flex: 0 0 auto;
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.22));
+  border-radius: 12px;
+  padding: 12px 14px;
+  background: var(--surface-2, rgba(128, 128, 128, 0.04));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.imp-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+.imp-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  background: rgba(128, 128, 128, 0.12);
+}
+.imp-badge i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.imp-samples {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 190px;
+  overflow-y: auto;
+  flex: 0 0 auto;
+  padding-right: 4px;
+}
+.imp-sample {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+  padding: 4px 0;
+  border-bottom: 1px solid rgba(128, 128, 128, 0.1);
+}
+.imp-sample:last-child {
+  border-bottom: 0;
+}
+.imp-sample-t {
+  min-width: 0;
+  overflow-x: clip;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.imp-sample-m {
+  flex: 0 0 auto;
+  color: var(--muted, #888);
+  font-size: 11.5px;
+}
+.imp-grid {
+  display: grid;
+  grid-template-columns: 1fr 110px;
+  gap: 10px;
+  flex: 0 0 auto;
+}
+.imp-paste {
+  width: 100%;
+  min-height: 120px;
+  resize: vertical;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.45;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.28));
+  background: var(--bg, transparent);
+  color: inherit;
+}
+.sh-ext-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(128, 128, 128, 0.13);
+  color: var(--muted, #888);
+  text-decoration: none;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+.sh-ext-pill:hover {
+  color: var(--fg, inherit);
+  background: rgba(128, 128, 128, 0.22);
+}
+@media (max-width: 520px) {
+  .imp-grid {
+    grid-template-columns: 1fr;
+  }
+}

@@ -1210,6 +1210,11 @@ def _list_rows() -> list[dict[str, Any]]:
                     "provider_sessions": dict(c.get("provider_sessions") or {}),
                     "chat_sessions": dict(c.get("chat_sessions") or {}),
                     "imported_uid": str(c.get("imported_uid") or ""),
+                    "imported_web": bool(c.get("imported_web")),
+                    "imported_source": str(c.get("imported_source") or ""),
+                    "imported_label": str(c.get("imported_label") or ""),
+                    "imported_color": str(c.get("imported_color") or ""),
+                    "external_url": str(c.get("external_url") or ""),
                     "sids": list(dict.fromkeys(s for s in [*(c.get("provider_sessions") or {}).values(), str(c.get("imported_uid") or "").rsplit(":", 1)[-1]] if s)),
                     "preview": _preview(c),
                     "question": _question(c),
@@ -1580,7 +1585,9 @@ def _build_handover_context(chat: dict[str, Any], max_turns: int = 8) -> str:
 def _so_far(chat: dict[str, Any], base: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Samtalen, som den næste agent skal kende den: kun de valgte svar, og det hele, når ingen session husker det."""
     view = branch.visible(chat) if base is None else base
-    whole = base is not None or any(chat.get(k) for k in ("picks", "branch_of", "panel_of")) or any(map(branch.of_team, view[-1:]))
+    imp_uid = str(chat.get("imported_uid") or "")
+    ext_handover = bool(chat.get("imported_web") or imp_uid.startswith("ext:") or ":remote-" in imp_uid)
+    whole = base is not None or ext_handover or any(chat.get(k) for k in ("picks", "branch_of", "panel_of")) or any(map(branch.of_team, view[-1:]))
     compact = chat.get("compact")
     if isinstance(compact, dict) and compact.get("after_id") and not any(m.get("id") == compact["after_id"] for m in view):
         if base is not None or any(m.get("id") == compact["after_id"] for m in chat["messages"]):

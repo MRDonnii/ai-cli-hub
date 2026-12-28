@@ -26,6 +26,7 @@ KNOWN: dict[str, tuple[str, type]] = {
     "container-looks.json": ("Navne og ikoner på dine containere", dict),
     "account_names.json": ("Navnene på dine konti", dict),
     "browsers.json": ("Dine forbundne browsere", dict),
+    "import_status.json": ("Status på hentede chats", dict),
     "guests.json": ("Dine gæster", dict),
     "links.json": ("Dine forbindelser", dict),
     "listen.json": ("Dine valg til tale", dict),

@@ -1002,6 +1002,27 @@ async def api_file(chat_id: str, filename: str, b: dict = Depends(_browser)):
     return await main.api_chats_file(chat_id, filename, _user=b["name"])
 
 
+@router.get("/api/browser/sync-status")
+async def api_browser_sync_status(b: dict = Depends(_browser)):
+    from app import chat_import
+
+    known = await asyncio.to_thread(chat_import.known_external_timestamps)
+    status = await asyncio.to_thread(chat_import.get_status)
+    return {"known": known, "status": status}
+
+
+@router.post("/api/browser/sync-chats")
+async def api_browser_sync_chats(request: Request, b: dict = Depends(_browser)):
+    from app import chat_import
+
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Ugyldigt indhold")
+    raw_items = body.get("chats") if isinstance(body.get("chats"), list) else [body]
+    auto = bool(body.get("auto", True))
+    return await asyncio.to_thread(chat_import.sync_live_chats, raw_items, b["name"], auto)
+
+
 # --- Kommandoen `browser` ---
 
 def main(argv: list[str]) -> int:
