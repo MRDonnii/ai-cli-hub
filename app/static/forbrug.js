@@ -17,7 +17,11 @@
   const account = (id) => usage?.subscriptions?.find((s) => s.chat_provider === id);
   const live = (s) => s?.status === 'ok' && s.windows?.length > 0;
   const current = (s) => s.windows.filter((w) => !(Date.parse(w.resets_at) < Date.now())); // tallet gælder ikke mere, når grænsen er nulstillet
-  const top = (list) => list.reduce((a, b) => (!a || b.used_percent > a.used_percent ? b : a), null);
+  const top = (list) => list.reduce((a, b) => {
+    if (!a || b.used_percent > a.used_percent) return b;
+    if (b.used_percent === a.used_percent && (Date.parse(b.resets_at) || 0) > (Date.parse(a.resets_at) || 0)) return b;
+    return a;
+  }, null);
 
   // Vælger hubben selv agenten, vises den, der svarede sidst i samtalen.
   const messages = () => { const c = st.activeChat; return c ? window.__actions?.path(c.messages, st.activeRuns[c.id]) || c.messages : []; };
@@ -101,8 +105,13 @@
     return el('section', 'fb-part fb-others', el('h3', '', 'Andre konti'), ...rest.map((s) => {
       const name = ui.shortAgent(s.name), w = live(s) && (top(counting(s)) || top(current(s)) || { used_percent: 0 });
       const used = w && `${Math.round(w.used_percent)} % brugt`;
+      const reset = w && ui.reset(w.resets_at);
       return el('div', 'fb-row',
-        el('div', 'fb-who', el('span', '', name), el('small', '', w ? (w.label ? `${ui.quotaLabel(w.label)}: ${used}` : used) : s.status === 'ok' ? 'Der er ikke kommet tal endnu' : s.status === 'error' ? 'Tallene kunne ikke hentes' : s.error || 'Ikke logget ind'), w && ui.bar(w.used_percent)),
+        el('div', 'fb-who',
+          el('span', '', name),
+          el('small', '', w ? (w.label ? `${ui.quotaLabel(w.label)}: ${used}` : used) : s.status === 'ok' ? 'Der er ikke kommet tal endnu' : s.status === 'error' ? 'Tallene kunne ikke hentes' : s.error || 'Ikke logget ind'),
+          w && ui.bar(w.used_percent),
+          reset && el('small', 'fb-reset', reset)),
         w ? ui.button('Brug', () => { shut(); window.__pickQuotaAgent(s.chat_provider); paint(); }, { name }) : !['ok', 'error'].includes(s.status) && again(s, name));
     }));
   }
@@ -118,7 +127,7 @@
   function draw() {
     if (!host) return;
     const t = talk();
-    const key = JSON.stringify([usage, failed, t, provider(), agent(), new Date().toDateString()]);
+    const key = JSON.stringify([usage, failed, t, provider(), agent(), Math.floor(Date.now() / 60000)]);
     if (drawn === key && host.childElementCount) return;
     drawn = key;
     // Står man med tastaturet på en knap, bliver man stående på den samme.

@@ -19,6 +19,7 @@
 .fb-who { flex:1; min-width:0; display:grid; gap:4px; font-size:14px; }
 .fb-who span:first-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .fb-who small { color:var(--muted); font-size:13px; overflow-wrap:anywhere; }
+.fb-who small.fb-reset { color:var(--faint); }
 .fb-row > .u-btn { flex:none; min-height:36px; padding:6px 16px; font-size:14px; }
 .fb-foot { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:18px; padding-top:16px; border-top:1px solid var(--border); }
 .fb-foot .u-note { flex-basis:100%; margin:0; }
