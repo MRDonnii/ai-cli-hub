@@ -1180,6 +1180,28 @@
     b.classList.add('mb-working');
     return b;
   }
+  function assistentRow() {
+    if (document.body.classList.contains('is-guest')) return null;
+    const st = window.__assistent?.status?.() || { state: 'ok', text: 'Alt er roligt', alerts: 0 };
+    const b = row({ icon: 'file', text: 'Assistent', sub: st.alerts ? `${st.alerts} kræver opsyn` : st.state === 'warn' ? 'Kunne ikke tjekke' : 'Alt er roligt', run: () => openPage('assistent') });
+    const own = nav('assistent')?.querySelector('.sh-ic svg');
+    if (own) b.firstChild.replaceChildren(own.cloneNode(true));
+    const dot = el('i', `as-dot ${st.state}`);
+    dot.setAttribute('aria-hidden', 'true');
+    b.classList.add('mb-assistent');
+    b.firstChild.after(dot);
+    return b;
+  }
+  addEventListener('aihub-assistent', () => {
+    const r = sideList.querySelector('.mb-assistent');
+    if (!r) { if (side.open) paintSide(); return; }
+    const st = window.__assistent?.status?.();
+    if (!st) return;
+    const sub = r.querySelector('.mb-row-s');
+    if (sub) sub.textContent = st.alerts ? `${st.alerts} kræver opsyn` : st.state === 'warn' ? 'Kunne ikke tjekke' : 'Alt er roligt';
+    const dot = r.querySelector('.as-dot');
+    if (dot) dot.className = `as-dot ${st.state}`;
+  });
   const working = () => {
     const n = window.__agenter.n || 0, w = window.__agenter.warn || 0;
     if (n && w) return `${n} · ${w} opsyn`;
@@ -1234,7 +1256,7 @@
       ...groups.map((g) => el('div', 'mb-group', g.id ? row({ icon: 'projects', color: colorOf(g), text: window.__raa(g.name), run: () => { closeSide(); openProject(g.id); } }) : el('h3', '', g.name), el('div', 'mb-under', ...g.chats.slice(0, 3).map(sideChat)))),
       el('div', 'mb-group', ...(by === 'projekt' ? [] : show.map(sideChat)), by !== 'projekt' && !sideAll && all.length > 5 && row({ text: 'Vis flere', quiet: true, run: () => { sideAll = true; paintSide(); } }), row({ icon: 'archive', text: 'Arkiverede', quiet: true, run: () => { closeSide(); window.__away.open(); } })),
       el('div', 'mb-group', el('h3', '', 'Projekter'), ...projectsByUse().slice(0, 4).map((p) => row({ icon: 'projects', color: colorOf(p), text: window.__raa(p.name), run: () => { closeSide(); openProject(p.id); } })), projects.length > 4 && row({ text: 'Vis alle', quiet: true, run: () => { closeSide(); go('projects'); } })),
-      el('div', 'mb-group', el('h3', '', 'Sider'), workRow(), guestRow(), ...PAGES.map(pageRow), row({ icon: 'exit', text: 'Log ud', run: () => { closeSide(true); $('logout-btn').click(); } })),
+      el('div', 'mb-group', el('h3', '', 'Sider'), assistentRow(), workRow(), guestRow(), ...PAGES.map(pageRow), row({ icon: 'exit', text: 'Log ud', run: () => { closeSide(true); $('logout-btn').click(); } })),
     );
   }
   // Søgning: titler med det samme, og ord inde i samtalerne lige efter, hvis hubben kan det.
@@ -1247,7 +1269,7 @@
     const has = (s) => String(s || '').toLowerCase().includes(q);
     const chats = listed().filter((c) => has(titleOf(c))).slice(0, 20);
     const projects = projectsByUse().filter((p) => has(p.name));
-    const sites = PAGES.filter((p) => has(p[1]));
+    const sites = [['assistent', 'Assistent'], ...PAGES].filter((p) => has(p[1]));
     const inside = el('div', 'mb-group');
     const none = el('p', 'mb-hint', 'Ingen fundet.');
     none.hidden = Boolean(chats.length || projects.length || sites.length);
@@ -1426,7 +1448,7 @@
   }).observe(home);
   document.addEventListener('touchstart', () => {}, { passive: true }); // giver :active på iPhone
 
-  window.__mobile = { repaint: () => { sideKey = ''; sync(); if (side.open) paintSide(); }, icon: svg, go, home: () => { go('chat'); window.__closeChat(); setProject(''); }, sheet, openChat, card, layer: overlay, newChat, back: goBack, closeAll };
+  window.__mobile = { repaint: () => { sideKey = ''; sync(); if (side.open) paintSide(); }, icon: svg, go, openPage, home: () => { go('chat'); window.__closeChat(); setProject(''); }, sheet, openChat, card, layer: overlay, newChat, back: goBack, closeAll };
   paintChip();
   watchPanes();
   sync();

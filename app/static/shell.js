@@ -38,6 +38,7 @@
     panel: '<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M14.5 4.5v15"/>',
     ned: '<path d="M12 5v14M6 13l6 6 6-6"/>',
     dashboard: '<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>',
+    assistent: '<path d="M12 3.5 19 6.5v5.5c0 4.3-2.9 7.6-7 8.8-4.1-1.2-7-4.5-7-8.8V6.5z"/><path d="m9.2 12.2 2 2 3.8-4.2"/>',
     history: '<path d="M4 12a8 8 0 1 0 2.5-5.8L4 8.5"/><path d="M4 4v4.5h4.5M12 8v4.5l3 1.8"/>',
     usage: '<path d="M5 19v-6M12 19V5M19 19v-9"/>',
     skills: '<path d="M12 3.5 14 9l5.5 2-5.5 2-2 5.5L10 13l-5.5-2L10 9z"/>',
@@ -205,7 +206,11 @@
     document.addEventListener('pointerdown', (e) => { if (!fold.contains(e.target) && !folded.contains(e.target)) closeMorePop(); });
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMorePop(); });
     new MutationObserver(() => closeMorePop()).observe(sidebar, { attributes: true, attributeFilter: ['class'] });
-    main.append(window.__kind.bar(), newBtn, row($('cmdk-open-btn'), 'soeg', 'Søg', el('kbd', '', `${KEY} K`)), fold, folded);
+    const assistentNav = navItem('assistent', 'Assistent');
+    const assistentDot = el('i', 'as-nav-dot ok');
+    assistentDot.setAttribute('aria-hidden', 'true');
+    assistentNav.append(assistentDot);
+    main.append(window.__kind.bar(), newBtn, row($('cmdk-open-btn'), 'soeg', 'Søg', el('kbd', '', `${KEY} K`)), assistentNav, fold, folded);
     // Når siden er en smal stribe, vises navnet ved siden af ikonet (men aldrig inde i åbne menuer)
     const setTip = (e) => {
       const b = e.target.closest?.('.sh-main-nav button, .sh-account');

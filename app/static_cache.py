@@ -48,6 +48,7 @@ BUNDLE_CSS = (
     "find.css",
     "nyt.css",
     "importer.css",
+    "assistent.css",
 )
 BUNDLE_JS = (
     "poller.js",

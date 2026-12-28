@@ -137,6 +137,9 @@
           <span class="nav-ic">💬</span><span>Chat-Agent</span>
           <span class="pill" id="nav-chat-count">0</span>
         </button>
+        <button class="nav-item" data-view="assistent" title="Assistent">
+          <span class="nav-ic">🛡️</span><span>Assistent</span>
+        </button>
         <button class="nav-item" data-view="history" title="Alle Samtaler">
           <span class="nav-ic">🗂️</span><span>Alle Samtaler</span>
           <span class="pill" id="nav-hist-count">0</span>
@@ -207,6 +210,7 @@
 
       <!-- Oversigt. Siderne med klassen v-page bygges i ui.js, app.js, settings.js og filen med samme navn som siden. -->
       <section class="view v-page active" id="view-dashboard"><div id="dash-box"></div><select id="ql-project" hidden></select></section>
+      <section class="view v-page" id="view-assistent"><div id="assistent-box"></div></section>
 
       <!-- VIEW: CHAT AGENT -->
       <section class="view view-chat" id="view-chat">

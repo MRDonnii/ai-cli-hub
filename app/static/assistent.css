@@ -1,0 +1,156 @@
+/* Assistent: fast menupunkt, side og altid synlig statusprik i toppen */
+.is-guest .as-top-btn,
+.is-guest .nav-item[data-view="assistent"],
+.is-guest .mb-assistent,
+.is-guest .as-host {
+  display: none !important;
+}
+
+.as-dot,
+.as-nav-dot {
+  display: inline-block;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--ok, #22c55e);
+  transition: background-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.as-dot {
+  width: 8px;
+  height: 8px;
+}
+
+.as-nav-dot {
+  width: 7px;
+  height: 7px;
+  margin-left: auto;
+}
+
+:is(.as-dot, .as-nav-dot).ok {
+  background: var(--ok, #22c55e);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok, #22c55e) 18%, transparent);
+}
+
+:is(.as-dot, .as-nav-dot).warn {
+  background: var(--warn, #e59328);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn, #e59328) 22%, transparent);
+}
+
+:is(.as-dot, .as-nav-dot).err {
+  background: var(--err, #e59328);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--err, #e59328) 24%, transparent);
+}
+
+.sidebar.collapsed .as-nav-dot {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 6px;
+  height: 6px;
+  margin-left: 0;
+}
+
+/* Statusknap i toppen (desktop + mobil) */
+.as-top-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--muted);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.as-top-btn:hover {
+  background: var(--panel-2);
+  color: var(--text);
+}
+
+.as-top-btn.warn,
+.as-top-btn.err {
+  border-color: color-mix(in srgb, var(--warn, #e59328) 50%, var(--border));
+  color: var(--text);
+}
+
+.as-top-btn .as-top-n {
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.as-top-btn .as-top-n:empty {
+  display: none;
+}
+
+.as-top-home {
+  position: absolute;
+  top: calc(var(--sat, 0px) + 8px);
+  right: 12px;
+  z-index: 35;
+  height: 44px;
+  min-width: 44px;
+  padding: 0 12px;
+}
+
+/* Assistent-siden */
+.as-page {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  flex: 0 0 auto;
+}
+
+.as-item {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 auto;
+}
+
+.as-host {
+  flex: 0 0 auto;
+}
+
+.mb-assistent .as-dot {
+  margin-right: -2px;
+}
+
+@media (max-width: 820px) {
+  .shell .chat-controls > .as-top-btn {
+    display: inline-flex;
+    width: auto;
+    min-width: 40px;
+    height: 40px;
+    padding: 0 11px;
+  }
+
+  .shell .chat-controls > .as-top-btn .as-top-label,
+  .shell .topbar > .as-top-btn .as-top-label {
+    display: none;
+  }
+
+  .shell .topbar > .as-top-btn {
+    height: 36px;
+    min-width: 36px;
+    padding: 0 10px;
+  }
+
+  .shell .as-top-home .as-top-label {
+    display: none;
+  }
+}
+
+@media (min-width: 821px) {
+  .as-top-home {
+    display: none !important;
+  }
+}

@@ -2920,9 +2920,9 @@
     "God til: ": "Good for: ",
     "Hvorfor vælge den: ": "Why choose it: ",
     "Assistent": "Assistant",
-    "Assistenten kunne ikke tjekke lige nu": "The assistant could not check right now",
+    "Assistenten kunne ikke tjekke lige nu": "Assistant could not check right now",
     "Jeg holder øje med hængere, fejl, opgaver i kø og planlagte kørsler uden at bruge tokens.": "I watch for stalls, failures, queued tasks and scheduled runs without using any tokens.",
-    "Alt er roligt. Der er intet, der kræver dig.": "All calm. Nothing needs you.",
+    "Alt er roligt. Der er intet, der kræver dig.": "All calm. Nothing needs your attention.",
     "Smart (3 trin på tværs af agenter)": "Smart (3 tiers across agents)",
     "Automatisk model- og kvotevalg": "Automatic model and quota choice",
     "Lavt–mellem · sparer automatisk": "Low–medium · saves automatically",
@@ -3089,7 +3089,18 @@
     "ChatGPT (web)": "ChatGPT (web)",
     "Gemini Chat": "Gemini Chat",
     "Web Chat": "Web Chat",
-    "Importeret chat": "Imported chat"
+    "Importeret chat": "Imported chat",
+    "Alt er roligt": "All calm",
+    "Status": "Status",
+    "Kræver din opmærksomhed": "Needs your attention",
+    "I gang lige nu": "Running right now",
+    "Ingen aktive samtaler lige nu": "No active conversations right now",
+    "Start en ny samtale, så følger jeg den automatisk her.": "Start a new conversation and I will follow it automatically here.",
+    "Holder øje med hængende opgaver, fejl, pausede køer, planlagte kørsler og konti — uden at bruge tokens.": "Watches for stalled tasks, errors, paused queues, scheduled runs, and accounts — without using tokens.",
+    "Åbn Assistent": "Open Assistant",
+    "Kunne ikke tjekke": "Could not check",
+    "Assistent: Alt er roligt — tryk for at åbne": "Assistant: All calm — tap to open",
+    "Assistent: kunne ikke tjekke lige nu — tryk for at åbne": "Assistant: could not check right now — tap to open"
   },
   "moenstre": {
     "Genstarter noget i {navn}": "Restarting something in {navn}",
@@ -3790,7 +3801,11 @@
     "Browser-synk {t}": "Browser sync {t}",
     "Maskiner {t}": "Machines {t}",
     "Seneste fil {t}": "Latest file {t}",
-    "{t} · {n} beskeder": "{t} · {n} messages"
+    "{t} · {n} beskeder": "{t} · {n} messages",
+    "Assistent: {n} kræver opsyn — tryk for at åbne": "Assistant: {n} need attention — tap to open",
+    "{n} ting kræver din opmærksomhed": "{n} items need your attention",
+    "Alt er roligt. Jeg følger {n} samtale, der arbejder.": "All calm. Following {n} active conversation.",
+    "Alt er roligt. Jeg følger {n} samtaler, der arbejder.": "All calm. Following {n} active conversations."
   },
   "uden": [
     "AI CLI Hub",
