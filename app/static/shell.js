@@ -206,7 +206,7 @@
     document.addEventListener('pointerdown', (e) => { if (!fold.contains(e.target) && !folded.contains(e.target)) closeMorePop(); });
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMorePop(); });
     new MutationObserver(() => closeMorePop()).observe(sidebar, { attributes: true, attributeFilter: ['class'] });
-    const assistentNav = navItem('assistent', 'Assistent');
+    const assistentNav = navItem('assistent', 'Puls');
     const assistentDot = el('i', 'as-nav-dot ok');
     assistentDot.setAttribute('aria-hidden', 'true');
     assistentNav.append(assistentDot);

@@ -3100,7 +3100,12 @@
     "Åbn Assistent": "Open Assistant",
     "Kunne ikke tjekke": "Could not check",
     "Assistent: Alt er roligt — tryk for at åbne": "Assistant: All calm — tap to open",
-    "Assistent: kunne ikke tjekke lige nu — tryk for at åbne": "Assistant: could not check right now — tap to open"
+    "Assistent: kunne ikke tjekke lige nu — tryk for at åbne": "Assistant: could not check right now — tap to open",
+    "Puls": "Pulse",
+    "Åbn Puls": "Open Pulse",
+    "Puls kunne ikke tjekke lige nu": "Pulse could not check right now",
+    "Puls: Alt er roligt — tryk for at åbne": "Pulse: All calm — tap to open",
+    "Puls: kunne ikke tjekke lige nu — tryk for at åbne": "Pulse: could not check right now — tap to open"
   },
   "moenstre": {
     "Genstarter noget i {navn}": "Restarting something in {navn}",
@@ -3805,7 +3810,8 @@
     "Assistent: {n} kræver opsyn — tryk for at åbne": "Assistant: {n} need attention — tap to open",
     "{n} ting kræver din opmærksomhed": "{n} items need your attention",
     "Alt er roligt. Jeg følger {n} samtale, der arbejder.": "All calm. Following {n} active conversation.",
-    "Alt er roligt. Jeg følger {n} samtaler, der arbejder.": "All calm. Following {n} active conversations."
+    "Alt er roligt. Jeg følger {n} samtaler, der arbejder.": "All calm. Following {n} active conversations.",
+    "Puls: {n} kræver opsyn — tryk for at åbne": "Pulse: {n} need attention — tap to open"
   },
   "uden": [
     "AI CLI Hub",

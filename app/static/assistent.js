@@ -27,7 +27,7 @@
 
   function summaryText() {
     const n = runningChats().length;
-    if (failedLoad) return 'Assistenten kunne ikke tjekke lige nu';
+    if (failedLoad) return 'Puls kunne ikke tjekke lige nu';
     if (alerts.length) return `${alerts.length} ${alerts.length === 1 ? 'ting' : 'ting'} kræver din opmærksomhed`;
     if (n) return `Alt er roligt. Jeg følger ${n} ${n === 1 ? 'samtale' : 'samtaler'}, der arbejder.`;
     return 'Alt er roligt. Der er intet, der kræver dig.';
@@ -60,7 +60,7 @@
     b.type = 'button';
     const dot = el('i', 'as-dot ok');
     dot.setAttribute('aria-hidden', 'true');
-    const label = el('span', 'as-top-label', 'Assistent');
+    const label = el('span', 'as-top-label', 'Puls');
     const n = el('span', 'as-top-n', '');
     b.append(dot, label, n);
     b.addEventListener('click', (e) => {
@@ -102,10 +102,10 @@
     const st = stateOf();
     const count = alerts.length;
     const title = count
-      ? `Assistent: ${count} kræver opsyn — tryk for at åbne`
+      ? `Puls: ${count} kræver opsyn — tryk for at åbne`
       : st === 'warn'
-        ? 'Assistent: kunne ikke tjekke lige nu — tryk for at åbne'
-        : 'Assistent: Alt er roligt — tryk for at åbne';
+        ? 'Puls: kunne ikke tjekke lige nu — tryk for at åbne'
+        : 'Puls: Alt er roligt — tryk for at åbne';
 
     for (const item of topBtns) {
       item.btn.className = `as-top-btn ${st}${item.btn.classList.contains('as-top-home') ? ' as-top-home' : ''}`;
@@ -153,13 +153,13 @@
     const desc = 'Holder øje med hængende opgaver, fejl, pausede køer, planlagte kørsler og konti — uden at bruge tokens.';
 
     if (dashHost) {
-      const g = ui.group('Assistent', [
+      const g = ui.group('Puls', [
         ui.row({
           dot: st,
           title: calm,
           sub: alerts.length ? '' : desc,
           wrap: true,
-          value: 'Åbn Assistent',
+          value: 'Åbn Puls',
           arrow: true,
           run: openAssistent,
         }),

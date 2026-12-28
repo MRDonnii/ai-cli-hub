@@ -1183,7 +1183,7 @@
   function assistentRow() {
     if (document.body.classList.contains('is-guest')) return null;
     const st = window.__assistent?.status?.() || { state: 'ok', text: 'Alt er roligt', alerts: 0 };
-    const b = row({ icon: 'file', text: 'Assistent', sub: st.alerts ? `${st.alerts} kræver opsyn` : st.state === 'warn' ? 'Kunne ikke tjekke' : 'Alt er roligt', run: () => openPage('assistent') });
+    const b = row({ icon: 'file', text: 'Puls', sub: st.alerts ? `${st.alerts} kræver opsyn` : st.state === 'warn' ? 'Kunne ikke tjekke' : 'Alt er roligt', run: () => openPage('assistent') });
     const own = nav('assistent')?.querySelector('.sh-ic svg');
     if (own) b.firstChild.replaceChildren(own.cloneNode(true));
     const dot = el('i', `as-dot ${st.state}`);
@@ -1269,7 +1269,7 @@
     const has = (s) => String(s || '').toLowerCase().includes(q);
     const chats = listed().filter((c) => has(titleOf(c))).slice(0, 20);
     const projects = projectsByUse().filter((p) => has(p.name));
-    const sites = [['assistent', 'Assistent'], ...PAGES].filter((p) => has(p[1]));
+    const sites = [['assistent', 'Puls'], ...PAGES].filter((p) => has(p[1]));
     const inside = el('div', 'mb-group');
     const none = el('p', 'mb-hint', 'Ingen fundet.');
     none.hidden = Boolean(chats.length || projects.length || sites.length);
