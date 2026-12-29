@@ -2217,7 +2217,7 @@ async def stream_chat_turn(
         can_control = ""
     # Der siges det én gang.
     helps = accounts.is_claude(active_provider) and not (is_chat or merging or (alt and alt["aside"]) or hub_command == "compact")
-    if helps and not command:
+    if helps:
         if spar.cheap():
             can_control = "\n\n".join(t for t in (can_control, media.HELPERS) if t)
         elif media.HELPERS in str(chat.get("told_control")):
@@ -2225,13 +2225,14 @@ async def stream_chat_turn(
     if not is_chat and not merging and hub_command != "compact" and (way := media.DESCRIBE.get(accounts.family(active_provider))):
         can_control = "\n\n".join(t for t in (can_control, way) if t)
     # Huskelisten er ejerens, så en samtale med en gæst hører ikke om den.
-    # Ved en skråstreg-kommando siges det kun, hvis det allerede er sagt, så der ikke hænges tekst på kommandoen.
-    if not (is_chat or merging or (alt and alt["aside"]) or hub_command == "compact" or guest or chat.get("guest") or chat.get("sync_hidden")
-            or (command and media.HUSK not in str(chat.get("told_control")))):
+    if not (is_chat or merging or (alt and alt["aside"]) or hub_command == "compact" or guest or chat.get("guest") or chat.get("sync_hidden")):
         can_control = "\n\n".join(t for t in (can_control, media.HUSK) if t)
     told_control = f"{active_provider}:{can_control}"
     if can_control and (switched_provider or not existing_session_id or chat.get("told_control") != told_control):
-        final_prompt += plain_text.note(can_control)
+        if command:
+            told_control = ""  # kommandoen skal stå alene, så det siges med næste almindelige besked
+        else:
+            final_prompt += plain_text.note(can_control)
 
     stdin_data: bytes | None = None
     if active_provider == "ollama" and is_chat:

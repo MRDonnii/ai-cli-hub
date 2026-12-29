@@ -118,5 +118,6 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
 # On Linux, Docker creates missing bind-mount folders as root. Hand each folder (not its contents) to the hub user when not writable.
 ENTRYPOINT ["/usr/bin/tini", "-s", "--", "/bin/sh", "-c", "for d in /data \"$HOME\" /mnt/ai-workspace /workspace /vms; do [ ! -d \"$d\" ] || [ -w \"$d\" ] || sudo -n chown \"$(id -u):$(id -g)\" \"$d\" 2>/dev/null || true; done; exec /opt/ai-cli-hub/venv/bin/python -P /opt/ai-cli-hub/supervisor.py"]
 
-# Ikonet på Unraids Docker-side
+# Ikonet og WebUI-linket på Unraids Docker-side
 LABEL net.unraid.docker.icon="https://raw.githubusercontent.com/MRDonnii/ai-cli-hub/main/app/static/icon-512.png"
+LABEL net.unraid.docker.webui="http://[IP]:[PORT:8560]/"
