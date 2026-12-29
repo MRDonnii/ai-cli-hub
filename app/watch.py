@@ -17,7 +17,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from app import accounts, afvist, branch, claude_live, handover, programs, push, resume, scheduler_manager, smart, spoerg, usage_manager, waiting
+from app import accounts, afvist, branch, claude_live, handover, programs, push, resume, scheduler_manager, smart, spoerg, todo, usage_manager, waiting
 from app.auth import get_current_user
 from app.chat_manager import (
     _ACTIVE_RUNS,
@@ -192,7 +192,7 @@ def alerts(working_chats: list[dict[str, Any]] | None = None, now: float | None 
     # 1. Hængende opgaver (kører, men helt stille i >= STALL_S)
     if working_chats is None:
         from app import working
-        working_chats = working.snapshot()
+        working_chats = working.current()  # med de samme sidste linjer som siden Agenter i gang, ellers ser en Claude udenfor ud til at stå stille
     marked = mark_stalled(working_chats, ts)
     for c in marked:
         if not c.get("stalled") or not c.get("id"):
@@ -400,7 +400,10 @@ def _queue_retry(chat_id: str, provider: str = "", model: str = "", effort: str 
 @router.get("/api/watch")
 async def api_watch(_user: str = Depends(get_current_user)):
     items = await asyncio.to_thread(alerts)
-    return {"alerts": items, "n": len(items)}
+    from app import overblik
+
+    due, need = await asyncio.to_thread(lambda: (todo.due_count(), todo.need_count()))
+    return {"alerts": items, "n": len(items), "due": due, "need": need + overblik.waiting_count()}
 
 
 @router.post("/api/watch/action")
@@ -539,6 +542,16 @@ async def _loop() -> None:
             await check_once()
         except Exception as exc:
             print(f"[AI-CLI-Hub] Vagt-tjek fejlede: {exc!r}", flush=True)
+        try:  # for sig, så en fejl i opsynet ikke holder påmindelserne tilbage
+            await todo.tick()
+        except Exception as exc:
+            print(f"[AI-CLI-Hub] Påmindelserne fejlede: {exc!r}", flush=True)
+        try:
+            from app import overblik
+
+            await overblik.refresh_waiting()
+        except Exception as exc:
+            print(f"[AI-CLI-Hub] Puls kunne ikke tælle det, der venter: {exc!r}", flush=True)
 
 
 def start() -> None:

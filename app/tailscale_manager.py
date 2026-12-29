@@ -22,7 +22,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from app import auth, filer, handover
+from app import auth, filer, handover, secret_env
 
 DATA_DIR = auth.DATA_DIR
 SOCKET = auth.TAILSCALED_SOCKET
@@ -82,7 +82,7 @@ def _save(**changes: Any) -> None:
 
 def _enabled() -> bool:
     on = auth.tailscale_config().get("enabled")
-    return bool(os.environ.get("TS_AUTHKEY") or (STATE_DIR / "tailscaled.state").exists()) if on is None else bool(on)
+    return bool(secret_env.get("TS_AUTHKEY") or (STATE_DIR / "tailscaled.state").exists()) if on is None else bool(on)
 
 
 # --- Baggrundsprocessen ---
@@ -206,7 +206,7 @@ def _check() -> float:
             if not _external():
                 _publish()
             return 15 if _serve_link else 60
-        key = os.environ.get("TS_AUTHKEY", "").strip()
+        key = secret_env.get("TS_AUTHKEY").strip()
         if key and state == "NeedsLogin" and not _external():
             code, out = _up_with_key(key)
             if code:
@@ -229,13 +229,16 @@ def _keep() -> None:
 
 def start() -> None:
     """Kaldes ved opstart. Hubben venter aldrig på Tailscale."""
+    if os.environ.get("AI_HUB_PROEVERUM"):  # en prøvehub rører aldrig den rigtige Tailscale
+        return
     threading.Thread(target=_keep, daemon=True, name="tailscale").start()
 
 
 def stop() -> None:
     global _stopping
     _stopping = True
-    _stop_daemon()
+    if not os.environ.get("AI_HUB_PROEVERUM"):
+        _stop_daemon()
 
 
 # --- Siden ---

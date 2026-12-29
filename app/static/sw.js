@@ -18,11 +18,14 @@ self.addEventListener('notificationclick', (e) => {
   const chat = e.notification.data?.chat || '', link = e.notification.data?.link || '';
   if (/^https:\/\//.test(link)) return e.waitUntil(self.clients.openWindow(link)); // en besked fra hubben om noget, der gøres på en anden side
   e.waitUntil((async () => {
+    // Hubbens egne links: /?samtale=<id> åbner samtalen, /?side=<navn> en side (fx en påmindelse fra Puls)
+    const to = new URLSearchParams(link.startsWith('/?') ? link.slice(2) : '');
+    const samtale = chat || to.get('samtale') || '', side = to.get('side') || '';
     const open = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     const main = open.filter((c) => new URL(c.url).pathname === '/'); // hentningssiden og spørgelinjen kan ikke vise en samtale
     const page = main.find((c) => c.visibilityState === 'visible') || main[0];
-    if (!page) return self.clients.openWindow(chat ? `/?samtale=${encodeURIComponent(chat)}` : '/');
-    page.postMessage({ samtale: chat });
+    if (!page) return self.clients.openWindow(samtale ? `/?samtale=${encodeURIComponent(samtale)}` : side ? `/?side=${encodeURIComponent(side)}` : '/');
+    page.postMessage({ samtale, side });
     return page.focus().catch(() => {});
   })());
 });

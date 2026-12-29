@@ -40,6 +40,10 @@
   flex-direction: column;
   gap: 10px;
 }
+/* display:flex ovenfor må ikke slå hidden ud */
+.imp-preview[hidden] {
+  display: none;
+}
 .imp-badges {
   display: flex;
   flex-wrap: wrap;

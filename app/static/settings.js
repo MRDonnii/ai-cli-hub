@@ -395,7 +395,8 @@
     ui.draw(hubBox, [hub], () => [
       el('div', 'u-card u-hero',
         el('h2', '', waiting ? 'Venter på, at agenterne bliver færdige' : busy ? 'Opdaterer hubben …' : hub.update_available ? `Version ${hub.local_rebuild_available ? hub.local_src_version : hub.latest_version} er klar` : 'Hubben er helt opdateret'),
-        note([`Du har version ${hub.current_version}.`, busy ? '' : hub.no_downtime ? 'En opdatering kan ikke mærkes. Alt, der er i gang, kører videre.' : 'Alle samtaler bliver gemt, når hubben starter igen.'].filter(Boolean).join(' '), 'soft'),
+        // Hver sætning for sig, så de kan oversættes hver for sig
+        el('p', 'u-note soft', el('span', '', `Du har version ${hub.current_version}.`), ' ', !busy && el('span', '', hub.no_downtime ? 'En opdatering kan ikke mærkes. Alt, der er i gang, kører videre.' : 'Alle samtaler bliver gemt, når hubben starter igen.')),
         job.phase && note(job.phase, job.status === 'error' ? 'bad' : ''),
         busy && !waiting && el('span', 'u-bar wait', el('i', '')),
         !hub.can_self_update && note('Hubben har ikke lov til at opdatere sig selv her. Gør det på serveren med: git pull && docker compose up -d --build', 'soft'),

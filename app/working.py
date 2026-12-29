@@ -259,10 +259,15 @@ def by_chat() -> dict[str, int]:
     return {c["id"]: n for c in _made[1] if c["id"] and (n := _number([c]))}
 
 
-def _full() -> list[dict[str, Any]]:
+def current() -> list[dict[str, Any]]:
+    """snapshot med det, en Claude uden for hubben sidst har skrevet."""
     now = snapshot()
     with _reading:
-        return watch.mark_stalled(_with_tails(now))
+        return _with_tails(now)
+
+
+def _full() -> list[dict[str, Any]]:
+    return watch.mark_stalled(current())
 
 
 def _with_tails(now: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -274,6 +279,11 @@ def _with_tails(now: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if sid := a.pop("sid", ""):
                 here.add(sid)
                 a.update(_tail(sid, a.pop("config")))
+                # Livstegnet er, hvornår der sidst blev skrevet i filen, så en agent, der bliver ved med at "Skrive", ikke ser ud til at stå stille
+                try:
+                    a["at"] = max(_paths[sid].stat().st_mtime, a.get("since") or 0)
+                except (KeyError, OSError):
+                    a["at"] = time.time()  # filen kan ikke findes, og så ved vi ikke, om den står stille
             agents.append(a)
         chats.append({**c, "agents": agents})
     for old in set(_tails) - here:

@@ -79,13 +79,14 @@
         return el('span', 'imp-badge', dot, `${labels[k] || k}: ${n}`);
       });
       const subBits = [];
-      if (status.last_live_sync) subBits.push(`Browser-synk ${ui.when(new Date(status.last_live_sync * 1000))}`);
-      if (status.last_machine_sync) subBits.push(`Maskiner ${ui.when(new Date(status.last_machine_sync * 1000))}`);
-      if (status.last_file_import?.ts) subBits.push(`Seneste fil ${ui.when(new Date(status.last_file_import.ts * 1000))}`);
+      const last = (words, ts) => subBits.push(`${words} ${ui.when(new Date(ts * 1000))}`);
+      if (status.last_live_sync) last('Sidst hentet fra browseren', status.last_live_sync);
+      if (status.last_machine_sync) last('Sidst hentet fra maskiner', status.last_machine_sync);
+      if (status.last_file_import?.ts) last('Seneste fil hentet ind', status.last_file_import.ts);
       if (!badges.length && !subBits.length) return null;
       return el('div', 'imp-preview',
         Boolean(badges.length) && el('div', 'imp-badges', ...badges),
-        Boolean(subBits.length) && el('span', 'u-s', subBits.join(' · ')));
+        ...subBits.map((bit) => el('span', 'u-s wrap', bit)));
     };
 
     const statusWrap = el('div', '');

@@ -839,11 +839,16 @@ def _find_existing_imported_chat(uid: str) -> dict[str, Any] | None:
     return None
 
 
+def _from_elsewhere(uid: str) -> bool:
+    """Er samtalen hentet fra en anden maskine? Så ligger kilden i spejlet (source_path)."""
+    return uid.partition(":")[2].startswith("remote-")
+
+
 def _resolve_source_file(chat: dict[str, Any]) -> tuple[str, Path] | None:
     """Finder den live kildefil på disk for en importeret eller CLI-tilknyttet chat."""
     uid = chat.get("imported_uid") or ""
-    if accounts.is_agy(uid.split(":", 1)[0]):
-        pid, _, cid = uid.partition(":")
+    pid, _, cid = uid.partition(":")
+    if accounts.is_agy(pid) and not _from_elsewhere(uid):
         p = accounts.home(pid) / "antigravity-cli" / "brain" / cid / ".system_generated" / "logs" / "transcript.jsonl"
         return (pid, p) if p.exists() else None
 
@@ -854,6 +859,9 @@ def _resolve_source_file(chat: dict[str, Any]) -> tuple[str, Path] | None:
             # Ikke chat["provider"], for den skifter, når brugeren vælger en anden model i samtalen.
             return (uid.split(":", 1)[0] or chat.get("provider") or _primary_claude_id(), p)
 
+    # Hubbens egen log rummer kun fortsættelsen og må ikke stå i stedet for samtalen fra den anden maskine.
+    if _from_elsewhere(uid):
+        return None
     ps = chat.get("provider_sessions") or {}
     for pid in accounts.ids("agy"):
         if ps.get(pid):
@@ -906,6 +914,10 @@ def _source_changes(chat: dict[str, Any]) -> dict[str, Any]:
 
     if is_busy(str(chat.get("id"))) or (chat.get("resume") or {}).get("why") == "smart":  # en større model går i gang om et øjeblik
         return {}
+    uid = str(chat.get("imported_uid") or "")
+    # Importerede web-chats må aldrig få beskederne skiftet ud med en agents log.
+    if uid.startswith("ext:") or chat.get("imported_web"):
+        return {}
     # Overskriv ikke native multi-provider AI CLI Hub-chats med en enkelt CLI-log
     if not chat.get("imported_uid") or len(chat.get("provider_sessions") or {}) > 1 or chat.get("chat_sessions"):
         return {}
@@ -935,8 +947,10 @@ def _source_changes(chat: dict[str, Any]) -> dict[str, Any]:
     # Svar fra et hold af agenter og ekstra svar findes kun i hubben, så dem skal kilden ikke erstatte.
     team = [m for m in chat.get("messages", []) if m.get("provider") == "team" or m.get("agent_role") or m.get("alt_of")]
     branch.keep_ids(chat.get("messages", []), fresh_msgs)
+    # Kilden på en anden maskine får aldrig det, der skrives videre her, så alt fra hubben (det har surface) bliver stående.
+    away = _from_elsewhere(uid)
     # Et halvt svar findes også kun i hubben. Det bliver stående, til kilden har mere at vise eller samtalen er gået videre.
-    cut = next((m for m in chat.get("messages", [])[-1:] if (m.get("interrupted") or m.get("stopped") or m.get("failed")) and m not in team), None)
+    cut = next((m for m in chat.get("messages", [])[-1:] if (m.get("interrupted") or m.get("stopped") or m.get("failed")) and m not in team and not away), None)
     question = next((m for m in reversed(chat.get("messages", [])) if m["role"] == "user"), None) if cut else None
     # Det, brugeren skrev, mens svaret blev til, står inde i det halve svar og er ikke spørgsmålet.
     under_way = min((p["at"] for p in (cut or {}).get("parts") or [] if p.get("t") == "said" and p.get("at")), default=float("inf"))
@@ -947,8 +961,9 @@ def _source_changes(chat: dict[str, Any]) -> dict[str, Any]:
         fresh_msgs = [*fresh_msgs[:asked + 1], cut]
     # Linjer fra hubben selv under et svar, fx at en større model tog over
     lines = [{**{k: m.get(k) for k in ("role", "provider", "model", "surface", "created_at")}, "id": secrets.token_hex(4), "content": p["text"].strip(), "parts": [p]}
-             for m in chat.get("messages", []) if m not in team and m is not cut for p in m.get("parts") or [] if p.get("smart")]
-    only_here = [*team, *lines, *(m for m in _never_sent(chat.get("messages", []), fresh_msgs) if m not in team and m not in fresh_msgs)]
+             for m in chat.get("messages", []) if m not in team and m is not cut and not away for p in m.get("parts") or [] if p.get("smart")]
+    kept_here = [m for m in chat.get("messages", []) if m.get("surface")] if away else _never_sent(chat.get("messages", []), fresh_msgs)
+    only_here = [*team, *lines, *(m for m in kept_here if m not in team and m not in fresh_msgs)]
     if only_here:
         fresh_msgs = sorted([*fresh_msgs, *only_here], key=lambda m: m.get("created_at") or 0)
     return {
@@ -960,6 +975,7 @@ def _source_changes(chat: dict[str, Any]) -> dict[str, Any]:
         "source_mtime": mtime,
         "source_path": str(src),
         "text_version": plain_text.VERSION,
+        **({"reread": True} if away else {}),
     }
 
 
@@ -993,6 +1009,9 @@ def _chat_metas() -> list[dict[str, Any]]:
                 meta["uids"] = _chat_owned_uids(c)
                 # Gemt, før de interne tekster blev sorteret fra, eller af en ældre udgave, der skar lange svar over.
                 meta["cut"] = c.get("text_version") != plain_text.VERSION or _was_cut(c) or any(len(str(m.get("content") or "")) == 8000 for m in c.get("messages") or [])
+                # Gemini-samtaler fra andre maskiner stod før stille, selv om filens tid var gemt: læses én gang igen.
+                far = str(c.get("imported_uid") or "")
+                meta["cut"] = meta["cut"] or (_from_elsewhere(far) and accounts.is_agy(far.partition(":")[0]) and not c.get("reread"))
                 hit = _chat_meta[key] = (st.st_mtime_ns, st.st_size, meta)
             out.append(hit[2])
         except Exception:
@@ -1158,6 +1177,12 @@ def _import_item(item: dict[str, Any], project_id: str, auto: bool = False) -> d
     except Exception:
         pass
 
+    # Mappen på en anden maskine findes ikke nødvendigvis her, og så kan agenten ikke startes.
+    cwd, far_cwd = item["cwd"], {}
+    if item.get("remote_machine") and not Path(cwd).is_dir():
+        far_cwd = {"remote_cwd": cwd}
+        cwd = str(HOME / "projects") if (HOME / "projects").is_dir() else str(HOME)
+
     cid = secrets.token_hex(6)
     chat = {
         "id": cid,
@@ -1167,7 +1192,8 @@ def _import_item(item: dict[str, Any], project_id: str, auto: bool = False) -> d
         "kept": _MSG_KEEP,
         "text_version": plain_text.VERSION,
         "title": item["title"],
-        "cwd": item["cwd"],
+        "cwd": cwd,
+        **far_cwd,
         "provider": item["provider"],
         "model": "",
         "effort": "medium",

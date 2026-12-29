@@ -25,7 +25,7 @@ _PLAIN = {
     "ps": "Ser hvad der kører", "top": "Ser hvad der kører", "free": "Ser hvad der kører", "pgrep": "Ser hvad der kører", "uptime": "Ser hvad der kører", "ss": "Ser hvad der kører",
     "kill": "Stopper et program", "pkill": "Stopper et program", "sleep": "Venter lidt", "which": "Ser om et program er installeret", "ping": "Tjekker forbindelsen", "dig": "Tjekker forbindelsen", "nc": "Tjekker forbindelsen",
     "make": "Bygger programmet", "xcodebuild": "Bygger programmet", "gradle": "Bygger programmet", "tsc": "Tjekker koden for fejl", "eslint": "Tjekker koden for fejl", "ruff": "Tjekker koden for fejl",
-    "proeverum": "Prøver det i et prøverum", "testmaskine": "Prøver det på en testmaskine", "udbyder": "Beder en anden AI om hjælp", "browser": "Bruger din browser", "pc": "Bruger din computer", "usb": "Bruger en USB-enhed",
+    "proeverum": "Prøver det i et prøverum", "testmaskine": "Prøver det på en testmaskine", "udbyder": "Beder en anden AI om hjælp", "husk": "Bruger din huskeliste", "browser": "Bruger din browser", "pc": "Bruger din computer", "usb": "Bruger en USB-enhed",
     "ffmpeg": "Behandler lyd eller video", "sqlite3": "Slår op i en database", "psql": "Slår op i en database", "mysql": "Slår op i en database", "apt": "Installerer et program", "apt-get": "Installerer et program", "brew": "Installerer et program",
 }
 _SUB = {

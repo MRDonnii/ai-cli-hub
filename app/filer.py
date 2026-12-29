@@ -28,6 +28,7 @@ KNOWN: dict[str, tuple[str, type]] = {
     "browsers.json": ("Dine forbundne browsere", dict),
     "import_status.json": ("Status på hentede chats", dict),
     "guests.json": ("Dine gæster", dict),
+    "husk.json": ("Dine opgaver i Puls", dict),
     "links.json": ("Dine forbindelser", dict),
     "listen.json": ("Dine valg til tale", dict),
     "ollama.json": ("Dine valg til lokale modeller", dict),

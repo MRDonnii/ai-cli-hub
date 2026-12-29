@@ -424,6 +424,19 @@
     } else if (tries < 100) setTimeout(() => openWhenReady(id, tries + 1), 200);
   }
   window.__openWhenReady = openWhenReady; // computer-appen åbner samtalen fra spørgelinjen
+  // En besked, der peger på en side og ikke en samtale (påmindelser fra Puls).
+  function openSide(name, tries = 0) {
+    if (name !== 'assistent') return;
+    if (loggedIn() && window.__ui.open) {
+      clearWindows();
+      window.__ui.open(name);
+    } else if (tries < 100) setTimeout(() => openSide(name, tries + 1), 200);
+  }
+  const side = new URLSearchParams(location.search).get('side');
+  if (side) {
+    history.replaceState(null, '', location.pathname);
+    openSide(side);
+  }
   const wanted = new URLSearchParams(location.search).get('samtale');
   if (wanted) {
     if (wanted !== 'login') store.set('aihub_active_chat_id', wanted);
@@ -431,7 +444,7 @@
     openWhenReady(wanted);
   }
   if (supported) {
-    navigator.serviceWorker.addEventListener('message', (e) => openWhenReady(e.data?.samtale));
+    navigator.serviceWorker.addEventListener('message', (e) => { openSide(e.data?.side); openWhenReady(e.data?.samtale); });
     navigator.serviceWorker.startMessages();
     // Efter en genstart eller en ny nøgle meldes enheden til igen af sig selv.
     const renew = (tries = 0) => {

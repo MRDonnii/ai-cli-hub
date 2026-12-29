@@ -27,7 +27,7 @@ except ImportError:  # kommer med udvidelsen til browseren
     browser_link = None  # type: ignore[assignment]
 
 router = APIRouter()
-COMMANDS = ("pc", "usb", "browser", "udbyder", "maskine", "proeverum", "testmaskine")
+COMMANDS = ("pc", "usb", "browser", "udbyder", "maskine", "proeverum", "testmaskine", "husk")
 
 
 def _parts() -> list[Any]:

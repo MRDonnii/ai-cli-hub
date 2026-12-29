@@ -892,7 +892,7 @@ def _save_chat(chat: dict[str, Any]) -> None:
     tmp = p.with_name(f"{p.name}.{secrets.token_hex(4)}.tmp")
     try:
         with open(tmp, "w", encoding="utf-8") as f:
-            f.write(json.dumps(chat, indent=2, ensure_ascii=False))
+            f.write(json.dumps(chat, ensure_ascii=False))  # uden indryk: under den halve tid og mindre. raad.py leder efter »"part_of": "«, så behold mellemrummene
             f.flush()
             os.fsync(f.fileno())  # ellers kan samtalen være tom efter et strømsvigt
         tmp.replace(p)
@@ -1149,8 +1149,10 @@ def how_it_stands(chat: dict[str, Any]) -> dict[str, Any]:
     last = seen[-1] if seen else {}
     answer = last.get("role") == "assistant"
     failed = answer and bool(last.get("failed"))
+    steps = [s for p in last.get("parts") or [] for s in p.get("steps") or []] if answer else []
     return {
         "queue_held": _queue_held_meta(chat),
+        "last_asks": bool(steps) and steps[-1].get("kind") == "ask" and not steps[-1].get("qa"),  # et spørgsmål uden svar (Puls)
         "last_failed": failed,
         "last_interrupted": answer and bool(last.get("interrupted")),
         "last_at": int(last.get("created_at") or 0),
@@ -1216,6 +1218,7 @@ def _list_rows() -> list[dict[str, Any]]:
                     "imported_color": str(c.get("imported_color") or ""),
                     "external_url": str(c.get("external_url") or ""),
                     "sids": list(dict.fromkeys(s for s in [*(c.get("provider_sessions") or {}).values(), str(c.get("imported_uid") or "").rsplit(":", 1)[-1]] if s)),
+                    "part_of": bool(c.get("part_of") or c.get("panel_of")),  # en agent på et hold
                     "preview": _preview(c),
                     "question": _question(c),
                     "asked": _asked(c),
@@ -2221,6 +2224,11 @@ async def stream_chat_turn(
             can_control = "\n\n".join(t for t in (can_control, media.HELPERS_OFF) if t)
     if not is_chat and not merging and hub_command != "compact" and (way := media.DESCRIBE.get(accounts.family(active_provider))):
         can_control = "\n\n".join(t for t in (can_control, way) if t)
+    # Huskelisten er ejerens, så en samtale med en gæst hører ikke om den.
+    # Ved en skråstreg-kommando siges det kun, hvis det allerede er sagt, så der ikke hænges tekst på kommandoen.
+    if not (is_chat or merging or (alt and alt["aside"]) or hub_command == "compact" or guest or chat.get("guest") or chat.get("sync_hidden")
+            or (command and media.HUSK not in str(chat.get("told_control")))):
+        can_control = "\n\n".join(t for t in (can_control, media.HUSK) if t)
     told_control = f"{active_provider}:{can_control}"
     if can_control and (switched_provider or not existing_session_id or chat.get("told_control") != told_control):
         final_prompt += plain_text.note(can_control)

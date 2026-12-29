@@ -22,12 +22,17 @@ from typing import Any, Literal
 import psutil
 from urllib.parse import quote
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel, Field
 
-from app.login_guard import guarded
+from app import rooms
+
+rooms.guard_live_data()  # før noget andet fra hubben hentes, så en prøvehub aldrig rører de rigtige data
+
+from app.login_guard import guarded  # noqa: E402
 from app.auth import (
     KNOWN_COOKIE,
     OwnPageOnly,
@@ -81,7 +86,7 @@ from app.chat_manager import (
     update_chat_settings,
     upsert_chat_project,
 )
-from app import auth, headers, health, security_log, account_names, accounts, advisor, app_projects, backup, branch, browser_link, changes, chat_manager, claude_live, compact_advice, downloads, filer, gallery, guests, handover, links, listen, machines_api, media, ollama_manager, pictures, prefs, push, putaway, raad, ram_guard, reserve, reserve_api, reset_plan, rooms, rooms_api, search, since, slim, speech, spoerg, sprog, static_cache, styring, tailscale_manager, usb_link, vms, voice_worker, waiting, watch, welcome, working
+from app import auth, headers, health, security_log, account_names, accounts, advisor, app_projects, backup, branch, browser_link, changes, chat_manager, claude_live, compact_advice, downloads, filer, gallery, guests, handover, links, listen, machines_api, media, ollama_manager, pictures, prefs, push, putaway, raad, ram_guard, reserve, reserve_api, reset_plan, rooms_api, search, secret_env, since, slim, speech, spoerg, sprog, static_cache, styring, tailscale_manager, todo, usb_link, vms, voice_worker, waiting, watch, welcome, working
 from app.companion_manager import (
     close_logged_out,
     handle_companion_message,
@@ -202,6 +207,7 @@ def _watch_memory() -> None:
 async def start_background(first: bool = True) -> None:
     """Alt det, kun den aktive udgave må gøre. `first`: containeren er lige startet."""
     sprog.begin()  # først her: under en opdatering skriver den gamle udgave stadig i de samme indstillinger
+    await asyncio.to_thread(secret_env.scrub_tmux)  # før der startes nye agenter
     # Agenternes start kan vare flere sekunder, så resten venter ikke på den.
     agents = asyncio.create_task(asyncio.to_thread(boot_autostart_services))
     accounts.remember()
@@ -583,6 +589,7 @@ app.include_router(welcome.router)
 app.include_router(branch.router)
 app.include_router(since.router)
 app.include_router(watch.router)
+app.include_router(todo.router)
 app.include_router(putaway.router)
 app.include_router(working.router)
 app.include_router(spoerg.router)
@@ -1222,7 +1229,10 @@ async def api_chats_get(chat_id: str, request: Request, have: str = "", followin
         chat_out = None
     else:
         chat_out = await asyncio.to_thread(slim.light, chat) if light else chat
-    return {"chat": chat_out, "sig": sig, "active_run": active, "asks": asks, "tip": None if quiet else compact_advice.for_chat(chat, time.time())}
+    # Det levende (svaret i gang og spørgsmålene) kopieres her, for det kan ændre sig imens. Selve samtalen er vores egen.
+    rest = jsonable_encoder({"sig": sig, "active_run": active, "asks": asks, "tip": None if quiet else compact_advice.for_chat(chat, time.time())})
+    # En stor samtale tager over 100 ms at pakke til JSON. Det sker i en tråd, så andre kald ikke står stille imens.
+    return await asyncio.to_thread(JSONResponse, {"chat": chat_out, **rest})
 
 
 @app.post("/api/chats/{chat_id}/compact-no")

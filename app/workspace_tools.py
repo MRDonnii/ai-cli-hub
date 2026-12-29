@@ -204,6 +204,7 @@ def _run_git(cwd: str, args: list[str], timeout: int = 15) -> tuple[int, str, st
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_GLOBAL": "/dev/null",
         "GIT_TERMINAL_PROMPT": "0",
+        **({"GIT_OPTIONAL_LOCKS": "0"} if args[0] in _LOOKS else {}),  # at kigge må ikke spærre for en agent, der gemmer imens
     }
     env.update(_git_config(target, args, env))
     try:

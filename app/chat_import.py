@@ -13,7 +13,8 @@ import re
 import secrets
 import time
 import zipfile
-from datetime import datetime, timezone
+from collections import deque
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -433,12 +434,41 @@ def _parse_markdown_or_text(text: str, filename: str, now: int) -> list[dict[str
     }]
 
 
+_MONTHS = {"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "maj": 5, "jun": 6, "jul": 7, "aug": 8, "sep": 9, "oct": 10, "okt": 10, "nov": 11, "dec": 12}
+# "Dec 1, 2026, 10:15:00 AM CET" eller "1. dec. 2026, 10.15.00 CET"
+_TAKEOUT_TIME_RE = re.compile(
+    r"(?:(\d{1,2})\.?\s+([^\W\d]{3,})\.?|([^\W\d]{3,})\.?\s+(\d{1,2}),)\s*(\d{4}),?\s+(?:kl\.\s*)?(\d{1,2})[.:](\d{2})(?:[.:](\d{2}))?"
+    r"\s*([AP]M)?\s*([A-Z]{2,5}(?:[+-]\d{1,2}(?::\d{2})?)?)?"
+)
+
+
+def _takeout_time(line: str) -> int:
+    """Tidsstemplet fra en linje i Takeout, eller 0, hvis linjen ikke er et."""
+    m = _TAKEOUT_TIME_RE.fullmatch(line.strip())
+    month = _MONTHS.get((m[2] or m[3]).lower()[:3]) if m else None
+    if not month:
+        return 0
+    hour = int(m[6]) % 12 + (12 if m[9] == "PM" else 0) if m[9] else int(m[6])
+    zone = m[10] or ""
+    shift = re.search(r"[+-]\d+", zone)
+    offset = int(shift[0]) if shift else {"CET": 1, "CEST": 2}.get(zone, 0)
+    try:
+        at = datetime(int(m[5]), month, int(m[1] or m[4]), hour, int(m[7]), int(m[8] or 0), tzinfo=timezone(timedelta(hours=offset)))
+    except ValueError:
+        return 0
+    return int(at.timestamp())
+
+
 def _parse_takeout_html(raw_html: str, filename: str, now: int) -> list[dict[str, Any]]:
     # Google Takeout MyActivity.html (Gemini Apps) eller eksporteret HTML-chat
     if "outer-cell" in raw_html and ("Gemini" in raw_html or "Prompted" in raw_html):
-        cells = re.findall(r'<div class="content-cell[^"]*">(.*?)</div>', raw_html, flags=re.S | re.I)
+        cells = re.findall(r'<div class="(content-cell[^"]*)">(.*?)</div>', raw_html, flags=re.S | re.I)
+        has_body = any("body-1" in cls for cls, _ in cells)
         out: list[dict[str, Any]] = []
-        for idx, cell in enumerate(cells):
+        for cls, cell in cells:
+            # Hver post har også en tom højrecelle og en "Products:"-celle, som ikke er samtaler.
+            if "text-right" in cls or "caption" in cls or (has_body and "body-1" not in cls):
+                continue
             plain = re.sub(r"<br\s*/?>", "\n", cell, flags=re.I)
             plain = re.sub(r"<[^>]+>", "", html_lib.unescape(plain)).strip()
             if not plain or len(plain) < 4:
@@ -448,17 +478,21 @@ def _parse_takeout_html(raw_html: str, filename: str, now: int) -> list[dict[str
                 continue
             prompt = re.sub(r"^(?:Prompted|Spurgte)\s+", "", lines[0], flags=re.I).strip()
             rest = "\n".join(lines[1:]).strip()
-            msgs = [{"role": "user", "content": prompt, "created_at": now, "model": ""}]
+            when = next((ln for ln in lines[1:] if _takeout_time(ln)), "")
+            at = _takeout_time(when) or now
+            msgs = [{"role": "user", "content": prompt, "created_at": at, "model": ""}]
             if rest:
-                msgs.append({"role": "assistant", "content": rest, "created_at": now, "model": "gemini"})
+                msgs.append({"role": "assistant", "content": rest, "created_at": at, "model": "gemini"})
             out.append({
                 "source": "gemini-web",
-                "external_id": _short_hash(f"takeout:{idx}:{prompt[:120]}"),
+                "takeout": True,
+                # Ikke cellens nummer: det nyeste står øverst, så numrene flytter sig fra eksport til eksport.
+                "external_id": _short_hash(f"takeout:{when or rest}:{prompt[:200]}"),
                 "title": prompt[:100] or "Gemini Chat",
                 "url": "",
                 "model": "gemini",
-                "created_at": now,
-                "updated_at": now,
+                "created_at": at,
+                "updated_at": at,
                 "messages": msgs,
             })
         if out:
@@ -479,9 +513,11 @@ def parse_export_bytes(filename: str, raw_bytes: bytes) -> list[dict[str, Any]]:
             names = [n for n in zf.namelist() if not n.endswith("/") and "__MACOSX" not in n]
             # Foretræk conversations.json først, og undgå bruger-/metadatafiler uden beskeder
             skip_json = {"users.json", "projects.json", "shared_conversations.json", "message_feedback.json", "model_comparisons.json"}
+            # ChatGPT lægger de samme samtaler i chat.html; uden scripts er der kun sidens titel tilbage.
+            has_json = any(Path(n).name.lower().startswith("conversations") and n.lower().endswith(".json") for n in names)
             for name in names:
                 base = Path(name).name.lower()
-                if base in skip_json or base.startswith("."):
+                if base in skip_json or base.startswith(".") or (has_json and base == "chat.html"):
                     continue
                 try:
                     info = zf.getinfo(name)
@@ -586,12 +622,31 @@ def _find_chat_by_uid(uid: str) -> dict[str, Any] | None:
     return None
 
 
+def _takeout_key(messages: list[dict[str, Any]]) -> str:
+    return "|".join(_msg_sig(str(m.get("role") or ""), str(m.get("content") or "")) for m in messages[:2])
+
+
+def _takeout_chats() -> dict[str, str]:
+    """Gemini-chats efter spørgsmål og svar, så dem med de gamle Takeout-id'er (cellens nummer) genkendes."""
+    from app.chat_manager import _list_rows, load_chat
+
+    out: dict[str, str] = {}
+    for row in _list_rows():
+        if not re.fullmatch(r"ext:gemini-web:[0-9a-f]{16}", str(row.get("imported_uid") or "")):
+            continue
+        msgs = [m for m in (load_chat(row["id"]) or {}).get("messages") or [] if m.get("imported")]
+        if len(msgs) >= 2:  # svaret har datolinjen med og peger derfor på netop den post
+            out[_takeout_key(msgs)] = row["id"]
+    return out
+
+
 def upsert_conversation(
     conv: dict[str, Any],
     *,
     projects: list[dict[str, Any]] | None = None,
     forced_project_id: str = "",
     auto: bool = False,
+    takeout: dict[str, str] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Opretter eller opdaterer en importeret chat uden dubletter.
 
@@ -637,6 +692,9 @@ def upsert_conversation(
 
     with CHAT_LOCK:
         existing = _find_chat_by_uid(uid)
+        if not existing and takeout and conv.get("takeout") and len(incoming) == 2:
+            old_id = takeout.get(_takeout_key(incoming))
+            existing = load_chat(old_id) if old_id else None
         if existing:
             fresh = load_chat(existing["id"]) or existing
             if auto and fresh.get("deleted"):
@@ -667,14 +725,28 @@ def upsert_conversation(
                     }
                     changed = True
 
-            seen = {_msg_sig(str(m.get("role") or ""), str(m.get("content") or "")) for m in existing_msgs}
+            # Hver gemt besked dækker én indkommende, så et nyt "ja" eller "tak" ikke ses som allerede hentet.
+            have: dict[str, deque[int]] = {}
+            for i, m in enumerate(existing_msgs):
+                if m.get("imported"):
+                    have.setdefault(_msg_sig(str(m.get("role") or ""), str(m.get("content") or "")), deque()).append(i)
+            used_ids = {m.get("id") for m in existing_msgs}
+            before: dict[int, list[dict[str, Any]]] = {}  # huller fyldes dér, hvor beskeden hører til
+            waiting: list[dict[str, Any]] = []
             for idx, m in enumerate(incoming):
                 sig = _msg_sig(m["role"], m["content"])
-                if sig in seen:
+                if have.get(sig):
+                    at = have[sig].popleft()
+                    if waiting:
+                        before.setdefault(at, []).extend(waiting)
+                        waiting = []
                     continue
-                seen.add(sig)
-                existing_msgs.append({
-                    "id": f"ext_{_short_hash(f'{uid}:{idx}:{sig}')}",
+                mid = f"ext_{_short_hash(f'{uid}:{idx}:{sig}')}"
+                if mid in used_ids:
+                    mid = f"ext_{secrets.token_hex(8)}"
+                used_ids.add(mid)
+                waiting.append({
+                    "id": mid,
                     "role": m["role"],
                     "content": m["content"],
                     "created_at": m["created_at"],
@@ -682,6 +754,7 @@ def upsert_conversation(
                     **({"provider": default_prov, "model": m["model"], "imported_source": source} if m["role"] == "assistant" else {}),
                 })
                 changed = True
+            existing_msgs = [x for i, m in enumerate(existing_msgs) for x in (*before.get(i, ()), m)] + waiting
 
             if forced_project_id and not fresh.get("project_manual"):
                 if fresh.get("project_id") != forced_project_id:
@@ -767,6 +840,7 @@ def import_export(
     convs = convs[: max(1, min(2000, int(limit or 300)))]
 
     projects = list_chat_projects()
+    takeout = _takeout_chats() if any(c.get("takeout") for c in convs) else {}
     stats: dict[str, Any] = {
         "filename": filename,
         "imported": 0,
@@ -779,7 +853,7 @@ def import_export(
     }
     for conv in convs:
         try:
-            action, chat = upsert_conversation(conv, projects=projects, forced_project_id=project_id, auto=False)
+            action, chat = upsert_conversation(conv, projects=projects, forced_project_id=project_id, auto=False, takeout=takeout)
             stats[action] = stats.get(action, 0) + 1
             if chat.get("id") and not stats["last_chat_id"]:
                 stats["last_chat_id"] = chat["id"]

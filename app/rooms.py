@@ -29,6 +29,7 @@ from app import ram_guard
 ROOT = Path(os.environ.get("AI_HUB_ROOMS_DIR", "/tmp/proeverum"))
 STORE = Path(os.environ.get("AI_HUB_DATA_DIR", "/data")) / "proeverum"  # browserne. Overlever en opdatering
 MARK = "AI_HUB_PROEVERUM"  # rummets mappe. Står i miljøet hos alt, der kører i rummet, så det kan findes, også hvis vogteren er død
+LIVE_DATA = Path("/data")  # den rigtige hubs data i containeren
 ROOMS, BROWSERS = 6, 2  # så mange ad gangen, resten venter
 CORES = 2
 MEMORY, MEMORY_MAX, BROWSER_MEMORY = 1500, 6000, 2500  # MB
@@ -459,7 +460,21 @@ def _room_env(room: dict[str, Any]) -> dict[str, str]:
     folder = ROOT / room["name"]
     ports = {f"PORT{i + 1 if i else ''}": str(p) for i, p in enumerate(room["ports"])}
     return {**_base_env(), "HOME": str(folder / "hjem"), "TMPDIR": str(folder / "tmp"), "TMUX_TMPDIR": str(folder / "tmp"),
+            "AI_HUB_DATA_DIR": str(folder / "hjem" / "data"), "AI_HUB_LIVE_DATA": room.get("live") or str(LIVE_DATA),  # en prøvehub får sine egne data
+            "AI_HUB_RUN_DIR": str(folder / "run"),  # ellers deler en prøvehub pid-filer med den rigtige og kan stoppe dens Tailscale
+            "AI_HUB_WHISPER_CACHE": str(Path(room.get("live") or LIVE_DATA) / "whisper-models"),  # talemodellen på 2 GB hentes ikke forfra
             "HOST": "127.0.0.1", **ports, "URL": f"http://127.0.0.1:{room['ports'][0]}", "RUM": str(folder), **room["env"], MARK: str(folder)}
+
+
+def guard_live_data() -> None:
+    """En hub, der prøves i et rum, må aldrig skrive i den rigtige hubs data, heller ikke når mappen er skrevet i kommandoen."""
+    if not os.environ.get(MARK):
+        return
+    data = Path(os.environ.get("AI_HUB_DATA_DIR") or LIVE_DATA).resolve()
+    for live in (LIVE_DATA, Path(os.environ.get("AI_HUB_LIVE_DATA") or LIVE_DATA)):
+        if data.is_relative_to(live.resolve()):
+            raise SystemExit(f"Hubben starter ikke: et prøverum må ikke bruge den rigtige hubs data ({data}). "
+                             "Fjern AI_HUB_DATA_DIR fra kommandoen, så bruger hubben rummets egen mappe.")
 
 
 def start(name: str, command: list[str], *, about: str = "", copy: str = "", inside: str = "", memory: int = MEMORY,
@@ -497,7 +512,7 @@ def start(name: str, command: list[str], *, about: str = "", copy: str = "", ins
         return _make(folder, fd, copy, {
             "name": name, "about": about.strip()[:120], "agent": agent, "owner": owner, "command": command, "place": place,
             "cwd": str(Path(inside).resolve() if inside else folder / "mappe"), "memory": memory, "idle": idle, "life": life,
-            "env": env or {}, "state": "run"})
+            "env": env or {}, "state": "run", "live": os.environ.get("AI_HUB_DATA_DIR") or str(LIVE_DATA)})
     finally:
         os.close(fd)
         if making >= 0:
@@ -508,8 +523,12 @@ def _make(folder: Path, fd: int, copy: str, order: dict[str, Any]) -> dict[str, 
     name = order["name"]
     try:
         (ROOT / ".slut" / name).unlink(missing_ok=True)
-        for sub in ("hjem", "tmp", "mappe"):
+        for sub in ("hjem", "tmp", "mappe", "run"):
             (folder / sub).mkdir(mode=0o700)
+        # Hjælpekommandoerne i rummet skal stadig finde den udgave, der kører
+        live = Path(os.environ.get("AI_HUB_RUN_DIR", "/run/ai-hub")) / "active"
+        if live.exists():
+            (folder / "run" / "active").symlink_to(live.resolve())
         if copy:
             # Med rummets egne grænser, og stoppes kommandoen, stopper kopien også
             if _here(["cp", "-a", "--reflink=auto", f"{Path(copy).resolve()}/.", str(folder / "mappe")], {**_base_env(), MARK: str(folder)},

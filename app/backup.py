@@ -34,7 +34,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Uplo
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from app import accounts, auth, chat_manager, filer, guests, prefs, security_log, skills_manager
+from app import accounts, auth, chat_manager, filer, guests, prefs, secret_env, security_log, skills_manager
 from app.auth import get_current_user
 from app.self_update import APP_VERSION
 
@@ -126,6 +126,7 @@ KNOWN_FILES: frozenset[str] = frozenset({
     "welcome.json",
     "skills.json",
     "schedules.json",
+    "husk.json",
     "reset_plans.json",
     "account_names.json",
     "accounts.json",
@@ -1033,6 +1034,12 @@ def _merge_json_file(rel: str, local_raw: bytes, inc_raw: bytes) -> tuple[bytes 
         out = {**local, "tasks": merged_tasks}
         return json.dumps(out, indent=2, ensure_ascii=False).encode("utf-8"), added
 
+    if rel == "husk.json" and isinstance(local, dict) and isinstance(incoming, dict):
+        merged_tasks, added = _merge_list_by_id(local.get("tasks"), incoming.get("tasks"))
+        if not added:
+            return None, 0
+        return json.dumps({**local, "tasks": merged_tasks}, indent=2, ensure_ascii=False).encode("utf-8"), added
+
     if rel == "reset_plans.json" and isinstance(local, dict) and isinstance(incoming, dict):
         out = dict(local)
         added = 0
@@ -1438,7 +1445,7 @@ def scheduled_snapshot(
     keep_days: int = 7,
 ) -> dict[str, Any]:
     """Laver et lokalt snapshot i BACKUPS_DIR og sletter automatiske snapshots ældre end `keep_days` døgn."""
-    pwd = password or os.environ.get("AI_HUB_BACKUP_PASSWORD", "")
+    pwd = password or secret_env.get("AI_HUB_BACKUP_PASSWORD")
     encrypted = len(pwd) >= _MIN_PASSWORD and bool(pwd.strip())
     use_secrets = bool(include_secrets and encrypted)
     use_password = pwd if encrypted else ""

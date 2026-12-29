@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
-MODEL_CACHE_DIR = DATA_DIR / "whisper-models"
+MODEL_CACHE_DIR = Path(os.environ.get("AI_HUB_WHISPER_CACHE") or DATA_DIR / "whisper-models")
 WHISPER_MODEL_NAME = os.environ.get("AI_HUB_WHISPER_MODEL", "large-v3-turbo")
 WHISPER_FALLBACK_MODEL = os.environ.get("AI_HUB_WHISPER_FALLBACK_MODEL", "small")
 WHISPER_INITIAL_PROMPT = os.environ.get(

@@ -25,7 +25,7 @@ from fastapi.requests import HTTPConnection
 from fastapi.responses import JSONResponse
 from starlette.datastructures import Headers
 
-from app import security_log
+from app import secret_env, security_log
 from app.handover import RELAY_FLAG
 
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
@@ -33,7 +33,7 @@ AUTH_FILE = DATA_DIR / "auth.json"
 SESSION_COOKIE = "ai_hub_session"
 SESSION_TTL = 60 * 60 * 24 * 30  # 30 dage
 TRUSTED_PROXY_HEADER = os.environ.get("AI_HUB_TRUSTED_PROXY_HEADER", "").strip()
-TRUSTED_PROXY_SECRET = os.environ.get("AI_HUB_TRUSTED_PROXY_SECRET", "").strip()
+TRUSTED_PROXY_SECRET = secret_env.get("AI_HUB_TRUSTED_PROXY_SECRET").strip()
 TRUSTED_PROXY_SECRET_HEADER = os.environ.get("AI_HUB_TRUSTED_PROXY_SECRET_HEADER", "X-AI-Hub-Proxy-Secret").strip()
 TRUSTED_PROXIES = os.environ.get("AI_HUB_TRUSTED_PROXIES", "").strip()
 CALLER: contextvars.ContextVar[str] = contextvars.ContextVar("aihub_caller", default="")  # adressen bag det login, der prøves lige nu. Sat af login_guard.py
@@ -170,7 +170,7 @@ def _write(path: Path, raw: bytes) -> None:
 
 def _first_auth() -> dict[str, Any]:
     init_user = os.environ.get("AI_HUB_INIT_USER", "aihub").strip() or "aihub"
-    init_pass = os.environ.get("AI_HUB_INIT_PASSWORD", "").strip()
+    init_pass = secret_env.get("AI_HUB_INIT_PASSWORD").strip()
     generated = not init_pass
     if generated:
         init_pass = secrets.token_urlsafe(12)

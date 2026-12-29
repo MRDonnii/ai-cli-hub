@@ -13,6 +13,7 @@ import subprocess
 import tarfile
 import threading
 import time
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,7 @@ _LAST_BG_SYNC = 0.0
 _BG_INTERVAL_SEC = 600  # hvert 10. minut i baggrunden
 _MAX_ARCHIVE_BYTES = 80 * 1024 * 1024
 _MAX_SINGLE_FILE_BYTES = 16 * 1024 * 1024
+_SINCE_MARGIN_SEC = 120  # overlap, så en fil, der blev skrevet under sidste runde, ikke smutter
 
 
 def _remote_root() -> Path:
@@ -60,14 +62,16 @@ def _safe_rel_path(member_name: str) -> str | None:
     return clean
 
 
-def _remote_collect_script(own_marker: str, days: int = 30) -> str:
+def _remote_collect_script(own_marker: str, days: int = 30, since_age: int = 0) -> str:
+    # since_age: sekunder siden sidste vellykkede synk. Regnet som alder, så maskinens ur ikke behøver passe med hubbens.
+    window = min(since_age, int(days) * 86400) if since_age > 0 else int(days) * 86400
     # Bruger python3 på den fjerne maskine (eller find+tar fallback), så stier og størrelser filtreres sikkert
     return (
         "cd \"$HOME\" 2>/dev/null || exit 0; "
         f"[ -f .aihub-home-id ] && [ \"$(cat .aihub-home-id 2>/dev/null)\" = \"{own_marker}\" ] && exit 0; "
         "python3 -c '"
-        "import io, os, sys, tarfile, time\n"
-        f"cutoff = time.time() - {int(days)} * 86400\n"
+        "import io, os, pathlib, sys, tarfile, tempfile, time\n"
+        f"cutoff = time.time() - {int(window)}\n"
         "files = []\n"
         "for root_name in sorted(os.listdir(\".\")):\n"
         "    if not (root_name.startswith(\".claude\") or root_name.startswith(\".codex\") or root_name == \".gemini\"):\n"
@@ -98,15 +102,44 @@ def _remote_collect_script(own_marker: str, days: int = 30) -> str:
         "files.sort(reverse=True)\n"
         "total = 0\n"
         "with tarfile.open(fileobj=sys.stdout.buffer, mode=\"w|gz\") as tf:\n"
-        "    for _, rel in files[:250]:\n"
+        "    for mtime, rel in files[:250]:\n"
+        "        snap = tmp = \"\"\n"
+        # Er databasen i brug, ligger de nyeste rækker i -wal, så der sendes et samlet øjebliksbillede
+        "        if rel.endswith(\".db\") and os.path.exists(rel + \"-wal\"):\n"
+        "            try:\n"
+        "                import sqlite3\n"
+        "                mtime = max(mtime, os.path.getmtime(rel + \"-wal\"))\n"
+        "                fd, tmp = tempfile.mkstemp()\n"
+        "                os.close(fd)\n"
+        "                src = sqlite3.connect(pathlib.Path(rel).resolve().as_uri() + \"?mode=ro\", uri=True)\n"
+        "                dst = sqlite3.connect(tmp)\n"
+        "                src.backup(dst)\n"
+        "                dst.execute(\"PRAGMA journal_mode=DELETE\")\n"
+        "                dst.close()\n"
+        "                src.close()\n"
+        "                snap = tmp\n"
+        "            except Exception:\n"
+        "                if tmp:\n"
+        "                    os.remove(tmp)\n"
         "        try:\n"
-        "            sz = os.path.getsize(rel)\n"
+        "            sz = os.path.getsize(snap or rel)\n"
         "        except OSError:\n"
         "            continue\n"
         f"        if total + sz > {_MAX_ARCHIVE_BYTES}:\n"
         "            break\n"
         "        total += sz\n"
-        "        tf.add(rel, recursive=False)\n"
+        # Kan filen ikke åbnes, springes den over, så resten stadig kommer med
+        "        try:\n"
+        "            fh = open(snap or rel, \"rb\")\n"
+        "        except OSError:\n"
+        "            continue\n"
+        "        with fh:\n"
+        "            info = tf.gettarinfo(arcname=rel, fileobj=fh)\n"
+        "            if snap:\n"
+        "                info.mtime = mtime\n"
+        "            tf.addfile(info, fh)\n"
+        "        if snap:\n"
+        "            os.remove(snap)\n"
         "'"
     )
 
@@ -128,7 +161,17 @@ def sync_machine(machine: dict[str, Any], days: int = 30) -> dict[str, Any]:
     mid = str(machine["id"])
     mname = str(machine.get("name") or mid)
     marker = _own_home_marker()
-    cmd = machines_manager.argv(machine, _remote_collect_script(marker, days=days), raw=True, mux=True)
+    dest_root = _remote_root() / mid
+    meta_path = dest_root / "_machine.json"
+    try:
+        last = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        last = {}
+    # Tiden gælder kun samme adresse; er spejlet væk eller maskinen en anden, hentes alt igen
+    ok_at = int(last.get("ok_at") or 0) if last.get("ssh") == machine.get("ssh") else 0
+    started = int(time.time())
+    since_age = started - ok_at + _SINCE_MARGIN_SEC if ok_at and ok_at <= started else 0
+    cmd = machines_manager.argv(machine, _remote_collect_script(marker, days=days, since_age=since_age), raw=True, mux=True)
     try:
         proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=35)
     except subprocess.TimeoutExpired:
@@ -136,7 +179,7 @@ def sync_machine(machine: dict[str, Any], days: int = 30) -> dict[str, Any]:
     except OSError as exc:
         return {"id": mid, "name": mname, "ok": False, "files": 0, "error": str(exc)}
 
-    if proc.returncode != 0 and not proc.stdout:
+    if proc.returncode != 0:  # et halvt arkiv bruges ikke
         err = (proc.stderr.decode("utf-8", errors="replace").strip().splitlines() or ["Kunne ikke nå maskinen"])[-1][:140]
         return {"id": mid, "name": mname, "ok": False, "files": 0, "error": err}
 
@@ -146,10 +189,9 @@ def sync_machine(machine: dict[str, Any], days: int = 30) -> dict[str, Any]:
     if len(proc.stdout) > _MAX_ARCHIVE_BYTES + 1024 * 1024:
         return {"id": mid, "name": mname, "ok": False, "files": 0, "error": "Arkivet var for stort"}
 
-    dest_root = _remote_root() / mid
     dest_root.mkdir(parents=True, exist_ok=True)
-    meta_path = dest_root / "_machine.json"
-    meta_path.write_text(json.dumps({"id": mid, "name": mname, "synced_at": int(time.time())}, ensure_ascii=False), encoding="utf-8")
+    meta = {"id": mid, "name": mname, "synced_at": int(time.time()), "ssh": machine.get("ssh"), "ok_at": ok_at}
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
 
     extracted = 0
     try:
@@ -169,10 +211,11 @@ def sync_machine(machine: dict[str, Any], days: int = 30) -> dict[str, Any]:
                 data = fobj.read(_MAX_SINGLE_FILE_BYTES + 1)
                 if len(data) > _MAX_SINGLE_FILE_BYTES:
                     continue
+                is_db = target.suffix == ".db"
                 if target.is_file():
                     try:
                         st = target.stat()
-                        if st.st_size == len(data) and abs(st.st_mtime - member.mtime) < 1.0:
+                        if st.st_size == len(data) and (target.read_bytes() == data if is_db else abs(st.st_mtime - member.mtime) < 1.0):
                             continue
                     except OSError:
                         pass
@@ -181,11 +224,24 @@ def sync_machine(machine: dict[str, Any], days: int = 30) -> dict[str, Any]:
                 tmp.write_bytes(data)
                 os.utime(tmp, (member.mtime, member.mtime))
                 tmp.replace(target)
+                if is_db:  # rester fra en ældre kopi må ikke læses oven i den nye
+                    for extra in ("-wal", "-shm"):
+                        target.with_name(target.name + extra).unlink(missing_ok=True)
                 extracted += 1
-    except (tarfile.TarError, OSError):
+        meta_path.write_text(json.dumps({**meta, "ok_at": started}, ensure_ascii=False), encoding="utf-8")
+    except (tarfile.TarError, OSError, EOFError, zlib.error):
         return {"id": mid, "name": mname, "ok": False, "files": extracted, "error": "Kunne ikke læse filerne fra maskinen"}
 
     return {"id": mid, "name": mname, "ok": True, "files": extracted}
+
+
+def _sync_safely(machine: dict[str, Any]) -> dict[str, Any]:
+    """Én maskine, der fejler uventet, må ikke stoppe de andre."""
+    try:
+        return sync_machine(machine)
+    except Exception as exc:
+        print(f"Maskinsynk fejlede for {machine.get('id')}: {exc!r}", flush=True)
+        return {"id": machine.get("id"), "name": machine.get("name") or machine.get("id"), "ok": False, "files": 0, "error": "Kunne ikke læse filerne fra maskinen"}
 
 
 def sync_all_machines(force: bool = False) -> dict[str, Any]:
@@ -201,7 +257,7 @@ def sync_all_machines(force: bool = False) -> dict[str, Any]:
             m for m in machines_manager._load()
             if not machines_manager.is_local(m) and not machines_manager.is_unraid(m) and m.get("os") != "windows" and m.get("ssh")
         ]
-        results = [sync_machine(m) for m in full_list]
+        results = [_sync_safely(m) for m in full_list]
         total_files = sum(int(r.get("files") or 0) for r in results)
         summary = {
             "last_machine_sync": int(time.time()),

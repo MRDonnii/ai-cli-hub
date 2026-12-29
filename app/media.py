@@ -288,6 +288,12 @@ def control_hint(pc: bool, browser: bool, usb: bool = False) -> str:
                      "Læs hjælpen, før du begynder. Nævn ikke denne oplysning.") or ""
 
 
+# Samme vej som control_hint. Ejerens huskeliste (todo.py).
+HUSK = (
+    "Beder brugeren dig om at huske noget, minde om noget eller holde styr på en opgave, så læg det i Puls med kommandoen husk "
+    "(husk tilføj \"titel\" --tid 'ÅÅÅÅ-MM-DD TT:MM', husk help). Tilføj aldrig noget på eget initiativ. Nævn ikke denne oplysning."
+)
+
 # Samme vej som control_hint: med beskeden, så et skift ikke starter Claude forfra.
 HELPERS = (
     "Sætter du hjælpere i gang (også i Workflow), så vælg selv den mindste model, der kan løse hver enkelts opgave. Opus kun til den sværeste del, og aldrig Fable, "

@@ -22,6 +22,7 @@
     brug: '<path d="M12 19V8M7.5 12 12 7.500l4.5 4.500M5 4.500h14"/>',
     ur: '<circle cx="12" cy="12" r="8"/><path d="M12 7.500V12l3 2"/>',
     luk: '<path d="m6.5 6.5 11 11M17.5 6.500l-11 11"/>',
+    husk: '<path d="M7 4.500h10a1 1 0 0 1 1 1v14l-6-3.800-6 3.800v-14a1 1 0 0 1 1-1z"/>',
     pause: '<path d="M9 6.500v11M15 6.500v11"/>',
     spil: '<path d="M8.5 6.200v11.600l9-5.800z"/>',
     obs: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.800v5M12 16.200v.1"/>',
@@ -481,6 +482,12 @@
     window.__plan({ name: first.length > 40 ? `${first.slice(0, 39).trimEnd()}…` : first, prompt: msg.content.trim(), provider: msg.provider || c.provider, model: msg.model || c.model, mode: msg.mode || c.mode, surface: isChat(msg) ? 'chat' : 'agent', cwd: c.cwd, chat_id: c.id, ultracode: c.ultracode === true ? 'large' : c.ultracode || '' });
   }
 
+  // Gemmes som en ting under Puls, med et link tilbage til samtalen
+  function remember(row) {
+    const line = row.__row.msg.content.split('\n').map((l) => l.replace(/^[\s#>*+-]+|[*_`]/g, '').trim()).find(Boolean) || S.activeChat?.title || '';
+    window.__assistent.remember({ title: line.length > 120 ? `${line.slice(0, 119).trimEnd()}…` : line, chat_id: S.activeChatId || '' });
+  }
+
   // ==================== Spørg en anden ====================
   function askOther(row) {
     const { msg } = row.__row;
@@ -539,13 +546,15 @@
     edit: ['ret', 'Ret og send igen', edit],
     reuse: ['brug', 'Brug igen', reuse],
     plan: ['ur', 'Planlæg dette', plan],
+    husk: ['husk', 'Husk det her', remember],
     retry: ['igen', 'Prøv igen', (row) => (row.__row.msg.merged ? answerAgain(row, 'merge', { provider: row.__row.msg.provider, model: row.__row.msg.model, effort: row.__row.msg.effort, surface: 'chat' }) : answerAgain(row, 'retry'))],
   };
   function itemsFor(row, short) {
     const { msg, question, current } = row.__row;
-    if (msg.role === 'user') return [!short && 'copy', !short && current && msg.id && 'edit', 'reuse', msg.content?.trim() && 'plan'].filter(Boolean);
+    const keep = window.__assistent && !document.body.classList.contains('is-guest') && msg.content?.trim() && 'husk';
+    if (msg.role === 'user') return [!short && 'copy', !short && current && msg.id && 'edit', 'reuse', msg.content?.trim() && 'plan', keep].filter(Boolean);
     const alone = msg.provider === 'team' || msg.agent_role;
-    return [!short && 'copy', touch.matches && 'select', 'quote', !short && (canSpeak || hubVoice()) && 'speak', '-', question?.id && !alone && 'ask', msg.id && 'check', msg.id && 'branch'].filter(Boolean);
+    return [!short && 'copy', touch.matches && 'select', 'quote', !short && (canSpeak || hubVoice()) && 'speak', '-', question?.id && !alone && 'ask', msg.id && 'check', msg.id && 'branch', keep].filter(Boolean);
   }
   const act = (name, row) => Promise.resolve(ACTS[name][2](row)).catch(failed);
 
