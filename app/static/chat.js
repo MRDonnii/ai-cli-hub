@@ -831,7 +831,8 @@
     const have = kept.get(cid)?.sig === chatState.sigs[cid] ? chatState.sigs[cid] || '' : '';
     let data;
     try {
-      data = await api(chatUrl(cid, have && `have=${encodeURIComponent(have)}`));
+      // Uden en frist bliver den forrige samtale stående uden et ord, hvis svaret aldrig kommer.
+      data = await api(chatUrl(cid, have && `have=${encodeURIComponent(have)}`), { signal: AbortSignal.timeout(30000) });
     } catch (err) {
       if (early) return; // den står der allerede, og poll prøver selv igen (og ser, hvis den er slettet)
       throw err;
@@ -840,7 +841,7 @@
     if (!data.chat) {
       const k = kept.get(cid);
       // Sjældent: det huskede er glemt imens. Så hentes den helt.
-      data = k?.sig === data.sig ? { ...data, chat: k.chat } : await api(chatUrl(cid));
+      data = k?.sig === data.sig ? { ...data, chat: k.chat } : await api(chatUrl(cid), { signal: AbortSignal.timeout(30000) });
       if (!isLatest()) return;
     }
     keep(cid, data.chat, data.sig, data.asks);
