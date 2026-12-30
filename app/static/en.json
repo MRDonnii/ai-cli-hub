@@ -3183,7 +3183,8 @@
     "Der er for mange åbne opgaver. Gør nogle færdige eller slet dem først": "There are too many open tasks. Finish or delete some first",
     "Skriv klokkeslættet som TT:MM": "Write the time as HH:MM",
     "Opgaven findes ikke": "The task does not exist",
-    "Bruger din huskeliste": "Using your to-do list"
+    "Bruger din huskeliste": "Using your to-do list",
+    "Modellen svarede ikke — prøver igen om lidt...": "Model did not respond — retrying shortly..."
   },
   "moenstre": {
     "{n} løse ender nedenfor.": "{n} loose ends below.",
@@ -3906,7 +3907,8 @@
     "Kvoten er opbrugt: {navn}": "The quota is used up: {navn}",
     "{n} planlagte opgaver fejlede sidst": "{n} scheduled tasks failed last time",
     "{n} ændrede filer er ikke gemt i git": "{n} changed files are not saved in git",
-    "{n} gemte ændringer er ikke lagt op": "{n} saved changes have not been pushed"
+    "{n} gemte ændringer er ikke lagt op": "{n} saved changes have not been pushed",
+    "Skifter til {model}...": "Switching to {model}..."
   },
   "uden": [
     "AI CLI Hub",

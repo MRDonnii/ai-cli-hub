@@ -626,6 +626,118 @@ def _resolve_agy_cli_target(model_id: str | None, effort: str | None, account: s
     return raw_model, raw_effort, raw_model, (raw_effort or None)
 
 
+_AGY_INVALID_MODEL_RE = re.compile(
+    r"invalid model selection\b|is not recognized as a known model",
+    re.I,
+)
+
+
+def _is_agy_invalid_model(text: str) -> bool:
+    return bool(_AGY_INVALID_MODEL_RE.search(str(text or "")))
+
+
+def _agy_model_priority(base_id: str) -> int:
+    low = base_id.lower()
+    if "orchestrator" in low:
+        return 90
+    for idx, key in enumerate(("neon", "carbon", "helium", "hydrogen", "claude-opus", "claude-sonnet")):
+        if key in low:
+            return idx
+    return 50
+
+
+def _pick_agy_fallback_model(
+    err_text: str,
+    requested_effort: str = "medium",
+    failed_model: str = "",
+    account: str = "agy",
+) -> tuple[str, str, str, str] | None:
+    """Finder bedste tilgængelige agy-model fra 'Available models:' i fejlbeskeden."""
+    m = re.search(r"Available models:\s*\n(.+)", str(err_text or ""), re.I | re.S)
+    if not m:
+        return None
+    raw_lines: list[str] = []
+    for line in m.group(1).splitlines():
+        s = line.strip()
+        if not s:
+            if raw_lines:
+                break
+            continue
+        if line[:1].isspace() or s.startswith("- "):
+            raw_lines.append(s.lstrip("- ").strip())
+        elif raw_lines:
+            break
+    if not raw_lines:
+        return None
+
+    # Byg opslagstabel over display-navn -> (base_id, effort, cli_id, label) fra katalog + kendte modeller
+    label_map: dict[str, tuple[str, str, str, str]] = {}
+    catalog = get_model_catalog(force_refresh=False)
+    agy_prov = next((p for p in catalog.get("providers", []) if p.get("id") == account), None)
+    sources = list(agy_prov.get("models") or []) if agy_prov else []
+    sources.extend(_known_agy_models())
+    for entry in sources:
+        base_id = str(entry.get("id") or "")
+        base_label = str(entry.get("label") or base_id)
+        variants = entry.get("variants") or {}
+        if variants:
+            for eff, cli_id in variants.items():
+                disp = f"{base_label} ({'XHigh' if eff == 'xhigh' else eff.capitalize()})"
+                label_map.setdefault(disp.lower(), (base_id, eff, cli_id, disp))
+                label_map.setdefault(cli_id.lower(), (base_id, eff, cli_id, disp))
+        elif base_id:
+            label_map.setdefault(base_label.lower(), (base_id, "", base_id, base_label))
+            label_map.setdefault(base_id.lower(), (base_id, "", base_id, base_label))
+
+    failed_low = (failed_model or "").strip().lower()
+    by_base: dict[str, dict[str, tuple[str, str]]] = {}
+    standalone: list[tuple[str, str, str, str]] = []
+    for item in raw_lines:
+        hit = label_map.get(item.lower())
+        if not hit:
+            continue
+        base_id, eff, cli_id, disp = hit
+        if cli_id.lower() == failed_low:
+            continue
+        if eff:
+            by_base.setdefault(base_id, {})[eff] = (cli_id, disp)
+        else:
+            standalone.append((base_id, "", cli_id, disp))
+
+    if by_base:
+        best_base = min(by_base.keys(), key=_agy_model_priority)
+        eff_map = by_base[best_base]
+        chosen_eff = _pick_closest_agy_effort({k: v[0] for k, v in eff_map.items()}, requested_effort)
+        cli_id, disp = eff_map[chosen_eff]
+        return best_base, chosen_eff, cli_id, disp
+    if standalone:
+        standalone.sort(key=lambda r: _agy_model_priority(r[0]))
+        return standalone[0]
+    return None
+
+
+def _swap_cli_model_arg(cmd: list[str], new_model: str, drop_settings: bool = False) -> list[str]:
+    """Udskifter --model-værdien i en CLI-kommando (og fjerner evt. --settings ved orchestrator-fallback)."""
+    out: list[str] = []
+    replaced = False
+    i = 0
+    while i < len(cmd):
+        tok = cmd[i]
+        if tok == "--model" and i + 1 < len(cmd):
+            out.extend(["--model", new_model])
+            replaced = True
+            i += 2
+            continue
+        if drop_settings and tok == "--settings" and i + 1 < len(cmd):
+            i += 2
+            continue
+        out.append(tok)
+        i += 1
+    if not replaced:
+        out.extend(["--model", new_model])
+    return out
+
+
 def _found_models() -> dict[str, Any]:
     try:
         data = json.loads(_MODELS_FILE.read_text(encoding="utf-8"))
@@ -2618,7 +2730,7 @@ async def stream_chat_turn(
                 save_changes(chat_id, {"owned_uids": owned, sessions_key: ps})
 
     async def _execute_turn_bg() -> None:
-        nonlocal used_model, thought
+        nonlocal used_model, thought, cmd, active_model, active_effort, agy_cli_model, agy_cli_settings
         quiet_mark = smart.Filter()
         bad_result = False  # udbyderen meldte selv en fejl, fx at forbruget er brugt op
         fault = fault_code = ""  # udbyderens egne ord om fejlen
@@ -2642,6 +2754,7 @@ async def stream_chat_turn(
         answered = lost = False
         began = active_provider == "ollama" and is_chat  # den siger ikke til, når den går i gang
         retried = False  # prøvet én gang til, fordi udbyderen havde for travlt
+        agy_model_fallback = False  # skiftet til tilgængelig agy-model efter gentagen afvisning
         settled = False  # svaret er gemt. Et stop herefter må ikke skrive det en gang til
         draft_lock, draft_no, draft_kept, draft_shut = threading.Lock(), 0, 0, False
 
@@ -3248,17 +3361,53 @@ async def stream_chat_turn(
                 raw_err = fault or "".join(stderr_lines)[-1500:].strip()
                 # Kun når intet er sagt eller gjort endnu. Ellers kunne arbejdet blive lavet to gange.
                 untouched = not (full_text or compact_text or tools_log or read_now or story.parts or command or lost)
-                if retried or not untouched or not (rc > 0 or bad_result or fault) or handover.resting() or (active_provider == "ollama" and is_chat) or not afvist.is_transient(raw_err, fault_code):
+                agy_bad_model = accounts.is_agy(active_provider) and _is_agy_invalid_model(raw_err)
+                can_retry_same = (
+                    not retried
+                    and untouched
+                    and (rc > 0 or bad_result or fault)
+                    and not handover.resting()
+                    and not (active_provider == "ollama" and is_chat)
+                    and (afvist.is_transient(raw_err, fault_code) or agy_bad_model)
+                )
+                fallback_pick = None
+                if (
+                    not can_retry_same
+                    and agy_bad_model
+                    and not agy_model_fallback
+                    and untouched
+                    and (rc > 0 or bad_result or fault)
+                    and not handover.resting()
+                ):
+                    fallback_pick = _pick_agy_fallback_model(
+                        raw_err,
+                        requested_effort=active_effort,
+                        failed_model=agy_cli_model or active_model,
+                        account=active_provider,
+                    )
+                if not can_retry_same and not fallback_pick:
                     break
-                retried = True
                 for t in (stderr_task, stdin_task):
                     if t and not t.done():
                         t.cancel()
                 stderr_task = stdin_task = proc = None
                 RUN_HELPERS.pop(chat_id, None)
                 _RUNNING_PROCS.pop(chat_id, None)
-                _show_status("Der er for travlt lige nu. Prøver igen om lidt...")
-                await asyncio.sleep(RETRY_S)
+                if fallback_pick:
+                    agy_model_fallback = True
+                    fb_base, fb_eff, fb_cli, fb_label = fallback_pick
+                    cmd = _swap_cli_model_arg(cmd, fb_cli, drop_settings=bool(agy_cli_settings))
+                    active_model, active_effort, agy_cli_model, agy_cli_settings = fb_base, fb_eff, fb_cli, None
+                    used_model = fb_cli
+                    _show_status(f"Skifter til {fb_label}...")
+                else:
+                    retried = True
+                    _show_status(
+                        "Modellen svarede ikke — prøver igen om lidt..."
+                        if agy_bad_model
+                        else "Der er for travlt lige nu. Prøver igen om lidt..."
+                    )
+                    await asyncio.sleep(RETRY_S)
                 fault = fault_code = ""
                 stderr_lines.clear()
                 stderr_bytes = 0
