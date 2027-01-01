@@ -17,7 +17,7 @@ from typing import Any
 
 Row = dict[str, Any]
 FULL = 95  # procent brugt. Så er der ikke plads til en opgave (det samme som i advisor.py)
-LEVELS = ("small", "mid", "big")
+LEVELS = ("small", "mid", "big", "top")  # top: Claude Opus, kun når en opgave sidder fast på big
 _RANK = {e: i for i, e in enumerate(("", "low", "medium", "high", "xhigh", "max"))}
 
 # --- Mærket, den lille model slutter med ---
@@ -167,8 +167,8 @@ def _shares(a: set[str], b: set[str]) -> bool:
 
 
 def up(lvl: str) -> str:
-    """Ét trin op: small -> mid -> big."""
-    return "mid" if lvl == "small" else "big"
+    """Ét trin op: small -> mid -> big -> top."""
+    return {"small": "mid", "mid": "big", "big": "top"}.get(lvl, lvl)
 
 
 def top(a: str, b: str) -> str:
@@ -254,7 +254,7 @@ def choose(text: str, files: list[Row] | None, view: list[Row], state: Row | Non
     if last and not last.get("failed") and not last.get("stopped"):
         failed = retry or unhappy(text, str(last.get("content") or "")) or repeated(text, files, [m for m in task if m.get("role") == "user"])
         if failed:
-            return {"level": top(up(was), own), "again": was != "big", "of": of}
+            return {"level": top(up(was), own), "again": was != "top", "of": of}
     if last and not moved_on(text, task):
         kept = up(was) if state.get("failed") else was
         return {"level": top(kept, own), "again": bool(state.get("failed")), "of": of}

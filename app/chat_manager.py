@@ -878,14 +878,22 @@ _AUTO_LEVELS: dict[str, tuple[str, list[tuple[str, tuple[str, ...], bool, bool]]
             ("grok", ("",), False, False),
         ],
     ),
+    # Stort trin: Gemini Neon først, så Claude Sonnet på høj indsats. Opus er sparet til "top".
     "big": (
+        "high",
+        [
+            ("agy", ("orchestrator-neon", "neon"), False, False),
+            ("claude-primary", ("sonnet",), False, False),
+            ("codex", ("",), False, False),
+            ("grok", ("",), False, False),
+        ],
+    ),
+    # Øverste trin: kun når en opgave sidder fast på det store trin, eller når brugeren selv har sagt ja til Claudes store model.
+    "top": (
         "high",
         [
             ("claude-primary", ("opus",), False, False),
             ("agy", ("orchestrator-opus", "claude-opus"), True, True),
-            ("agy", ("orchestrator-neon", "neon"), False, False),
-            ("codex", ("",), False, False),
-            ("grok", ("",), False, False),
         ],
     ),
 }
@@ -2186,11 +2194,13 @@ async def stream_chat_turn(
                 judged = smart.choose(raw_prompt, attachments, branch.visible(chat) if retry else past["messages"], chat.get("smart"), retry)
                 clever = {"level": judged["level"]}
             if once and once.get("provider"):  # ja'et var til Claudes store model
-                judged["level"] = "big"
-                clever = clever and {"level": "big"}
+                judged["level"] = "top"
+                clever = clever and {"level": "top"}
             want_level = judged["level"]
-            order = {"big": ("big", "mid", "small"), "mid": ("mid", "small", "big")}.get(want_level, ("small", "mid", "big"))
-            pinned = [r for r in _auto_rows("big", fenced, active_surface) if r["provider"] == once["provider"]] if once and once.get("provider") else []
+            order = {"top": ("top", "big", "mid", "small"), "big": ("big", "mid", "small"), "mid": ("mid", "small", "big")}.get(want_level, ("small", "mid", "big"))
+            if want_level != "top":
+                order = (*order, "top")  # Opus er sidste udvej, når alt andet er brugt op
+            pinned = [r for r in _auto_rows("top", fenced, active_surface) if r["provider"] == once["provider"]] if once and once.get("provider") else []
             everyone = pinned or next((rows for lvl in order if (rows := _auto_rows(lvl, fenced, active_surface, excluded_providers))), []) or next((rows for lvl in order if (rows := _auto_rows(lvl, fenced, active_surface))), [])
             if not everyone:
                 yield f"data: {json.dumps({'type': 'error', 'code': 'refused', 'message': 'Der er ingen konto til at svare. Log ind på en under Konti.'})}\n\n"
@@ -2368,7 +2378,7 @@ async def stream_chat_turn(
     command = cleaned_text.lstrip().startswith("/")  # en kommando til Claude selv skal stå alene
     if judged.get("again") and judged["level"] != "small" and not command:
         final_prompt += plain_text.note(smart.AGAIN)
-    if clever and clever["level"] != "big" and not clever.get("by") and not command:
+    if clever and clever["level"] != "top" and not clever.get("by") and not command:
         final_prompt += plain_text.note(smart.ASK)
     if is_chat:
         from app.chat_mode import no_mentions
@@ -2962,7 +2972,7 @@ async def stream_chat_turn(
 
         def _try_bigger() -> tuple[dict[str, Any] | None, str]:
             """Fandt den mindre model ikke ud af det, prøver det næste trin op. Højst ét ekstra forsøg pr. besked."""
-            if not clever or clever["level"] == "big" or clever.get("by") or not how or bad_result:
+            if not clever or clever["level"] == "top" or clever.get("by") or not how or bad_result:
                 return None, ""
             question = next((m for m in chat["messages"] if m.get("id") == asked), user_msg)
             edited = any(s.get("kind") == "edit" and not s.get("bad") for p in story.parts for s in p.get("steps") or ())
@@ -2970,7 +2980,7 @@ async def stream_chat_turn(
                 return None, ""
             by = _short_name(active_provider, used_model)
             now = {"provider": active_provider, "model": active_model, "effort": active_effort}
-            steps = ("mid", "big") if clever["level"] == "small" else ("big",)
+            steps = smart.LEVELS[smart.LEVELS.index(clever["level"]) + 1:] if clever["level"] in smart.LEVELS else ("top",)
             rows: list[dict[str, Any]] = []
             best = None
             next_level = steps[0]
