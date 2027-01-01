@@ -665,6 +665,73 @@ def _fetch_agy_usage_sync(account: str = "agy", name: str = "Antigravity CLI (ag
         return base
 
 
+def _fetch_grok_usage_sync(account: str = "grok", name: str = "Grok (xAI)") -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "id": account,
+        "vendor": "xAI",
+        "name": name,
+        "plan": "Grok Build",
+        "color": accounts.color(account),
+        "chat_provider": account,
+        "status": "unknown",
+        "error": None,
+        "windows": [],
+        "resets": _default_resets(supported=False, manage_url=None),
+    }
+    if not accounts.logged_in(account):
+        base["status"] = "logged_out"
+        base["error"] = "Ikke logget ind"
+        return base
+    has_oauth = False
+    try:
+        has_oauth = accounts.login_file(account).stat().st_size > 10
+    except OSError:
+        pass
+    if not has_oauth and accounts.grok_api_key(account):
+        base["plan"] = "xAI API-nøgle"
+        base["status"] = "ok"
+        return base
+    grok_bin = _find_bin("grok")
+    if not grok_bin:
+        base["status"] = "error"
+        base["error"] = _NO_ANSWER
+        return base
+    try:
+        proc = subprocess.run([grok_bin, "usage", "--json"], capture_output=True, text=True, timeout=10, env=accounts.environ(account, os.environ.copy()))
+        if proc.returncode != 0:
+            login = re.search(r"\b(not signed in|log ?in|sign ?in|unauth\w*|401|403)\b", f"{proc.stderr} {proc.stdout}", re.I)
+            base["status"] = "expired" if login else "ok"
+            base["error"] = "Login er udløbet. Log ind igen for at se forbruget." if login else None
+            return base
+        data = json.loads(proc.stdout or "{}")
+        windows: list[dict[str, Any]] = []
+        raw_windows = data.get("windows") or data.get("limits") or []
+        if isinstance(raw_windows, dict):
+            raw_windows = [{"id": k, **(v if isinstance(v, dict) else {"used_percent": v})} for k, v in raw_windows.items()]
+        for w in raw_windows if isinstance(raw_windows, list) else []:
+            if not isinstance(w, dict):
+                continue
+            pct = w.get("used_percent", w.get("usedPercent", w.get("utilization")))
+            if pct is None:
+                continue
+            used = round(min(100.0, max(0.0, float(pct))), 1)
+            windows.append({
+                "id": str(w.get("id") or w.get("name") or f"w{len(windows)}"),
+                "label": str(w.get("label") or w.get("name") or "Kvote"),
+                "used_percent": used,
+                "remaining_percent": round(100.0 - used, 1),
+                "resets_at": w.get("resets_at") or w.get("resetsAt") or w.get("reset_at"),
+            })
+        if data.get("plan"):
+            base["plan"] = str(data["plan"])
+        base["windows"] = windows
+        base["status"] = "ok"
+        return base
+    except Exception:
+        base["status"] = "ok"
+        return base
+
+
 def _model_bucket(provider: str, model: str) -> str:
     """Samler varianter af samme model (fx claude-sonnet-5-6 og claude-sonnet-5-5) under én nøgle til statistik."""
     fam = accounts.family(provider) if provider else "ukendt"
@@ -696,6 +763,8 @@ def _model_bucket(provider: str, model: str) -> str:
             if k in m:
                 return f"codex:{k}"
         return "codex:default"
+    if fam == "grok":
+        return f"grok:{m}"
     if fam == "ollama":
         return f"ollama:{m.split(':')[0]}"
     return f"{fam}:{m}"
@@ -828,6 +897,8 @@ def _fetch_account(acc: dict[str, Any]) -> Any:
         return _fetch_claude_account(pid, name, accounts.login_file(pid), accounts.color(pid), pid)
     if fam == "codex":
         return _fetch_codex_account("codex-1" if pid == "codex" else pid, name, accounts.login_file(pid), accounts.color(pid), pid)
+    if fam == "grok":
+        return asyncio.to_thread(_fetch_grok_usage_sync, pid, name)
     return asyncio.to_thread(_fetch_agy_usage_sync, pid, name)
 
 

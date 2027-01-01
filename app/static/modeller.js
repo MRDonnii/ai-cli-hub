@@ -18,12 +18,50 @@
     ['claude', 'Claude', '#d97757'],
     ['agy', 'Gemini (Antigravity)', '#6a9bcc'],
     ['codex', 'ChatGPT (GPT / Codex)', '#10a37f'],
+    ['grok', 'Grok (xAI)', '#f59e0b'],
     ['ollama', 'Ollama (lokalt på egen server)', '#a19e94'],
   ];
 
   // Viden om alle modellers styrker, kort 1-linjes beskrivelse til modelvælgeren (brief),
   // begrundelse for valg og relative token-/kvotetræk (tier 0..5).
   const GUIDE = [
+    // --- Grok (xAI) ---
+    {
+      family: 'grok',
+      match: 'grok-4.6',
+      name: 'Grok 4.6',
+      tier: 4,
+      brief: 'xAI’s stærke flagskib til kode, agent-arbejde og fejlfinding',
+      bestFor: 'Kompleks kode, arkitektur og tværgående fejlfinding med xAI',
+      avoid: 'Små hurtige spørgsmål',
+    },
+    {
+      family: 'grok',
+      match: 'grok-4.5',
+      name: 'Grok 4.5',
+      tier: 3,
+      brief: 'Balanceret xAI-hverdagsmodel til kode og udvikling',
+      bestFor: 'Almindelig udvikling, analyse og omskrivning',
+      avoid: 'Meget simple opslag',
+    },
+    {
+      family: 'grok',
+      match: 'grok-code-fast',
+      name: 'Grok Code Fast',
+      tier: 2,
+      brief: 'Hurtig xAI-kodemodel med lav svartid',
+      bestFor: 'Hurtige rettelser, tests og korte kodeopgaver',
+      avoid: 'Meget tung arkitektur',
+    },
+    {
+      family: 'grok',
+      match: 'mini',
+      name: 'Grok Mini',
+      tier: 1,
+      brief: 'Let og billig Grok-model til korte opgaver',
+      bestFor: 'Hurtige spørgsmål og enkle opslag',
+      avoid: 'Store kodeændringer',
+    },
     // --- Smart / Auto ---
     {
       bucket: 'auto:smart',
@@ -402,7 +440,7 @@
     if (pid === 'ollama') {
       return describeOllama(mid, mid).brief;
     }
-    const fam = pid.startsWith('claude') ? 'claude' : pid.startsWith('codex') ? 'codex' : pid.startsWith('agy') ? 'agy' : '';
+    const fam = pid.startsWith('claude') ? 'claude' : pid.startsWith('codex') ? 'codex' : pid.startsWith('agy') ? 'agy' : pid.startsWith('grok') ? 'grok' : '';
     const list = fam ? GUIDE.filter((g) => g.family === fam) : GUIDE;
     const exact = list.find((g) => g.exactOnly && mid === g.match);
     if (exact) return exact.brief;

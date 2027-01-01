@@ -828,7 +828,7 @@ async def api_cli_update(cli_id: str, _user: str = Depends(get_current_user)):
 @app.post("/api/clis/update-all")
 async def api_cli_update_all(_user: str = Depends(get_current_user)):
     jobs = {}
-    for cid in ("claude", "codex", "agy"):
+    for cid in ("claude", "codex", "agy", "grok"):
         try:
             jobs[cid] = await start_cli_update(cid)
         except Exception as exc:

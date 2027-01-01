@@ -24,7 +24,7 @@ BASH = {"label": "Bash Shell", "cmd": "exec bash -l", "color": "#94a3b8"}
 
 def _preset(account_id: str) -> dict[str, str]:
     fam = accounts.family(account_id)
-    label = {"claude": "Claude", "codex": "Codex (GPT)", "agy": "Antigravity (agy)"}[fam]
+    label = {"claude": "Claude", "codex": "Codex (GPT)", "agy": "Antigravity (agy)", "grok": "Grok (xAI)"}[fam]
     return {"label": account_names.full(label, account_id), "cmd": accounts.shell(account_id, fam), "color": accounts.color(account_id)}
 
 

@@ -423,6 +423,7 @@ def _mcp_servers() -> dict[str, dict[str, Any]]:
 
     take("claude", "Claude Code", read(HOME / ".claude.json", json.loads).get("mcpServers"))
     take("codex", "Codex (GPT)", read(HOME / ".codex" / "config.toml", tomllib.loads).get("mcp_servers"))
+    take("grok", "Grok (xAI)", read(HOME / ".grok" / "config.toml", tomllib.loads).get("mcp_servers"))
     for file in sorted((HOME / ".gemini" / "config" / "plugins").glob("*/mcp_config.json")):
         take("agy", "Antigravity (agy)", read(file, json.loads).get("mcpServers"))
     return found

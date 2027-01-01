@@ -353,7 +353,7 @@ async def _update_programs(now: datetime) -> None:
         data["auto_update_clis"].update(last_run_date=today, last_status=f"Startet {now.strftime('%H:%M')}")
     jobs: dict[str, dict[str, Any]] = {}
     launch_errors: dict[str, str] = {}
-    for cid in ("claude", "codex", "agy"):
+    for cid in ("claude", "codex", "agy", "grok"):
         try:
             jobs[cid] = await start_cli_update(cid)
         except Exception as exc:

@@ -40,7 +40,7 @@ DISK_FREE = 3 << 30  # serverens disk må aldrig blive fyldt af en prøve
 LOG_MAX = 20 << 20
 QUEUE_S = 540
 KEEP_ENDED = 3600
-AGENTS = {"claude": "Claude", "codex": "ChatGPT", "agy": "Gemini", "gemini": "Gemini"}
+AGENTS = {"claude": "Claude", "codex": "ChatGPT", "agy": "Gemini", "gemini": "Gemini", "grok": "Grok"}
 PLAYWRIGHT = "1.56.0"
 _NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 _libc = ctypes.CDLL(None, use_errno=True)

@@ -294,6 +294,58 @@ def _claude_env(account: str, env: dict[str, str]) -> dict[str, str]:
 
 
 _CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"]
+_GROK_EFFORTS = ["low", "medium", "high", "xhigh"]
+# Bruges kun, til Grok selv har oplyst sine modeller via `grok models`.
+_GROK_KNOWN = (
+    ("grok-4.6", "Grok 4.6", _GROK_EFFORTS),
+    ("grok-4.5", "Grok 4.5", _GROK_EFFORTS),
+    ("grok-4", "Grok 4", _GROK_EFFORTS),
+    ("grok-code-fast-1", "Grok Code Fast", ["low", "medium", "high"]),
+    ("grok-3-mini", "Grok 3 Mini", ["low", "medium", "high"]),
+)
+
+
+def _grok_entry(mid: str, name: str, efforts: list[str] | None = None) -> dict[str, Any]:
+    eff = list(efforts) if efforts is not None else list(_GROK_EFFORTS)
+    return {"id": mid, "label": name, "efforts": eff, "default_effort": "medium" if eff else ""}
+
+
+def _ask_grok_models(account: str = "grok") -> list[dict[str, Any]]:
+    """Henter den faktiske modelliste fra `grok models` for den valgte konto."""
+    env = accounts.environ(account, os.environ.copy())
+    try:
+        proc = subprocess.run(
+            [_find_bin("grok"), "models"],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if proc.returncode != 0:
+        return []
+    models: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for line in proc.stdout.splitlines():
+        s = line.strip()
+        if not s or s.lower().startswith(("available models", "default model", "you are not")):
+            continue
+        s = s.lstrip("*-• ").strip()
+        # Fx: "grok-4.6 (Grok 4.6)" eller "grok-4.6  Grok 4.6" eller blot "grok-4.6"
+        m = re.match(r"^([A-Za-z0-9._:/-]+)(?:\s+\(([^)]+)\)|\s{2,}(.+))?$", s)
+        if not m:
+            continue
+        mid = m.group(1).strip()
+        if not mid or mid.lower() == "default" or mid in seen:
+            continue
+        seen.add(mid)
+        raw_lbl = (m.group(2) or m.group(3) or "").strip()
+        if not raw_lbl or raw_lbl.lower() == "default":
+            raw_lbl = " ".join(w.upper() if w.lower() == "xai" else w.capitalize() for w in mid.replace("_", "-").split("-"))
+        models.append(_grok_entry(mid, raw_lbl))
+    return models
 # Bruges kun, til Claude selv har oplyst sine modeller.
 _CLAUDE_KNOWN = (
     ("claude-opus-5-6", "Opus 5.6", _CLAUDE_EFFORTS),
@@ -753,6 +805,7 @@ def _refresh_catalog() -> None:
         found = _found_models()
         jobs: dict[str, Any] = {a: partial(_ask_claude_models, a) for a in accounts.ids("claude") if provider_connected(a)}
         jobs |= {a: partial(_ask_agy_models, a) for a in accounts.ids("agy") if provider_connected(a)}
+        jobs |= {a: partial(_ask_grok_models, a) for a in accounts.ids("grok") if provider_connected(a)}
         if provider_connected("ollama"):
             jobs["ollama"] = ollama_manager.refresh_models  # gemmer selv sin liste
         with ThreadPoolExecutor(max_workers=4) as pool:
@@ -810,6 +863,7 @@ _AUTO_LEVELS: dict[str, tuple[str, list[tuple[str, tuple[str, ...], bool, bool]]
             ("codex", ("",), False, False),
             ("agy", ("helium", "carbon"), False, False),
             ("claude-primary", ("haiku",), False, False),
+            ("grok", ("mini", "fast", ""), False, False),
         ],
     ),
     "mid": (
@@ -819,6 +873,7 @@ _AUTO_LEVELS: dict[str, tuple[str, list[tuple[str, tuple[str, ...], bool, bool]]
             ("agy", ("carbon",), False, False),
             ("agy", ("claude-sonnet",), True, True),
             ("codex", ("",), False, False),
+            ("grok", ("",), False, False),
         ],
     ),
     "big": (
@@ -828,6 +883,7 @@ _AUTO_LEVELS: dict[str, tuple[str, list[tuple[str, tuple[str, ...], bool, bool]]
             ("agy", ("orchestrator-opus", "claude-opus"), True, True),
             ("agy", ("orchestrator-neon", "neon"), False, False),
             ("codex", ("",), False, False),
+            ("grok", ("",), False, False),
         ],
     ),
 }
@@ -948,6 +1004,9 @@ def _account_entry(acc: dict[str, Any], found: dict[str, Any]) -> dict[str, Any]
         own = accounts.home(pid)
         models = _discover_codex_models(own if (own / "models_cache.json").exists() else accounts.home(first))
         default, name, efforts = models[0]["id"] if models else "gpt-6.3-astra", "Codex / GPT", ["low", "medium", "high", "xhigh"]
+    elif fam == "grok":
+        models = found.get(pid) or found.get(first) or [_grok_entry(*m) for m in _GROK_KNOWN]
+        default, name, efforts = models[0]["id"] if models else "grok-4.6", "Grok (xAI)", list(_GROK_EFFORTS)
     else:
         models = _with_agy_orchestrators(found.get(pid) or found.get(first) or _known_agy_models())
         default, name, efforts = _first(models, "neon") or (models[0]["id"] if models else "gemini-4-neon"), "Antigravity (agy)", ["low", "medium", "high", "xhigh"]
@@ -2534,6 +2593,36 @@ async def stream_chat_turn(
             cmd.extend(["--effort", agy_cli_effort])
         if agy_cli_settings:
             cmd.extend(["--settings", json.dumps(agy_cli_settings, separators=(",", ":"))])
+
+    elif accounts.is_grok(active_provider):
+        accounts.environ(active_provider, env)
+        env["GROK_SANDBOX"] = "disabled"
+        perm_mode = {
+            "auto": "bypassPermissions",
+            "accept-edits": "acceptEdits",
+            "plan": "plan",
+            "manual": "default",
+        }.get(cli_mode, "bypassPermissions")
+        cmd = [
+            _find_bin("grok"),
+            "-p",
+            "--output-format",
+            "streaming-messages-json",
+            "--include-partial-messages",
+            "--sandbox",
+            "disabled",
+            "--permission-mode",
+            perm_mode,
+        ]
+        if existing_session_id and not switched_provider:
+            cmd.extend(["--resume", existing_session_id])
+        if active_model:
+            cmd.extend(["--model", active_model])
+        if active_effort:
+            cmd.extend(["--effort", active_effort])
+        if about:
+            cmd.extend(["--rules", about])
+        cmd.extend(["--", final_prompt])
     else:
         broken = f"Ukendt udbyder: {active_provider}"
 
@@ -2575,7 +2664,7 @@ async def stream_chat_turn(
         pass
     elif len(cmd) > 1 and cmd[-2] == "--" and (len(cmd[-1].encode()) > _MAX_ARG or gaesterum.left_behind()):  # en gæst i et lukket rum kan se, hvad andre programmer er startet med
         stdin_data = cmd[-1].encode()
-        cmd = cmd[:-2] if accounts.is_claude(active_provider) else [*cmd[:-1], "-"]
+        cmd = cmd[:-2] if (accounts.is_claude(active_provider) or accounts.is_grok(active_provider)) else [*cmd[:-1], "-"]
     elif accounts.is_agy(active_provider) and len(cmd[2].encode()) > _MAX_ARG:
         note_path = UPLOADS_DIR / chat_id / f"besked-{user_msg['id']}.txt"
         note_path.parent.mkdir(parents=True, exist_ok=True)
@@ -3111,8 +3200,8 @@ async def stream_chat_turn(
                     if helpers:
                         helpers.see(ev)
 
-                    # --- CLAUDE STREAM-JSON PARSER ---
-                    if accounts.is_claude(active_provider):
+                    # --- CLAUDE & GROK STREAM-JSON PARSER ---
+                    if accounts.is_claude(active_provider) or accounts.is_grok(active_provider):
                         context.claude(ev)
                         etype = ev.get("type")
                         if etype == "hub_said":
@@ -3211,9 +3300,12 @@ async def stream_chat_turn(
                                     thought = thought.replace(note, "")  # står nu i svaret, ikke også under tankerne
                                 elif btype == "text" and blk.get("text") and not _said_text() and not quiet_mark.held and not quiet_mark.cut:
                                     _say(blk["text"])
+                        elif etype == "error":
+                            fault = afvist.plain(ev.get("message") or ev.get("error")) or fault or "Error"
+                            bad_result = True
                         elif etype == "result":
-                            if not began and "No conversation found" in str(ev.get("errors")):
-                                lost = True  # Claude har ikke samtalen mere. Så begyndes der en ny, som får den fortalt
+                            if not began and ("No conversation found" in str(ev.get("errors")) or "session not found" in str(ev.get("errors")).lower()):
+                                lost = True  # Sessionen findes ikke mere. Så begyndes der en ny, som får den fortalt
                                 _add_stderr(" ".join(map(str, ev["errors"])))
                             new_session_id = "" if lost else ev.get("session_id") or new_session_id
                             _said_all()
@@ -3427,7 +3519,7 @@ async def stream_chat_turn(
                     or (rc > 0 and accounts.is_claude(active_provider) and getattr(proc, "died", True))
                     or (
                         rc > 0
-                        and (accounts.is_codex(active_provider) or accounts.is_agy(active_provider))
+                        and (accounts.is_codex(active_provider) or accounts.is_agy(active_provider) or accounts.is_grok(active_provider))
                         and not bad_result
                         and not fault
                         and not afvist.reason("".join(stderr_lines))

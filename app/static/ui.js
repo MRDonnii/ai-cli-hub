@@ -334,7 +334,7 @@ window.__ui = (() => {
     if (gap === -1) return `i går ${clock(d)}`;
     return `${d.toLocaleDateString('da-DK', gap > 0 && gap < 7 ? { weekday: 'long' } : { day: 'numeric', month: 'short' })} ${clock(d)}`;
   }
-  const shortAgent = (name) => String(name || '').replace(/Claude Code/, 'Claude').replace(/Codex\s*(\/ GPT|CLI|\(GPT\))?/, 'ChatGPT').replace(/Antigravity( CLI)?( \(agy\))?/, 'Gemini').replace(/\s*\(Primær\)/, '').replace(/\(Konto (\d+)\)/, '(konto $1)').trim();
+  const shortAgent = (name) => String(name || '').replace(/Claude Code/, 'Claude').replace(/Codex\s*(\/ GPT|CLI|\(GPT\))?/, 'ChatGPT').replace(/Antigravity( CLI)?( \(agy\))?/, 'Gemini').replace(/Grok(\s+Build)?\s*\(xAI\)/, 'Grok').replace(/\s*\(Primær\)/, '').replace(/\(Konto (\d+)\)/, '(konto $1)').trim();
   // Navnet på den, der svarer: fra kataloget, når det er hentet
   function agentName(id) {
     const p = (window.__chatState?.catalog?.providers || []).find((x) => x.id === id);
@@ -345,12 +345,12 @@ window.__ui = (() => {
       'other-web': 'Web Chat',
       markdown: 'Importeret chat',
     };
-    return shortAgent(p?.name || webNames[id] || { 'claude-primary': 'Claude', codex: 'ChatGPT', agy: 'Gemini' }[id] || id);
+    return shortAgent(p?.name || webNames[id] || { 'claude-primary': 'Claude', codex: 'ChatGPT', agy: 'Gemini', grok: 'Grok' }[id] || id);
   }
   const agents = () => {
     const found = (window.__chatState?.catalog?.providers || []).filter((p) => p.id !== 'auto' && !p.hidden && p.connected !== false).map((p) => [p.id, shortAgent(p.name)]);
     if (!found.length && window.__chatState?.catalog?.providers?.length) return [['auto', 'Den, der er logget ind']];
-    return found.length ? found : [['claude-primary', 'Claude'], ['codex', 'ChatGPT'], ['agy', 'Gemini']];
+    return found.length ? found : [['claude-primary', 'Claude'], ['codex', 'ChatGPT'], ['agy', 'Gemini'], ['grok', 'Grok']];
   };
   const folderName = (path) => String(path || '').split('/').filter(Boolean).pop() || path;
 

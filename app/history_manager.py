@@ -395,12 +395,12 @@ def get_history_index(force_refresh: bool = False) -> list[dict[str, Any]]:
     all_items: list[dict[str, Any]] = []
     for acc in accounts.everyone():
         pid, first = acc["id"], bool(acc.get("base"))
-        base, label = accounts.home(pid), account_names.full({"claude": "Claude", "codex": "Codex / GPT", "agy": "Antigravity (agy)"}[acc["family"]], pid)
+        base, label = accounts.home(pid), account_names.full({"claude": "Claude", "codex": "Codex / GPT", "agy": "Antigravity (agy)", "grok": "Grok (xAI)"}[acc["family"]], pid)
         if accounts.is_claude(pid):
             all_items.extend(_scan_claude_dir(base, pid, label, accounts.color(pid), max_files=350 if first else 150))
         elif acc["family"] == "codex":
             all_items.extend(_scan_codex_dir(base, pid, label, accounts.color(pid), max_files=200 if first else 100))
-        else:
+        elif acc["family"] == "agy":
             all_items.extend(_scan_agy_conversations(pid, base / "antigravity-cli", label, accounts.color(pid)))
 
     # Samtaler hentet fra brugerens andre SSH-maskiner (remote_cli/<maskin-id>/...)

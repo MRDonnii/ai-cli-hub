@@ -36,7 +36,7 @@ FREE_ENTER, FREE_LEAVE = (2.0, 1.5, 1.0), (2.4, 1.8, 1.25)  # det samme for det,
 SOON_S = 25  # er der mindre end det til, at serveren er tør, stoppes det, der vokser
 AGENT, TOOL = 300, 500  # hvor gerne kernen må tage dem, hvis den selv må lukke noget. Hubben har 0, prøverum og testmaskiner 800
 MARK = "AI_HUB_AGENT"  # i miljøet hos alt, en agent starter. Så kan det kendes, også når det har løsrevet sig
-AGENTS = {"claude", "codex", "agy", "gemini"}
+AGENTS = {"claude", "codex", "agy", "gemini", "grok"}
 RUNNERS = {"node", "bun", "bash", "sh"}
 supervised = False  # serve.py sætter den. En hub, der bare prøves, må ikke røre de fælles prøverum og den fælles fil
 

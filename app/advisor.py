@@ -153,7 +153,7 @@ def _command(provider: str, ask: str, folder: str, env: dict[str, str]) -> list[
     """Den hurtigste model hos udbyderen, uden værktøjer og uden at samtalen bliver gemt."""
     fam, prov = accounts.family(provider), _provider(provider)
     ids = [m["id"] for m in prov.get("models") or []]
-    small = next((i for want in {"claude": ["haiku"], "codex": ["luna", "sol"], "agy": ["helium", "carbon"]}[fam] for i in ids if want in _kind(i).split(" ")), prov.get("default_model") or "")
+    small = next((i for want in {"claude": ["haiku"], "codex": ["luna", "sol"], "agy": ["helium", "carbon"], "grok": ["mini", "fast", "4.5"]}[fam] for i in ids if want in _kind(i).split(" ")), prov.get("default_model") or "")
     if fam == "claude":
         accounts.environ(provider, env)
         low = ["--effort", "low"] if _fit_effort(provider, small, "low") else []
@@ -168,6 +168,13 @@ def _command(provider: str, ask: str, folder: str, env: dict[str, str]) -> list[
         for setting in (f"model_instructions_file={json.dumps(rules)}", "project_doc_max_bytes=0", 'sandbox_mode="read-only"', 'approval_policy="never"', "model_reasoning_effort=low"):
             cmd += ["-c", setting]
         return [*cmd, "-m", small, "--", ask]
+    if fam == "grok":
+        accounts.environ(provider, env)
+        env["GROK_SANDBOX"] = "disabled"
+        cmd = [_find_bin("grok"), "-p", "--no-memory", "--no-subagents", "--sandbox", "disabled", "--permission-mode", "default", "--tools", "", "--system-prompt", _system(), "--effort", "low"]
+        if small:
+            cmd += ["--model", small]
+        return [*cmd, "--", ask]
     accounts.environ(provider, env)
     env["HOME"] = str(chat_mode._gemini_home(provider))
     return [_find_bin("agy"), "-p", f"{_system()}\n\n{ask}", "--no-server", "--disable-slash-commands", "--sandbox", "--model", _resolve_agy_cli_target(small, "low", provider)[2]]

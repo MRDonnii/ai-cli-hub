@@ -100,7 +100,7 @@
   // Pladsen kommer først på listen, når der er logget ind på den.
   window.__addAccount = async (family, named) => window.__loginAccount((await api('/api/accounts', { provider: family })).id, named);
   const PROVIDERS = [['claude', 'Claude', '#d97757', 'Din konto fra claude.ai'], ['codex', 'ChatGPT', '#10a37f', 'Din konto fra chatgpt.com'],
-    ['agy', 'Gemini', '#6a9bcc', 'Din Google-konto'], ['ollama', 'Ollama', '#a19e94', 'Modeller på din egen maskine']];
+    ['agy', 'Gemini', '#6a9bcc', 'Din Google-konto'], ['grok', 'Grok', '#f59e0b', 'Din xAI / X-konto eller API-nøgle'], ['ollama', 'Ollama', '#a19e94', 'Modeller på din egen maskine']];
   function addAccount() {
     const sheet = ui.sheet({
       title: 'Tilføj konto', body: el('div', '', note('Hvad vil du tilføje? Du kan have lige så mange konti, du vil, også flere hos den samme.'),
@@ -132,14 +132,15 @@
     ui.ask({
       title: `Fjern ${name}?`, yes: 'Fjern helt', danger: true,
       text: a.id === 'ollama' ? 'Hubben glemmer adressen, og modellerne forsvinder fra menuerne. Selve Ollama og modellerne på maskinen bliver, og dine gamle samtaler kan stadig læses.'
-        : `Loginnet bliver slettet fra hubben, og kontoen forsvinder alle steder. Vil du bruge den igen, skal du tilføje den forfra og logge ind.${/^(claude-primary|codex-1|agy)$/.test(a.id) ? ' Terminalen på serveren bruger det samme login og bliver også logget ud.' : ''} Dine gamle samtaler kan stadig læses.`,
+        : `Loginnet bliver slettet fra hubben, og kontoen forsvinder alle steder. Vil du bruge den igen, skal du tilføje den forfra og logge ind.${/^(claude-primary|codex-1|agy|grok)$/.test(a.id) ? ' Terminalen på serveren bruger det samme login og bliver også logget ud.' : ''} Dine gamle samtaler kan stadig læses.`,
       submit: async () => { await api(`/api/accounts/${a.id}`, null, 'DELETE'); await changed(); ui.toast(`${name} er fjernet.`); },
     });
   }
   // Loginnet kører i en terminal på hubben, men man ser kun det, man skal bruge: siden, der skal åbnes, og feltet til koden.
   const AGENT = { claude: ['Claude', 'Siden viser en kode til sidst. Kopiér den, og indsæt den her.'],
     codex: ['ChatGPT', 'Til sidst kommer en side, der ikke kan vises. Det er, som det skal være. Kopiér hele adressen på den, og indsæt den her.'],
-    agy: ['Gemini', 'Siden viser en kode til sidst. Kopiér den, og indsæt den her.'] };
+    agy: ['Gemini', 'Siden viser en kode til sidst. Kopiér den, og indsæt den her.'],
+    grok: ['Grok', 'Log ind på siden, der åbner. Hubben fortsætter automatisk, når du er færdig.'] };
   // `named`: kontoen er ny og skal have et navn, når der er logget ind.
   window.__loginAccount = async (id, named) => {
     const [name, hint] = AGENT[id.split('-')[0]] || [];
@@ -179,6 +180,34 @@
       if (shown === 'kode') { body.querySelector('a.u-btn').href = link; return; }
       const open = el('a', 'u-btn lead full', el('span', '', `Åbn ${name}`), ui.icon('out'));
       Object.assign(open, { href: link, target: '_blank', rel: 'noopener' });
+      if (id.startsWith('grok')) {
+        const keyField = ui.field('Eller xAI API-nøgle', { name: 'apikey', placeholder: 'xai-…', type: 'password' });
+        const said = el('p', 'u-msg bad'), saveBtn = el('button', 'u-btn full', 'Brug API-nøgle');
+        said.setAttribute('role', 'alert');
+        saveBtn.type = 'submit';
+        const form = el('form', 'u-form', keyField.box, said, saveBtn);
+        form.noValidate = true;
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const val = keyField.value.trim();
+          if (!val) { said.textContent = 'Indsæt din xAI API-nøgle først.'; keyField.focus(); return; }
+          saveBtn.disabled = true;
+          try {
+            await api(`/api/accounts/${id}/api-key`, { api_key: val });
+            clearTimeout(timer);
+            await done();
+          } catch (err) { said.textContent = err.message; } finally { saveBtn.disabled = false; }
+        });
+        show('kode',
+          el('ol', 'u-steps',
+            el('li', '', note('Log ind med din xAI- eller X-konto.'), open),
+            el('li', '', note(hint), el('p', 'u-msg', el('i', 'u-spin'), el('span', '', 'Venter på login …'))),
+          ),
+          note('Har du en API-nøgle fra console.x.ai, kan du bruge den i stedet:', 'soft'),
+          form,
+          terminal());
+        return;
+      }
       const code = ui.field(id.startsWith('codex') ? 'Adressen' : 'Koden', { name: 'kode', enterKeyHint: 'go' });
       const said = el('p', 'u-msg bad'), send = el('button', 'u-btn full', 'Fortsæt');
       said.setAttribute('role', 'alert');

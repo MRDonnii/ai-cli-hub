@@ -492,7 +492,7 @@
   window.__loadCatalog = loadCatalog;
 
   // Hvis samtaler listen viser. Kun dem, der er logget ind på, eller som der ligger samtaler fra.
-  const FAMILIES = [['claude', 'Claude'], ['codex', 'ChatGPT'], ['agy', 'Gemini'], ['ollama', 'Ollama']];
+  const FAMILIES = [['claude', 'Claude'], ['codex', 'ChatGPT'], ['agy', 'Gemini'], ['grok', 'Grok'], ['ollama', 'Ollama']];
   const familyOf = (pid) => FAMILIES.find(([f]) => (pid || '').startsWith(f))?.[0] || '';
   function renderProviderPills() {
     const el = $('chat-prov-pills');
@@ -545,8 +545,8 @@
   }
 
   function shortProvTag(provId) {
-    const p = chatState.catalog.providers.find((x) => x.id === provId), base = { claude: 'Claude', codex: 'GPT', agy: 'Agy' }[familyOf(provId)];
-    if (base) return { label: p?.number > 1 ? `${base} ${p.number}` : base, color: provId === 'agy' ? '#6a9bcc' : p?.color || { claude: '#d97757', codex: '#10a37f', agy: '#6a9bcc' }[familyOf(provId)] };
+    const p = chatState.catalog.providers.find((x) => x.id === provId), base = { claude: 'Claude', codex: 'GPT', agy: 'Agy', grok: 'Grok' }[familyOf(provId)];
+    if (base) return { label: p?.number > 1 ? `${base} ${p.number}` : base, color: provId === 'agy' ? '#6a9bcc' : p?.color || { claude: '#d97757', codex: '#10a37f', agy: '#6a9bcc', grok: '#f59e0b' }[familyOf(provId)] };
     if (provId === 'ollama') return { label: 'Ollama', color: '#a19e94' };
     return { label: provId || 'AI', color: '#a19e94' };
   }

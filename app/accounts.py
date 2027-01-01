@@ -30,6 +30,9 @@ FAMILIES: dict[str, dict[str, Any]] = {
     "agy": {"name": "Gemini", "long": "Antigravity CLI (agy)", "vendor": "Google", "login": "antigravity-cli/antigravity-oauth-token", "also": ("jetski-standalone-oauth-token",),
             "colors": ("#60a5fa", "#818cf8", "#38bdf8", "#93c5fd", "#a5b4fc"),
             "share": ("GEMINI.md", "config/skills", "config/plugins", "config/mcp_config.json", "antigravity-cli/settings.json")},
+    "grok": {"name": "Grok", "long": "Grok (xAI)", "vendor": "xAI", "login": "auth.json", "also": ("api-key", "auth-xai-subscription-token.json"),
+             "colors": ("#f59e0b", "#fb923c", "#f97316", "#eab308", "#fde047"),
+             "share": ("config.toml", "AGENTS.md", "skills", "rules", "commands")},
 }
 # Dem, der altid er kendt. `second` er den ekstra plads fra før 4.26: den vises kun, når der er logget ind på den.
 _FIXED: tuple[dict[str, Any], ...] = (
@@ -38,6 +41,7 @@ _FIXED: tuple[dict[str, Any], ...] = (
     {"id": "codex", "family": "codex", "home": ".codex", "base": True},
     {"id": "codex-2", "family": "codex", "home": ".codex-secondary", "second": True},
     {"id": "agy", "family": "agy", "home": ".gemini", "base": True},
+    {"id": "grok", "family": "grok", "home": ".grok", "base": True},
 )
 _BASE = {a["family"]: a["id"] for a in _FIXED if a.get("base")}
 _CLEAR = ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
@@ -98,7 +102,7 @@ def get(account_id: str | None) -> dict[str, Any] | None:
 
 
 def family(account_id: str | None) -> str:
-    """claude, codex, agy eller ollama. Også for en konto, der ikke findes mere."""
+    """claude, codex, agy, grok eller ollama. Også for en konto, der ikke findes mere."""
     return str(account_id or "").split("-", 1)[0]
 
 
@@ -120,6 +124,10 @@ def is_agy(account_id: str | None) -> bool:
     return family(account_id) == "agy"
 
 
+def is_grok(account_id: str | None) -> bool:
+    return family(account_id) == "grok"
+
+
 def home(account_id: str | None) -> Path:
     acc = get(account_id)
     if acc is None and re.fullmatch(rf"({'|'.join(FAMILIES)})-\d+", str(account_id)):  # dens egen mappe, aldrig en anden kontos login
@@ -138,14 +146,51 @@ def login_file(account_id: str) -> Path:
     return home(account_id) / FAMILIES[family(account_id)]["login"]
 
 
+def grok_api_key_file(account_id: str) -> Path:
+    return home(account_id) / "api-key"
+
+
+def grok_api_key(account_id: str) -> str:
+    try:
+        val = grok_api_key_file(account_id).read_text(encoding="utf-8").strip()
+        if val:
+            return val
+    except OSError:
+        pass
+    acc = get(account_id)
+    if acc and acc.get("base"):
+        return os.environ.get("XAI_API_KEY", "").strip()
+    return ""
+
+
+def save_grok_api_key(account_id: str, api_key: str) -> None:
+    if not is_grok(account_id):
+        raise ValueError("API-nøgle er kun til Grok-konti")
+    cleaned = api_key.strip()
+    if len(cleaned) < 12 or any(ch.isspace() for ch in cleaned):
+        raise ValueError("Indsæt en gyldig xAI API-nøgle.")
+    folder = home(account_id)
+    folder.mkdir(parents=True, exist_ok=True)
+    os.chmod(folder, 0o700)
+    target = grok_api_key_file(account_id)
+    tmp = target.with_name(target.name + ".hub-tmp")
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+        f.write(cleaned + "\n")
+    tmp.replace(target)
+
+
 def logged_in(account_id: str) -> bool:
     acc = get(account_id)
     if not acc or acc.get("removed"):
         return False
     try:
-        return login_file(acc["id"]).stat().st_size > 10
+        if login_file(acc["id"]).stat().st_size > 10:
+            return True
     except OSError:
-        return False
+        pass
+    if acc["family"] == "grok":
+        return len(grok_api_key(acc["id"])) >= 12
+    return False
 
 
 def _has_past(acc: dict[str, Any]) -> bool:
@@ -200,6 +245,16 @@ def who(account_id: str) -> str:
         if acc["family"] == "codex":
             middle = json.loads(login_file(acc["id"]).read_text(encoding="utf-8"))["tokens"]["id_token"].split(".")[1]
             return str(json.loads(base64.urlsafe_b64decode(middle + "=" * (-len(middle) % 4))).get("email") or "")
+        if acc["family"] == "grok":
+            if login_file(acc["id"]).is_file() and login_file(acc["id"]).stat().st_size > 10:
+                info = json.loads(login_file(acc["id"]).read_text(encoding="utf-8"))
+                for k in ("email", "user_email", "username"):
+                    if info.get(k):
+                        return str(info[k])
+                if isinstance(info.get("user"), dict) and info["user"].get("email"):
+                    return str(info["user"]["email"])
+            elif grok_api_key(acc["id"]):
+                return "xAI API-nøgle"
     except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
         pass
     return ""
@@ -250,7 +305,7 @@ def changes(account_id: str) -> dict[str, str]:
     """Det, der skal sættes i miljøet, for at programmet bruger kontoen. Tom for den første."""
     if (get(account_id) or {}).get("base"):
         return {}
-    name = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME"}.get(family(account_id))
+    name = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "grok": "GROK_HOME"}.get(family(account_id))
     return {name: str(home(account_id))} if name else {}
 
 
@@ -263,17 +318,26 @@ def environ(account_id: str, env: dict[str, str]) -> dict[str, str]:
     """Retter `env` til kontoen."""
     fam = family(account_id)
     # Med en nøglering ville alle Gemini-konti dele ét login. Uden ligger det i hver sin mappe.
-    for name in _CLEAR if fam == "claude" else ("CODEX_HOME",) if fam == "codex" else ("DBUS_SESSION_BUS_ADDRESS",) if args(account_id) else ():
+    drop = _CLEAR if fam == "claude" else ("CODEX_HOME",) if fam == "codex" else ("GROK_HOME", "XAI_API_KEY") if fam == "grok" else ("DBUS_SESSION_BUS_ADDRESS",) if args(account_id) else ()
+    for name in drop:
         env.pop(name, None)
     prepare(account_id)
     env.update(changes(account_id))
+    if fam == "grok":
+        has_oauth = False
+        try:
+            has_oauth = login_file(account_id).stat().st_size > 10
+        except OSError:
+            pass
+        if not has_oauth and (api_key := grok_api_key(account_id)):
+            env["XAI_API_KEY"] = api_key
     return env
 
 
 def shell(account_id: str, command: str) -> str:
     """Kommandoen til en terminal."""
     fam = family(account_id)
-    clear = " ".join(_CLEAR) if fam == "claude" else "CODEX_HOME" if fam == "codex" else ""
+    clear = " ".join(_CLEAR) if fam == "claude" else "CODEX_HOME" if fam == "codex" else "GROK_HOME XAI_API_KEY" if fam == "grok" else ""
     if fam == "agy" and args(account_id):
         clear, command = "DBUS_SESSION_BUS_ADDRESS", re.sub(r"\bagy\b", f"agy {shlex.quote(args(account_id)[0])}", command, count=1)
     parts = [f"unset {clear}"] if clear else []

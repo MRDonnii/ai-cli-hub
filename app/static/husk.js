@@ -55,7 +55,7 @@
   }
   const chatById = (id) => S.chats.find((c) => c.id === id);
   const titleOf = (c) => (c.title && c.title !== 'Ny opgave' ? window.__raa(c.title) : 'Ny samtale');
-  const FAMILY = [['claude', 'Claude'], ['codex', 'ChatGPT'], ['agy', 'Gemini'], ['ollama', 'Ollama']];
+  const FAMILY = [['claude', 'Claude'], ['codex', 'ChatGPT'], ['agy', 'Gemini'], ['grok', 'Grok'], ['ollama', 'Ollama']];
   const agentName = (pid) => {
     const name = FAMILY.find(([f]) => (pid || '').startsWith(f))?.[1];
     const known = name && pid !== 'ollama' && S.catalog?.providers?.some((p) => p.id === pid);

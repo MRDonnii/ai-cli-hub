@@ -21,7 +21,7 @@ HOME = Path(os.environ.get("HOME", "/home/aihub"))
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
 GEMINI_HOME = DATA_DIR / "gemini-chat"  # de andre konti får deres id bagpå
 
-NAMES = {"claude": "Claude", "codex": "ChatGPT", "agy": "Gemini", "ollama": "en model, der kører på brugerens egen maskine"}
+NAMES = {"claude": "Claude", "codex": "ChatGPT", "agy": "Gemini", "grok": "Grok", "ollama": "en model, der kører på brugerens egen maskine"}
 _IMAGE_RE = re.compile(r"\.(png|jpe?g|webp|gif)$", re.I)
 _MAX_INLINE = 200_000
 
@@ -257,5 +257,24 @@ def build_command(
         if effort:
             cmd += ["--effort", effort]
         return cmd
+
+    if family == "grok":
+        env["GROK_SANDBOX"] = "disabled"
+        web_tools = "web_search,web_fetch,read_file" if allow_fetch else "web_search,read_file"
+        cmd = [
+            binary, "-p", "--output-format", "streaming-messages-json", "--include-partial-messages",
+            "--no-memory", "--no-subagents", "--sandbox", "disabled",
+            "--permission-mode", "default",
+            "--tools", web_tools,
+            "--disallowed-tools", "run_terminal_cmd,write,search_replace,Agent",
+            "--system-prompt", system_prompt(provider),
+        ]
+        if session_id:
+            cmd += ["--resume", session_id]
+        if model:
+            cmd += ["--model", model]
+        if effort:
+            cmd += ["--effort", effort]
+        return [*cmd, "--", prompt]
 
     raise ValueError(f"Chat-tilstand findes ikke for {provider}")

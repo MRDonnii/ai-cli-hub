@@ -77,7 +77,7 @@ def _usage_snapshot() -> dict[str, Any]:
 
 def _agent_label(pid: str) -> str:
     fam = accounts.family(pid)
-    return {"claude": "Claude", "codex": "ChatGPT", "agy": "Gemini", "ollama": "Ollama"}.get(fam, pid)
+    return {"claude": "Claude", "codex": "ChatGPT", "agy": "Gemini", "grok": "Grok", "ollama": "Ollama"}.get(fam, pid)
 
 
 def spare_agent(exclude_provider: str = "", surface: str = "agent", level: str = "mid") -> dict[str, Any] | None:

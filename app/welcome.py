@@ -28,6 +28,7 @@ INSTALL = {
     "claude": "curl -fsSL https://claude.ai/install.sh | bash",
     "codex": 'npm install -g --prefix "$HOME/.local" @openai/codex',
     "agy": "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+    "grok": "curl -fsSL https://grok.com/product/build/install.sh | bash",
 }
 ENDED = "[Session afsluttet"  # skrives af session_manager, når programmet er færdigt
 MAX_AGE = 900
@@ -155,4 +156,23 @@ def api_login_code(account_id: str, sid: str, body: CodeBody, _user: str = Depen
     for keys in (["-l", "--", code], ["Enter"]):
         if subprocess.run(["tmux", "send-keys", "-t", target, *keys], capture_output=True).returncode:
             raise HTTPException(status_code=409, detail="Loginnet er lukket. Prøv igen.")
+    return {"ok": True}
+
+
+class ApiKeyBody(BaseModel):
+    api_key: str = Field(max_length=500)
+
+
+@router.post("/api/accounts/{account_id}/api-key")
+def api_account_api_key(account_id: str, body: ApiKeyBody, _user: str = Depends(get_current_user)):
+    acc = _account(account_id)
+    if acc["cli"] != "grok":
+        raise HTTPException(status_code=400, detail="API-nøgle understøttes kun til Grok.")
+    try:
+        accounts.save_grok_api_key(acc["id"], body.api_key)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    accounts.remember()
+    forget_usage()
+    rebuild_catalog()
     return {"ok": True}

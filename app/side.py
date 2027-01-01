@@ -19,7 +19,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-FAMILIES = {"chatgpt": "codex", "codex": "codex", "gpt": "codex", "gemini": "agy", "agy": "agy", "claude": "claude", "ollama": "ollama"}
+FAMILIES = {"chatgpt": "codex", "codex": "codex", "gpt": "codex", "gemini": "agy", "agy": "agy", "claude": "claude", "grok": "grok", "x-grok": "grok", "xai": "grok", "ollama": "ollama"}
 MOST = 6  # på samme tid i én samtale
 KEEP_S = 86400
 SCAN_S = 3.0
@@ -283,7 +283,7 @@ def _program(cmd: list[str]) -> tuple[str, str]:
     name, rest = names[at] if len(names) > at else "", cmd[at + 1:]
     if name in ("codex", "codex.js") and rest[:1] == ["exec"]:
         return "codex", _short(rest[-1])
-    if name in ("agy", "claude") and (flag := next((i for i, c in enumerate(rest) if c in ("-p", "--print", "--prompt")), None)) is not None and "stream-json" not in rest:
+    if name in ("agy", "claude", "grok") and (flag := next((i for i, c in enumerate(rest) if c in ("-p", "--print", "--prompt")), None)) is not None and "stream-json" not in rest and "streaming-messages-json" not in rest:
         return name, _short(rest[flag + 1] if len(rest) > flag + 1 else "")
     return "", ""
 

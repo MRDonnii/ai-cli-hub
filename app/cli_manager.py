@@ -91,6 +91,25 @@ def _newer(latest: str | None, installed: str | None) -> bool:
     return bool(latest and installed) and _parse_version(latest) > _parse_version(installed)
 
 
+async def _fetch_grok_latest(grok_bin: str | None) -> str | None:
+    if not grok_bin:
+        return None
+    cached = _VERSION_CACHE.get("grok")
+    now = time.time()
+    if cached and now - cached[0] < _VERSION_TTL:
+        return cached[1]
+    rc, out = await asyncio.to_thread(_run_quick, [grok_bin, "update", "--check", "--json"], None, 6)
+    latest = None
+    if rc == 0 and out:
+        try:
+            data = json.loads(out)
+            latest = _version(str(data.get("latestVersion") or ""))
+        except (ValueError, AttributeError):
+            pass
+    _VERSION_CACHE["grok"] = (now, latest)
+    return latest
+
+
 async def get_cli_status(force_refresh: bool = False) -> list[dict[str, Any]]:
     if force_refresh:
         _VERSION_CACHE.clear()
@@ -98,17 +117,19 @@ async def get_cli_status(force_refresh: bool = False) -> list[dict[str, Any]]:
     claude_bin = _find_bin("claude")
     codex_bin = _find_bin("codex")
     agy_bin = _find_bin("agy")
+    grok_bin = _find_bin("grok")
     gh_bin = _find_bin("gh")
 
     async def version(path: str | None) -> str | None:
         rc, out = await asyncio.to_thread(_run_quick, [path, "--version"]) if path else (1, "")
         return _version(out) if rc == 0 else None
 
-    claude_ver, codex_ver, agy_ver, gh_ver = [await version(b) for b in (claude_bin, codex_bin, agy_bin, gh_bin)]
+    claude_ver, codex_ver, agy_ver, grok_ver, gh_ver = [await version(b) for b in (claude_bin, codex_bin, agy_bin, grok_bin, gh_bin)]
 
-    claude_latest, codex_latest = await asyncio.gather(
+    claude_latest, codex_latest, grok_latest = await asyncio.gather(
         _fetch_npm_dist_tag("@anthropic-ai/claude-code", _claude_channel()),
         _fetch_npm_dist_tag("@openai/codex", "latest"),
+        _fetch_grok_latest(grok_bin),
     )
 
     return [
@@ -149,6 +170,18 @@ async def get_cli_status(force_refresh: bool = False) -> list[dict[str, Any]]:
             "job": _UPDATE_JOBS.get("agy"),
         },
         {
+            "id": "grok",
+            "name": "Grok Build (xAI)",
+            "vendor": "xAI",
+            "installed": bool(grok_bin),
+            "path": grok_bin,
+            "version": grok_ver,
+            "latest": grok_latest,
+            "update_available": _newer(grok_latest, grok_ver),
+            "can_update": bool(grok_bin),
+            "job": _UPDATE_JOBS.get("grok"),
+        },
+        {
             "id": "gh",
             "name": "GitHub CLI (gh)",
             "vendor": "GitHub",
@@ -164,7 +197,7 @@ async def get_cli_status(force_refresh: bool = False) -> list[dict[str, Any]]:
 
 
 async def start_cli_update(cli_id: str) -> dict[str, Any]:
-    if cli_id not in ("claude", "codex", "agy"):
+    if cli_id not in ("claude", "codex", "agy", "grok"):
         raise ValueError(f"Ukendt CLI: {cli_id}")
 
     existing = _UPDATE_JOBS.get(cli_id)
@@ -243,7 +276,11 @@ def _file_info(path: Path) -> tuple[bool, int | None]:
 def _account_row(acc: dict[str, Any]) -> dict[str, Any]:
     pid, info = acc["id"], accounts.FAMILIES[acc["family"]]
     ok, at = _file_info(accounts.login_file(pid))
-    command = {"claude": "claude auth login", "codex": "codex login", "agy": "agy login"}[acc["family"]]
+    if not ok and acc["family"] == "grok":
+        ok, at = _file_info(accounts.grok_api_key_file(pid))
+        if not ok and accounts.logged_in(pid):
+            ok, at = True, int(time.time())
+    command = {"claude": "claude auth login", "codex": "codex login", "agy": "agy login", "grok": "grok login --device-auth"}[acc["family"]]
     return {
         "id": "codex-1" if pid == "codex" else pid,
         "cli": acc["family"],

@@ -3,7 +3,7 @@
   const ui = window.__ui;
   const { $, api, el, note, row, phone } = ui;
   const root = document.documentElement;
-  const AGENTS = [['claude', 'Claude', '#d97757', 'Din konto fra claude.ai'], ['codex', 'ChatGPT', '#10a37f', 'Din konto fra chatgpt.com'], ['agy', 'Gemini', '#6a9bcc', 'Din Google-konto']];
+  const AGENTS = [['claude', 'Claude', '#d97757', 'Din konto fra claude.ai'], ['codex', 'ChatGPT', '#10a37f', 'Din konto fra chatgpt.com'], ['agy', 'Gemini', '#6a9bcc', 'Din Google-konto'], ['grok', 'Grok', '#f59e0b', 'Din xAI / X-konto eller API-nøgle']];
   const chats = () => window.__chatState?.chats || [];
   const online = () => (window.__chatState?.catalog?.providers || []).filter((p) => p.id !== 'auto' && p.connected);
   const onHomeScreen = () => navigator.standalone === true || matchMedia('(display-mode:standalone)').matches || /Electron/i.test(navigator.userAgent);

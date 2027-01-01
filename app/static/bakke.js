@@ -4,7 +4,7 @@
   const APP = window.__AIHUB_APP, $ = (id) => document.getElementById(id);
   const main = document.querySelector('main'), box = $('box'), menu = $('menu');
   const KEY = 'aihub_bakke', RELOAD = 'reload';
-  const PROGRAM = { claude: 'Claude', codex: 'ChatGPT', agy: 'Gemini' };
+  const PROGRAM = { claude: 'Claude', codex: 'ChatGPT', agy: 'Gemini', grok: 'Grok' };
   const ICON = {
     edit: '<path d="m4.5 19.5 1-4L16 5l3 3L8.5 18.5z"/>',
     screen: '<rect x="3.5" y="5" width="17" height="11.5" rx="2"/><path d="M9 20h6M12 16.5V20"/>',
