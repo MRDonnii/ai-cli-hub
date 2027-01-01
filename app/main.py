@@ -829,6 +829,8 @@ async def api_cli_update(cli_id: str, _user: str = Depends(get_current_user)):
 async def api_cli_update_all(_user: str = Depends(get_current_user)):
     jobs = {}
     for cid in ("claude", "codex", "agy", "grok"):
+        if accounts.family_paused(cid):
+            continue
         try:
             jobs[cid] = await start_cli_update(cid)
         except Exception as exc:
@@ -885,8 +887,9 @@ def _ollama_row() -> list[dict[str, Any]]:
     conf = ollama_manager.config()
     if not conf.get("url"):
         return []
+    paused = bool(conf.get("paused"))
     return [{"id": "ollama", "cli": "ollama", "name": account_names.full("Ollama", "ollama"), "own_name": account_names.own("ollama"),
-             "who": re.sub(r"^https?://", "", conf["url"]), "color": "#e5e7eb", "logged_in": True, "listed": True, "detail": ""}]
+             "who": re.sub(r"^https?://", "", conf["url"]), "color": "#e5e7eb", "logged_in": True, "paused": paused, "listed": True, "detail": "Sat på pause" if paused else ""}]
 
 
 class AccountNameBody(BaseModel):
@@ -942,11 +945,40 @@ def _in_use(pid: str) -> str:
     return ""
 
 
+class AccountPauseBody(BaseModel):
+    paused: bool
+
+
+@app.put("/api/accounts/{account_id}/pause")
+async def api_account_pause(account_id: str, body: AccountPauseBody, _user: str = Depends(get_current_user)):
+    """Sætter en konto på pause eller genoptager den igen. Loginnet bevares, men i resten af hubben skjules den helt."""
+    pid = accounts.key(account_id)
+    if pid == "ollama":
+        if not ollama_manager.config().get("url"):
+            raise HTTPException(status_code=404, detail="Ollama er ikke forbundet.")
+        await asyncio.to_thread(ollama_manager.set_paused, body.paused)
+    else:
+        acc = accounts.get(pid)
+        if not acc or acc.get("removed"):
+            raise HTTPException(status_code=404, detail="Ukendt konto.")
+        await asyncio.to_thread(accounts.set_paused, pid, body.paused)
+        if body.paused:
+            await claude_live.leave(pid)
+            for svc in await asyncio.to_thread(list_rc_services):
+                if svc.get("running") and svc.get("hub_account") == pid:
+                    with contextlib.suppress(Exception):
+                        await asyncio.to_thread(stop_rc_service, svc["id"])
+    await asyncio.to_thread(_accounts_changed)
+    if not body.paused:
+        waiting.wake()
+    return {"ok": True, "paused": bool(body.paused)}
+
+
 @app.delete("/api/accounts/{account_id}")
 async def api_account_remove(account_id: str, _user: str = Depends(get_current_user)):
     pid = accounts.key(account_id)
     acc = accounts.get(pid)
-    if pid == "ollama" and not ollama_manager.connected() or pid != "ollama" and (not acc or acc.get("removed")):
+    if pid == "ollama" and not ollama_manager.config().get("url") or pid != "ollama" and (not acc or acc.get("removed")):
         raise HTTPException(status_code=404, detail="Kontoen er allerede fjernet.")
     why = await asyncio.to_thread(_in_use, pid)
     if pid == "ollama" and not why:

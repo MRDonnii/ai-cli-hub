@@ -37,6 +37,7 @@ window.__ui = (() => {
     trash: '<path d="M5 7h14M9.5 7V5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v2M7 7l.8 11.200a2 2 0 0 0 2 1.800h4.400a2 2 0 0 0 2-1.800L17 7"/>',
     refresh: '<path d="M19.5 12a7.5 7.5 0 1 1-2.300-5.400L19.5 9M19.5 4.5V9H15"/>',
     play: '<path d="M8 5.5v13l10.5-6.5z"/>',
+    pause: '<path d="M8.5 6v12M15.5 6v12"/>',
     stop: '<rect x="6.5" y="6.5" width="11" height="11" rx="2.5"/>',
     power: '<path d="M12 4v7.5M7.5 6.800a7 7 0 1 0 9 0"/>',
     save: '<path d="M12 4.5v10M8 11l4 4 4-4M5 19.5h14"/>',

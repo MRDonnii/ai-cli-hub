@@ -3200,7 +3200,18 @@
     "xAI’s stærke flagskib til kode, agent-arbejde og fejlfinding": "xAI's flagship model for code, agent work, and debugging",
     "Balanceret xAI-hverdagsmodel til kode og udvikling": "Balanced everyday xAI model for code and development",
     "Hurtig xAI-kodemodel med lav svartid": "Fast low-latency xAI coding model",
-    "Let og billig Grok-model til korte opgaver": "Lightweight, affordable Grok model for quick tasks"
+    "Let og billig Grok-model til korte opgaver": "Lightweight, affordable Grok model for quick tasks",
+    "Pauset": "Paused",
+    "Sat på pause": "Paused",
+    "Skjult i hubben": "Hidden in the hub",
+    "Sæt på pause": "Pause",
+    "Genoptag konto": "Resume account",
+    "Genoptag": "Resume",
+    "Skjul helt i hubben uden at slette dit login": "Hide completely in the hub without deleting your login",
+    "Vis igen i modelvælger, Auto-Router og kvoter": "Show again in model picker, Auto-Router, and quotas",
+    "Kontoen er sat på pause og skjult i hele hubben. Dit login bevares, til du genoptager den.": "This account is paused and hidden throughout the hub. Your login is kept until you resume it.",
+    "Kontoen er sat på pause. Vælg en aktiv agent, eller genoptag kontoen under Konti og login.": "This account is paused. Pick an active agent, or resume the account under Accounts and login.",
+    "Hubben bruger dem i samtaler, opgaver og terminaler. Tryk på en konto for at pause den, give den et navn eller fjerne den.": "The hub uses them in chats, tasks, and terminals. Tap an account to pause, rename, or remove it."
   },
   "moenstre": {
     "{n} løse ender nedenfor.": "{n} loose ends below.",
@@ -3924,7 +3935,12 @@
     "{n} planlagte opgaver fejlede sidst": "{n} scheduled tasks failed last time",
     "{n} ændrede filer er ikke gemt i git": "{n} changed files are not saved in git",
     "{n} gemte ændringer er ikke lagt op": "{n} saved changes have not been pushed",
-    "Skifter til {model}...": "Switching to {model}..."
+    "Skifter til {model}...": "Switching to {model}...",
+    "{n} aktive · {p} pauset": "{n} active · {p} paused",
+    "{who} · skjult i hubben": "{who} · hidden in the hub",
+    "{name} er sat på pause.": "{name} is paused.",
+    "{name} er aktiv igen.": "{name} is active again.",
+    "Ollama ({who}) er sat på pause og skjult i resten af hubben.": "Ollama ({who}) is paused and hidden in the rest of the hub."
   },
   "uden": [
     "AI CLI Hub",

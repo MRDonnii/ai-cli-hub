@@ -190,6 +190,8 @@ async def tick() -> None:
             with _edit() as plans:
                 plans.pop(account, None)
             continue
+        if accounts.is_paused(account):
+            continue
         due = (p["state"] == "waiting" and p["at"] <= now) or (p["state"] == "trying" and p["next"] <= now)
         early = not due and p["state"] == "waiting" and p["early"] and p["next"] <= now and now - _looked.get(account, 0) >= LIMIT_EVERY
         if early:

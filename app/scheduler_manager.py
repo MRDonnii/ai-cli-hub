@@ -353,7 +353,10 @@ async def _update_programs(now: datetime) -> None:
         data["auto_update_clis"].update(last_run_date=today, last_status=f"Startet {now.strftime('%H:%M')}")
     jobs: dict[str, dict[str, Any]] = {}
     launch_errors: dict[str, str] = {}
+    from app import accounts as _accounts
     for cid in ("claude", "codex", "agy", "grok"):
+        if _accounts.family_paused(cid):
+            continue
         try:
             jobs[cid] = await start_cli_update(cid)
         except Exception as exc:

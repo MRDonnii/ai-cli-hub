@@ -281,6 +281,8 @@ _EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
 
 
 def provider_connected(pid: str) -> bool:
+    if accounts.is_paused(pid):
+        return False
     if pid == "ollama":
         return ollama_manager.connected()
     return accounts.logged_in(pid)
@@ -1013,7 +1015,7 @@ def _account_entry(acc: dict[str, Any], found: dict[str, Any]) -> dict[str, Any]
     return {
         "id": pid, "name": account_names.full(name, pid), "vendor": accounts.FAMILIES[fam]["vendor"], "color": accounts.color(pid), "family": fam, "family_name": accounts.FAMILIES[fam]["name"],
         "chat_name": account_names.full(accounts.FAMILIES[fam]["name"], pid), "default_model": default, "efforts": efforts, "default_effort": "medium", "models": models,
-        "number": accounts.number(pid), "hidden": not accounts.shown(acc),  # de skjulte er kun med, så gamle samtaler har et navn
+        "number": accounts.number(pid), "paused": bool(acc.get("paused")), "hidden": not accounts.active(acc),  # de skjulte og pausede er kun med, så gamle samtaler har et navn
     }
 
 
@@ -1535,7 +1537,7 @@ def answered_by(chat: dict[str, Any]) -> str:
 
 def list_open_in_app() -> list[dict[str, Any]]:
     """Samtaler startet i hubben, som også står i Claude-appen."""
-    return [c for c in list_chats(archived=True) if c["app_mine"] and accounts.is_claude(c["by"]) and not accounts.gone(c["by"])]
+    return [c for c in list_chats(archived=True) if c["app_mine"] and accounts.is_claude(c["by"]) and not accounts.gone(c["by"]) and not accounts.is_paused(c["by"])]
 
 
 def delete_chat(chat_id: str, still: Callable[[dict[str, Any]], bool] | None = None) -> bool:
@@ -2109,6 +2111,10 @@ async def stream_chat_turn(
         why = "Kontoen er fjernet fra hubben. Vælg en anden til at svare, eller tilføj en konto under Konti." if accounts.get(active_provider) else "Hubben kender ikke den konto, samtalen bruger. Vælg en anden til at svare, eller tilføj kontoen igen under Konti."
         yield f"data: {json.dumps({'type': 'error', 'code': 'refused', 'message': why})}\n\n"
         return
+    if accounts.is_paused(active_provider):
+        why = "Kontoen er sat på pause. Vælg en aktiv agent, eller genoptag kontoen under Konti og login."
+        yield f"data: {json.dumps({'type': 'error', 'code': 'refused', 'message': why})}\n\n"
+        return
     active_surface = surface if surface in ("agent", "chat") else chat.get("surface", "agent")
     branch.follow(chat, pick)
     alt: dict[str, Any] | None = None  # et ekstra svar på et spørgsmål, der allerede er svaret på
@@ -2167,7 +2173,7 @@ async def stream_chat_turn(
     if active_provider == "auto":
         slash_auto = re.match(r"/(compact|clear)(?:\s|$)", raw_prompt.lstrip())
         stay_auto = accounts.usable(str(chat.get("last_provider") or "")) if slash_auto and not resume and not variant and chat.get("last_provider") else ""
-        if stay_auto and not accounts.gone(stay_auto):
+        if stay_auto and not accounts.gone(stay_auto) and not accounts.is_paused(stay_auto):
             match = next((r for lvl in ("mid", "big", "small") for r in _auto_rows(lvl, fenced, active_surface) if r["provider"] == stay_auto), None)
             if match:
                 active_provider, active_model, active_effort = match["provider"], match["model"], match["effort"]

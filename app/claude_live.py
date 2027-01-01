@@ -1067,7 +1067,7 @@ async def _open(cid: str) -> None:
     app = (chat or {}).get("app") or {}
     key = "chat_sessions" if (chat or {}).get("last_surface") == "chat" else "provider_sessions"
     sid = ((chat or {}).get(key) or {}).get(app.get("account"))
-    if not sid or accounts.gone(app["account"]) or not app.get("args") or not Path(app.get("cwd") or "/-").is_dir():
+    if not sid or accounts.gone(app["account"]) or accounts.is_paused(app["account"]) or not app.get("args") or not Path(app.get("cwd") or "/-").is_dir():
         return
     env = _claude_env(app["account"], {**os.environ, "AI_HUB_CHAT": cid, styring.PROOF: styring.proof_for(cid), "TERM": "xterm-256color"})
     said = dict(zip(app["args"], app["args"][1:]))
@@ -1080,7 +1080,7 @@ async def _open(cid: str) -> None:
     if live.offset == 0 and (chat or {}).get("app_new") != sid:  # 0 betyder kun "hent det hele" efter /clear
         live.offset = None
     live.moved(await asyncio.to_thread(fetch_new, cid, path, live.offset))
-    if cid in _live or cid not in {c["id"] for c in await asyncio.to_thread(_recent)} or accounts.gone(app["account"]):
+    if cid in _live or cid not in {c["id"] for c in await asyncio.to_thread(_recent)} or accounts.gone(app["account"]) or accounts.is_paused(app["account"]):
         return  # der er lige skrevet i den, eller kontoen er lige fjernet
     many = choice("", "", "large")[1]
     live.args = [_find_bin("claude"), *(many if a == _OLD_ULTRACODE else a for a in live.args[1:])]

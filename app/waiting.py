@@ -7,7 +7,7 @@ import secrets
 import time
 from typing import Any
 
-from app import afvist, claude_live, handover, raad, ram_guard, resume
+from app import accounts, afvist, claude_live, handover, raad, ram_guard, resume
 from app.chat_manager import CHAT_LOCK, active_here, budget_hold, budget_status, cancel_and_wait, is_running, list_chats, load_chat, save_changes, slip_in
 
 FIELDS = ("prompt", "provider", "model", "effort", "mode", "surface", "cwd", "skill_ids", "attachments", "spoken", "pick", "panel", "variant", "guest")
@@ -207,7 +207,11 @@ def _ready(chat_id: str, busy: dict[str, Any]) -> dict[str, Any] | None:
     if is_running(chat_id) or not (chat := load_chat(chat_id)) or not (chat.get("resume") or chat.get("queue")):
         return None
     if chat.get("resume"):  # arbejdet, der blev afbrudt, gøres færdigt først
-        what = resume.state(chat, bool(busy_in_app(chat, busy)) or chat_id in handover.behind())
+        r_prov = accounts.usable(str(chat["resume"].get("provider") or chat.get("provider") or ""))
+        if r_prov != "auto" and accounts.is_paused(r_prov):
+            what = "wait"
+        else:
+            what = resume.state(chat, bool(busy_in_app(chat, busy)) or chat_id in handover.behind())
         if what == "go":
             return {"id": "", "resume": chat["resume"]}
         if what == "no":
@@ -223,7 +227,12 @@ def _ready(chat_id: str, busy: dict[str, Any]) -> dict[str, Any] | None:
             line = [afvist.without(q) if _over(chat, q, now) else q for q in chat.get("queue") or []]
             if line != (chat.get("queue") or []):
                 save_changes(chat_id, {"queue": line})
-    item = next((q for q in line if not q.get("hold")), None)  # dem til andre konti skal ikke vente med
+
+    def _paused_item(q: dict[str, Any]) -> bool:
+        target = accounts.usable(str(q.get("provider") or chat.get("provider") or ""))
+        return target != "auto" and accounts.is_paused(target)
+
+    item = next((q for q in line if not q.get("hold") and not _paused_item(q)), None)  # dem til andre konti skal ikke vente med; pausede konti sendes ikke
     if not item or item.get("error"):
         return None
     if (advice := item.get("advice")) and not item.get("now") and now < advice["until"]:

@@ -185,7 +185,7 @@
   }
   function programRow(c) {
     const name = PROGRAM[c.id], run = () => startProgram(c.id), mine = pressed.has(c.id);
-    if (!name || !c.installed || !c.can_update) return null;
+    if (!name || !c.installed || c.paused || !c.can_update) return null;
     if (c.job?.status === 'running') return update({ name, sub: 'Opdaterer …', wait: true });
     if (mine && c.job?.status === 'error') return update({ name, sub: 'Det lykkedes ikke', bad: true, btn: button(`cli-${c.id}`, 'btn', run, 'Prøv igen') });
     if (c.update_available) return update({ name, sub: steps(c.version, c.latest), btn: button(`cli-${c.id}`, 'btn lead', run, 'Opdatér') });
@@ -199,7 +199,7 @@
   function updates() {
     const rows = [hubRow(), appRow(), ...(clis || []).map(programRow)].filter(Boolean);
     const unseen = [(failed.hub || hub?.fetch_error) && !hubBusy() && 'hubben', APP && app?.state === 'offline' && 'appen',
-      ...(failed.clis ? ['programmerne'] : (clis || []).filter((c) => c.installed && c.id !== 'agy' && PROGRAM[c.id] && !c.latest).map((c) => PROGRAM[c.id]))].filter(Boolean);
+      ...(failed.clis ? ['programmerne'] : (clis || []).filter((c) => c.installed && !c.paused && c.id !== 'agy' && PROGRAM[c.id] && !c.latest).map((c) => PROGRAM[c.id]))].filter(Boolean);
     const looking = searching || (APP && ['idle', 'checking'].includes(app?.state)) || (!hub && !failed.hub) || (!clis && !failed.clis);
     const news = rows.some((r) => !r.classList.contains('quiet'));
     const again = button('again', 'link', () => { if (APP) tell('app-check'); return refresh(true); }, 'Søg igen');

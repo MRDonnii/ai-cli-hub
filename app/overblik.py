@@ -239,7 +239,7 @@ async def _agents() -> Result:
 
 
 def _accounts() -> Result:
-    shown = {a["id"] for a in accounts.everyone() if accounts.shown(a)}
+    shown = {a["id"] for a in accounts.everyone() if accounts.active(a)}
     expired, full, seen = [], [], False
     for sub in watch._usage_snapshot().get("subscriptions") or ():
         pid = str(sub.get("chat_provider") or sub.get("id") or "")

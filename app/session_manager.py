@@ -30,7 +30,7 @@ def _preset(account_id: str) -> dict[str, str]:
 
 def presets() -> dict[str, dict[str, str]]:
     """Listen over programmer med de navne, brugeren selv har givet sine konti."""
-    return {**{a["id"]: _preset(a["id"]) for a in accounts.everyone() if accounts.shown(a)}, "bash": BASH}
+    return {**{a["id"]: _preset(a["id"]) for a in accounts.everyone() if accounts.active(a)}, "bash": BASH}
 
 
 def preset_of(preset_id: str) -> dict[str, str]:

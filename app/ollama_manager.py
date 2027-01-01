@@ -65,8 +65,18 @@ def _change(**values: Any) -> dict[str, Any]:
         return data
 
 
+def is_paused() -> bool:
+    return bool(config().get("paused"))
+
+
+def set_paused(paused: bool) -> bool:
+    _change(paused=bool(paused))
+    return bool(paused)
+
+
 def connected() -> bool:
-    return bool(config().get("url"))
+    cfg = config()
+    return bool(cfg.get("url")) and not bool(cfg.get("paused"))
 
 
 def context_size() -> int:

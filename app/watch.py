@@ -307,7 +307,7 @@ def alerts(working_chats: list[dict[str, Any]] | None = None, now: float | None 
 
     # 4. Konti med udløbet login eller brugt kvote (>= 95 %)
     usage = _usage_snapshot()
-    shown_ids = {a["id"] for a in accounts.everyone() if accounts.shown(a)}
+    shown_ids = {a["id"] for a in accounts.everyone() if accounts.active(a)}
     for sub in usage.get("subscriptions") or ():
         pid = str(sub.get("chat_provider") or sub.get("id") or "")
         if not pid or (shown_ids and pid not in shown_ids):

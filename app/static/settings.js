@@ -80,14 +80,19 @@
   async function loadAccounts() {
     const { accounts = [] } = await api('/api/accounts');
     const mine = accounts.filter((a) => a.listed), other = accounts.filter((a) => a.id === 'gh');
-    const inside = accounts.filter((a) => a.logged_in).length;
-    ui.setValue('accounts', `${inside} logget ind`);
+    const active = mine.filter((a) => a.logged_in && !a.paused).length;
+    const pausedCnt = mine.filter((a) => a.paused).length;
+    ui.setValue('accounts', pausedCnt ? `${active} aktive · ${pausedCnt} pauset` : `${active} logget ind`);
     const line = (a) => row({
-      dot: a.logged_in ? 'ok' : 'off', title: ui.shortAgent(a.name).replace(' CLI (gh)', ''), sub: a.who, value: a.id === 'ollama' ? 'Forbundet' : a.logged_in ? 'Logget ind' : 'Log ind', run: () => openAccount(a),
+      dot: a.paused ? 'off' : a.logged_in ? 'ok' : 'off',
+      title: ui.shortAgent(a.name).replace(' CLI (gh)', ''),
+      sub: a.paused ? (a.who ? `${a.who} · skjult i hubben` : 'Skjult i hubben') : a.who,
+      value: a.paused ? 'Pauset' : a.id === 'ollama' ? 'Forbundet' : a.logged_in ? 'Logget ind' : 'Log ind',
+      run: () => openAccount(a),
     });
     ui.draw(accBox, accounts, () => [
       group('', [...mine.map(line), row({ icon: 'plus', title: 'Tilføj konto', arrow: false, key: 'add', run: addAccount })],
-        mine.length ? 'Hubben bruger dem i samtaler, opgaver og terminaler. Tryk på en konto for at give den et navn eller fjerne den.' : 'Der er ingen konti endnu. Tilføj en, så kan hubben svare dig.'),
+        mine.length ? 'Hubben bruger dem i samtaler, opgaver og terminaler. Tryk på en konto for at pause den, give den et navn eller fjerne den.' : 'Der er ingen konti endnu. Tilføj en, så kan hubben svare dig.'),
       group('Andet', other.map(line)),
       group('Driller et login?', [row({ icon: 'link', title: 'Siden kom ikke frem efter login', sub: 'Indsæt adressen her, så klarer hubben resten', run: finishLogin })]),
     ]);
@@ -241,18 +246,43 @@
     await begin().catch((err) => failed(err.message));
   };
   window.addEventListener('aihub-account', () => loadAccounts().catch(() => {}));
+  async function togglePauseAccount(a) {
+    const name = ui.shortAgent(a.name), next = !a.paused;
+    await api(`/api/accounts/${a.id}/pause`, { paused: next }, 'PUT');
+    await changed();
+    ui.toast(next ? `${name} er sat på pause.` : `${name} er aktiv igen.`);
+  }
   function openAccount(a) {
     if (!a.logged_in && a.id === 'gh') return window.__loginAccount(a.id);
     let sheet;
-    const own = [ui.row({ icon: 'edit', title: 'Navn', value: a.own_name || 'Intet', run: () => { sheet.close(); nameAccount(a); } }),
-      ui.row({ icon: 'trash', title: 'Fjern', danger: true, run: () => { sheet.close(); removeAccount(a); } })];
+    const pauseRow = ui.row({
+      icon: a.paused ? 'play' : 'pause',
+      title: a.paused ? 'Genoptag konto' : 'Sæt på pause',
+      sub: a.paused ? 'Vis igen i modelvælger, Auto-Router og kvoter' : 'Skjul helt i hubben uden at slette dit login',
+      arrow: false,
+      run: async () => { sheet.close(); try { await togglePauseAccount(a); } catch (err) { ui.toast(err.message); } },
+    });
+    const own = [
+      pauseRow,
+      ui.row({ icon: 'edit', title: 'Navn', value: a.own_name || 'Intet', run: () => { sheet.close(); nameAccount(a); } }),
+      ui.row({ icon: 'trash', title: 'Fjern', danger: true, run: () => { sheet.close(); removeAccount(a); } }),
+    ];
     if (a.id === 'ollama') {
-      sheet = ui.sheet({ title: ui.shortAgent(a.name), body: el('div', '', note(`Forbundet til ${a.who}.`), ui.list(ui.row({ icon: 'chip', title: 'Modeller og hukommelse', run: () => { sheet.close(); ui.open('models'); } }), ...own)) });
+      sheet = ui.sheet({
+        title: ui.shortAgent(a.name),
+        foot: a.paused ? ui.button('Genoptag', async () => { sheet.close(); try { await togglePauseAccount(a); } catch (err) { ui.toast(err.message); } }, { cls: 'lead full' }) : null,
+        body: el('div', '', note(a.paused ? `Ollama (${a.who}) er sat på pause og skjult i resten af hubben.` : `Forbundet til ${a.who}.`),
+          ui.list(!a.paused && ui.row({ icon: 'chip', title: 'Modeller og hukommelse', run: () => { sheet.close(); ui.open('models'); } }), ...own)),
+      });
       return;
     }
     sheet = ui.sheet({
-      title: ui.shortAgent(a.name), foot: ui.button(a.logged_in ? 'Log ind igen' : 'Log ind', async () => { sheet.close(); await window.__loginAccount(a.id); }, { cls: 'lead full' }),
-      body: el('div', '', note(!a.logged_in ? 'Kontoen er ikke logget ind lige nu.' : a.who ? `Logget ind som ${a.who}.` : 'Kontoen er logget ind og klar til brug.'), /@|Logged in/.test(a.detail) ? note(a.detail, 'soft') : null,
+      title: ui.shortAgent(a.name),
+      foot: a.paused
+        ? ui.button('Genoptag', async () => { sheet.close(); try { await togglePauseAccount(a); } catch (err) { ui.toast(err.message); } }, { cls: 'lead full' })
+        : ui.button(a.logged_in ? 'Log ind igen' : 'Log ind', async () => { sheet.close(); await window.__loginAccount(a.id); }, { cls: 'lead full' }),
+      body: el('div', '', note(a.paused ? 'Kontoen er sat på pause og skjult i hele hubben. Dit login bevares, til du genoptager den.' : !a.logged_in ? 'Kontoen er ikke logget ind lige nu.' : a.who ? `Logget ind som ${a.who}.` : 'Kontoen er logget ind og klar til brug.'),
+        /@|Logged in/.test(a.detail) ? note(a.detail, 'soft') : null,
         a.own_name !== undefined && ui.list(...own)),
     });
   }
@@ -562,12 +592,13 @@
     later(() => loadHub(false), 400);
   }
 
-  const cliState = (c) => (c.job?.status === 'running' ? ['Opdaterer …', ''] : !c.installed ? ['Ikke hentet', ''] : c.update_available ? [`Ny: ${c.latest}`, 'new'] : [c.version || 'Klar', '']);
+  const cliState = (c) => (c.paused ? ['Pauset', ''] : c.job?.status === 'running' ? ['Opdaterer …', ''] : !c.installed ? ['Ikke hentet', ''] : c.update_available ? [`Ny: ${c.latest}`, 'new'] : [c.version || 'Klar', '']);
   async function loadClis(force) {
     clis = (await api(`/api/clis?refresh=${force ? 'true' : 'false'}`)).clis || [];
     paintUpdates();
+    const visibleClis = clis.filter((c) => !c.paused);
     const programs = (name) => group(name, clis.map((c) => { const [value, tone] = cliState(c); return row({ icon: 'terminal', title: ui.shortAgent(c.name), value, tone, run: () => openCli(c.id) }); }), 'Samtaler bruger den nye version fra næste besked. Agenterne til Claude-appen skal genstartes først.');
-    ui.draw($('dash-clis'), clis, () => group('Programmer', clis.map((c) => { const [value, tone] = cliState(c); return row({ icon: 'terminal', title: ui.shortAgent(c.name), value, tone, run: () => ui.open('updates') }); })));
+    ui.draw($('dash-clis'), visibleClis, () => group('Programmer', visibleClis.map((c) => { const [value, tone] = cliState(c); return row({ icon: 'terminal', title: ui.shortAgent(c.name), value, tone, run: () => ui.open('updates') }); })));
     ui.draw(cliBox, clis, () => [programs('Programmer, hubben bruger'), group('', [
       row({ icon: 'updates', title: 'Opdatér dem alle', arrow: false, run: async () => { await api('/api/clis/update-all', {}); await loadClis(false); } }),
       row({ icon: 'search', title: 'Se efter nye udgaver', arrow: false, run: () => loadClis(true) }),

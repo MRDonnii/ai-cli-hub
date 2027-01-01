@@ -74,7 +74,7 @@ def everyone() -> list[dict[str, Any]]:
         sig = ""
     if _cache[0] != sig or not _cache[1]:
         saved = {a["id"]: a for a in _stored()}
-        fixed = [{**f, **{k: v for k, v in saved.pop(f["id"], {}).items() if k in ("removed", "used")}} for f in _FIXED]
+        fixed = [{**f, **{k: v for k, v in saved.pop(f["id"], {}).items() if k in ("removed", "used", "paused")}} for f in _FIXED]
         rows = [*fixed, *(a for a in saved.values() if re.fullmatch(r"[a-z]+-\d+", a["id"]) and re.fullmatch(r"\.[a-z]+-konto-\d+", str(a.get("home"))))]
         rows += _found({a["id"] for a in rows}, rows)
         order = list(FAMILIES)
@@ -198,15 +198,37 @@ def _has_past(acc: dict[str, Any]) -> bool:
 
 
 def shown(acc: dict[str, Any]) -> bool:
-    """Står den på listen? En plads, som ingen har logget ind på, gør ikke."""
+    """Står den på listen under Konti og login? En plads, som ingen har logget ind på, gør ikke."""
     if acc.get("removed"):
         return False
     # Et login, der er forsvundet, skal kunne laves igen, så en konto bliver stående, når den først har været i brug.
-    return bool(logged_in(acc["id"]) or acc.get("used") or (acc.get("base") and _has_past(acc)))
+    return bool(logged_in(acc["id"]) or acc.get("used") or acc.get("paused") or (acc.get("base") and _has_past(acc)))
 
 
-def listed(fam: str = "") -> list[dict[str, Any]]:
-    return [a for a in everyone() if shown(a) and (not fam or a["family"] == fam)]
+def is_paused(account_id: str | None) -> bool:
+    """Er kontoen sat på pause? Så opfører den sig i resten af hubben, som om den ikke er installeret."""
+    if account_id == "ollama":
+        from app import ollama_manager
+
+        return ollama_manager.is_paused()
+    acc = get(account_id)
+    return bool(acc and acc.get("paused") and not acc.get("removed"))
+
+
+def active(acc: dict[str, Any] | str | None) -> bool:
+    """Vises i hubben og må bruges til svar, kvoter, Puls og terminaler."""
+    row = get(acc) if isinstance(acc, str) else acc
+    return bool(row and shown(row) and not row.get("paused"))
+
+
+def family_paused(fam: str) -> bool:
+    """Er alle viste konti hos denne udbyder sat på pause (mindst én)?"""
+    vis = [a for a in everyone() if a["family"] == fam and shown(a)]
+    return bool(vis) and all(a.get("paused") for a in vis)
+
+
+def listed(fam: str = "", include_paused: bool = False) -> list[dict[str, Any]]:
+    return [a for a in everyone() if shown(a) and (include_paused or not a.get("paused")) and (not fam or a["family"] == fam)]
 
 
 def ids(fam: str) -> list[str]:
@@ -269,9 +291,9 @@ def color(account_id: str) -> str:
 
 
 def usable(account_id: str) -> str:
-    """Kontoen selv. Er den fjernet, tager en anden konto hos samme udbyder over, så en plan eller en samtale ikke går i stå."""
+    """Kontoen selv. Er den fjernet eller pauset, tager en anden aktiv konto hos samme udbyder over."""
     acc = get(account_id)
-    if not acc or not acc.get("removed"):
+    if not acc or (not acc.get("removed") and not acc.get("paused")):
         return account_id
     return next((a["id"] for a in listed(acc["family"]) if logged_in(a["id"])), account_id)
 
@@ -419,6 +441,28 @@ def add(fam: str) -> str:
     return made
 
 
+def set_paused(account_id: str, paused: bool) -> bool:
+    """Sætter en konto på pause eller genoptager den igen. Loginnet røres ikke."""
+    acc = get(account_id)
+    if not acc or acc.get("removed"):
+        raise KeyError(account_id)
+    ts = int(time.time()) if paused else 0
+
+    def _apply(rows: list[dict[str, Any]]) -> bool:
+        row = _row(rows, acc["id"])
+        if paused:
+            row["paused"] = ts
+            row.setdefault("used", ts)
+        else:
+            row.pop("paused", None)
+        return paused
+
+    res = _edit(_apply)
+    global _cache
+    _cache = (None, [])
+    return bool(res)
+
+
 def remove(account_id: str) -> None:
     """Fjerner kontoen helt: loginnet slettes fra disken, og den kan ikke hentes tilbage. Kun gamle samtaler bliver liggende."""
     acc = get(account_id)
@@ -429,7 +473,13 @@ def remove(account_id: str) -> None:
         (HOME / acc["home"] / name).unlink(missing_ok=True)
     if acc["family"] == "claude" and not acc.get("base"):
         _forget_who(HOME / acc["home"] / ".claude.json")
-    _edit(lambda rows: _row(rows, acc["id"]).update(removed=int(time.time())))
+
+    def _mark(rows: list[dict[str, Any]]) -> None:
+        row = _row(rows, acc["id"])
+        row.pop("paused", None)
+        row.update(removed=int(time.time()))
+
+    _edit(_mark)
 
 
 def _forget_who(file: Path) -> None:
