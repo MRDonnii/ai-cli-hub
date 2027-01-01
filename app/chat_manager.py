@@ -907,6 +907,41 @@ def _agy_pool(model: str) -> str:
     return "claude" if any(k in low for k in ("claude", "opus", "sonnet", "gpt")) else "gemini"
 
 
+def _agy_gemini_fallback(
+    account: str,
+    model_id: str,
+    effort: str,
+    is_chat: bool = False,
+) -> tuple[str, str, str, str | None, str] | None:
+    """Finder bedste rene Gemini-model på samme Antigravity-konto, når Claude/GPT-puljen er brugt op."""
+    if _agy_pool(model_id) not in ("claude", "both"):
+        return None
+    prov = _provider(account)
+    models = prov.get("models") or _with_agy_orchestrators(_known_agy_models())
+    gemini_ids = [
+        str(m["id"])
+        for m in models
+        if _agy_pool(str(m.get("id") or "")) == "gemini"
+        and not (is_chat and "orchestrator" in str(m.get("id") or "").lower())
+    ]
+    if not gemini_ids:
+        return None
+    low = (model_id or "").lower()
+    if "orchestrator" in low and not is_chat:
+        want_order = ("orchestrator-neon", "orchestrator", "neon", "carbon", "helium")
+        want_eff = effort or "high"
+    elif "opus" in low:
+        want_order = ("neon", "carbon", "helium")
+        want_eff = effort or "high"
+    else:
+        want_order = ("carbon", "neon", "helium")
+        want_eff = effort or "medium"
+    picked = next((mid for key in want_order for mid in gemini_ids if key in mid.lower()), gemini_ids[0])
+    base, eff, cli_m, cli_e = _resolve_agy_cli_target(picked, want_eff, account)
+    lbl = _short_name(account, base) or base
+    return base, eff, cli_m, cli_e, lbl
+
+
 def _busy_for() -> Callable[[dict[str, Any]], int]:
     """Antal opgaver der lige nu kører på den samme konto og kvote-pulje, så Smart spreder samtidige opgaver ud."""
     counts: dict[tuple[str, str], int] = {}
@@ -2069,7 +2104,13 @@ async def stream_chat_turn(
     ollama_alias = ""
     saved = load_chat(chat_id) or {}
     is_clear_cmd = bool(re.match(r"/clear(?:\s|$)", raw_prompt.lstrip()))
-    if (provider or saved.get("provider")) == "auto" or (resume and resume.get("smart")):
+    want_prov = provider or saved.get("provider")
+    want_model = model if model is not None else saved.get("model", "")
+    if (
+        want_prov == "auto"
+        or (resume and resume.get("smart"))
+        or (accounts.is_agy(want_prov) and _agy_pool(str(want_model or "")) in ("claude", "both"))
+    ):
         from app.usage_manager import get_usage_overview
         if not is_clear_cmd:
             try:
@@ -2222,6 +2263,7 @@ async def stream_chat_turn(
     agy_cli_model: str | None = None
     agy_cli_effort: str | None = None
     agy_cli_settings: dict[str, Any] | None = None
+    agy_pool_switched_label = ""
     if accounts.is_agy(active_provider):
         active_model, active_effort, agy_cli_model, agy_cli_effort = _resolve_agy_cli_target(active_model, active_effort, active_provider)
         agy_cli_settings = _agy_orchestrator_settings(active_model, active_provider)
@@ -2229,6 +2271,16 @@ async def stream_chat_turn(
         active_effort = _fit_effort(active_provider, active_model, active_effort)
     if chosen["provider"] != "auto":  # Auto bliver ved med at være Auto, så den næste besked også får den bedste
         chosen = {"provider": active_provider, "model": active_model, "effort": own_effort if "effort" in lowered else active_effort}
+    # Proaktivt pulje-skift: hvis Claude/GPT-puljen i Antigravity er tom (≥95 %), men Gemini-puljen har plads, skiftes straks til ren Gemini.
+    if accounts.is_agy(active_provider) and _agy_pool(active_model) in ("claude", "both"):
+        claude_left = room_for({"provider": active_provider, "model": active_model, "part": ""})
+        if 0 <= claude_left <= 100 - smart.FULL:
+            fb = _agy_gemini_fallback(active_provider, active_model, active_effort, is_chat)
+            if fb:
+                gem_left = room_for({"provider": active_provider, "model": fb[0], "part": ""})
+                if gem_left < 0 or gem_left > 100 - smart.FULL:
+                    active_model, active_effort, agy_cli_model, agy_cli_effort, agy_pool_switched_label = fb
+                    agy_cli_settings = None
 
     # Indsæt evt. projekt-instruktioner hvis chatten hører til et projekt
     proj_instr = ""
@@ -2835,7 +2887,7 @@ async def stream_chat_turn(
                 save_changes(chat_id, {"owned_uids": owned, sessions_key: ps})
 
     async def _execute_turn_bg() -> None:
-        nonlocal used_model, thought, cmd, active_model, active_effort, agy_cli_model, agy_cli_settings
+        nonlocal used_model, thought, cmd, active_model, active_effort, agy_cli_model, agy_cli_effort, agy_cli_settings
         quiet_mark = smart.Filter()
         bad_result = False  # udbyderen meldte selv en fejl, fx at forbruget er brugt op
         fault = fault_code = ""  # udbyderens egne ord om fejlen
@@ -2860,6 +2912,7 @@ async def stream_chat_turn(
         began = active_provider == "ollama" and is_chat  # den siger ikke til, når den går i gang
         retried = False  # prøvet én gang til, fordi udbyderen havde for travlt
         agy_model_fallback = False  # skiftet til tilgængelig agy-model efter gentagen afvisning
+        agy_pool_fallback = bool(agy_pool_switched_label)  # skiftet fra Antigravitys Claude-pulje til ren Gemini
         settled = False  # svaret er gemt. Et stop herefter må ikke skrive det en gang til
         draft_lock, draft_no, draft_kept, draft_shut = threading.Lock(), 0, 0, False
 
@@ -3136,6 +3189,8 @@ async def stream_chat_turn(
         try:
             if broken:
                 raise RuntimeError(broken)
+            if agy_pool_switched_label:
+                _show_status(f"Claude-kvoten i Antigravity er brugt op — bruger {agy_pool_switched_label} i stedet.")
             # Det, brugeren selv sender, skal altid svares. De ekstra agenter kan vente længere.
             # Er samtalens Claude allerede åben, er der ikke noget at vente på.
             if not (in_app and claude_live.is_open(chat_id)):
@@ -3470,8 +3525,25 @@ async def stream_chat_turn(
                 # Kun når intet er sagt eller gjort endnu. Ellers kunne arbejdet blive lavet to gange.
                 untouched = not (full_text or compact_text or tools_log or read_now or story.parts or command or lost)
                 agy_bad_model = accounts.is_agy(active_provider) and _is_agy_invalid_model(raw_err)
+                agy_claude_used_up = (
+                    accounts.is_agy(active_provider)
+                    and not agy_pool_fallback
+                    and untouched
+                    and (rc > 0 or bad_result or fault)
+                    and not handover.resting()
+                    and _agy_pool(active_model) in ("claude", "both")
+                    and afvist.reason(raw_err, fault_code) == afvist.USED_UP
+                )
+                pool_pick = None
+                if agy_claude_used_up:
+                    cand_fb = _agy_gemini_fallback(active_provider, active_model, active_effort, is_chat)
+                    if cand_fb:
+                        gem_left = room_for({"provider": active_provider, "model": cand_fb[0], "part": ""})
+                        if gem_left < 0 or gem_left > 100 - smart.FULL:
+                            pool_pick = cand_fb
                 can_retry_same = (
-                    not retried
+                    not pool_pick
+                    and not retried
                     and untouched
                     and (rc > 0 or bad_result or fault)
                     and not handover.resting()
@@ -3480,7 +3552,8 @@ async def stream_chat_turn(
                 )
                 fallback_pick = None
                 if (
-                    not can_retry_same
+                    not pool_pick
+                    and not can_retry_same
                     and agy_bad_model
                     and not agy_model_fallback
                     and untouched
@@ -3493,7 +3566,7 @@ async def stream_chat_turn(
                         failed_model=agy_cli_model or active_model,
                         account=active_provider,
                     )
-                if not can_retry_same and not fallback_pick:
+                if not pool_pick and not can_retry_same and not fallback_pick:
                     break
                 for t in (stderr_task, stdin_task):
                     if t and not t.done():
@@ -3501,12 +3574,19 @@ async def stream_chat_turn(
                 stderr_task = stdin_task = proc = None
                 RUN_HELPERS.pop(chat_id, None)
                 _RUNNING_PROCS.pop(chat_id, None)
-                if fallback_pick:
+                if pool_pick:
+                    agy_pool_fallback = True
+                    fb_base, fb_eff, fb_cli, fb_cli_eff, fb_label = pool_pick
+                    cmd = _swap_cli_model_arg(cmd, fb_cli, drop_settings=bool(agy_cli_settings))
+                    active_model, active_effort, agy_cli_model, agy_cli_effort, agy_cli_settings = fb_base, fb_eff, fb_cli, fb_cli_eff, None
+                    used_model = run_state["used"] = fb_cli
+                    _show_status(f"Claude-kvoten i Antigravity er brugt op — skifter til {fb_label}...")
+                elif fallback_pick:
                     agy_model_fallback = True
                     fb_base, fb_eff, fb_cli, fb_label = fallback_pick
                     cmd = _swap_cli_model_arg(cmd, fb_cli, drop_settings=bool(agy_cli_settings))
                     active_model, active_effort, agy_cli_model, agy_cli_settings = fb_base, fb_eff, fb_cli, None
-                    used_model = fb_cli
+                    used_model = run_state["used"] = fb_cli
                     _show_status(f"Skifter til {fb_label}...")
                 else:
                     retried = True

@@ -3940,7 +3940,9 @@
     "{who} · skjult i hubben": "{who} · hidden in the hub",
     "{name} er sat på pause.": "{name} is paused.",
     "{name} er aktiv igen.": "{name} is active again.",
-    "Ollama ({who}) er sat på pause og skjult i resten af hubben.": "Ollama ({who}) is paused and hidden in the rest of the hub."
+    "Ollama ({who}) er sat på pause og skjult i resten af hubben.": "Ollama ({who}) is paused and hidden in the rest of the hub.",
+    "Claude-kvoten i Antigravity er brugt op — bruger {model} i stedet.": "Claude quota in Antigravity is used up — using {model} instead.",
+    "Claude-kvoten i Antigravity er brugt op — skifter til {model}...": "Claude quota in Antigravity is used up — switching to {model}..."
   },
   "uden": [
     "AI CLI Hub",
