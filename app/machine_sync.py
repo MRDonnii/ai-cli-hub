@@ -147,7 +147,7 @@ def _remote_collect_script(own_marker: str, days: int = 30, since_age: int = 0) 
 def eligible_machines() -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for m in machines_manager._load():
-        if machines_manager.is_local(m) or machines_manager.is_unraid(m):
+        if machines_manager.is_local(m) or machines_manager.is_unraid(m) or machines_manager.is_fleetdeck(m):
             continue
         if m.get("os") == "windows":
             continue
@@ -255,7 +255,7 @@ def sync_all_machines(force: bool = False) -> dict[str, Any]:
         _LAST_BG_SYNC = time.monotonic()
         full_list = [
             m for m in machines_manager._load()
-            if not machines_manager.is_local(m) and not machines_manager.is_unraid(m) and m.get("os") != "windows" and m.get("ssh")
+            if not machines_manager.is_local(m) and not machines_manager.is_unraid(m) and not machines_manager.is_fleetdeck(m) and m.get("os") != "windows" and m.get("ssh")
         ]
         results = [_sync_safely(m) for m in full_list]
         total_files = sum(int(r.get("files") or 0) for r in results)

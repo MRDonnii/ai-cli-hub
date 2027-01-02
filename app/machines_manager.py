@@ -3,7 +3,7 @@
 Maskinerne står i DATA_DIR/machines.json:
 [{"id": "server", "name": "Server", "ssh": "root@192.0.2.10", "docker": true, "note": "", "appdata": "/mnt/appdata"}]
 Valgfrit: "port", "os" (linux/macos/windows/other), "sudo", "password" (koden ligger i DATA_DIR/machine-secrets/<id>)
-og "kind": "local" uden "ssh" for den server, hubben selv kører på. "kind": "unraid" har "url", og nøglen ligger i machine-secrets.
+og "kind": "local" uden "ssh" for den server, hubben selv kører på. "kind": "unraid" og "kind": "fleetdeck" har "url", og nøglen ligger i machine-secrets.
 Adgangen er normalt SSH-nøglen i hubbens hjemmemappe. En kode står aldrig i en kommandolinje, en log eller en fejltekst.
 """
 from __future__ import annotations
@@ -25,7 +25,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from app import filer, unraid
+from app import filer, fleetdeck, unraid
 
 HOME = Path(os.environ.get("HOME", "/home/aihub"))
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
@@ -79,7 +79,7 @@ def _valid_target(user: str, host: str) -> bool:
 def _valid(m: Any) -> bool:
     if not isinstance(m, dict) or not _ID_RE.match(str(m.get("id") or "")):
         return False
-    if m.get("kind") == "unraid":
+    if m.get("kind") in ("unraid", "fleetdeck"):
         return str(m.get("url") or "").startswith(("http://", "https://"))
     return m.get("kind") == "local" or _valid_target(*_split(m.get("ssh", "")))
 
@@ -106,6 +106,11 @@ def is_local(machine: dict[str, Any]) -> bool:
 def is_unraid(machine: dict[str, Any]) -> bool:
     """Styres gennem Unraids API med en nøgle. Der er ingen kommandolinje på den."""
     return machine.get("kind") == "unraid"
+
+
+def is_fleetdeck(machine: dict[str, Any]) -> bool:
+    """Styres gennem FleetDecks API med en nøgle. Kører kommandoer på tilsluttede maskiner."""
+    return machine.get("kind") == "fleetdeck"
 
 
 def local_available() -> bool:
@@ -164,6 +169,8 @@ def argv(machine: dict[str, Any], command: str = "", *, docker: bool = False, tt
         command = _DOCKER_PATH + command
     if is_unraid(machine):
         raise RuntimeError(f"{machine['name']} styres med en nøgle og har ingen kommandolinje")
+    if is_fleetdeck(machine):
+        raise RuntimeError(f"{machine['name']} styres gennem FleetDeck. Brug: maskine {machine['id']} koer <maskine> \"<kommando>\"")
     if is_local(machine):
         if docker:
             return ["sudo", "-n", "sh", "-c", command]
@@ -290,7 +297,7 @@ _PROBE = {
 
 
 def _public(machine: dict[str, Any]) -> dict[str, Any]:
-    kind = machine["kind"] if machine.get("kind") in ("local", "unraid") else "ssh"
+    kind = machine["kind"] if machine.get("kind") in ("local", "unraid", "fleetdeck") else "ssh"
     return {"id": machine["id"], "name": machine["name"], "kind": kind, "ssh": machine.get("ssh", ""), "url": machine.get("url", ""),
             "containers": bool(machine.get("docker")) or kind == "unraid",
             "port": int(machine.get("port") or 22), "os": machine.get("os") or "linux", "docker": bool(machine.get("docker")),
@@ -302,6 +309,8 @@ def _probe(machine: dict[str, Any]) -> dict[str, Any]:
     try:
         if is_unraid(machine):
             return {**info, **unraid.probe(machine), "online": True}
+        if is_fleetdeck(machine):
+            return {**info, **fleetdeck.probe(machine), "online": True}
         if is_local(machine):
             # /proc er serverens egen, også inde i hubben, så her er der ikke brug for en ekstra container.
             out = _docker(machine, "docker version --format ok >/dev/null || exit 1; " + _PROBE["linux"], 10)
@@ -430,6 +439,8 @@ def _same_machine(a: dict[str, Any], b: dict[str, Any]) -> bool:
         return is_local(a) and is_local(b)
     if is_unraid(a) or is_unraid(b):
         return is_unraid(a) and is_unraid(b) and a["url"] == b["url"]
+    if is_fleetdeck(a) or is_fleetdeck(b):
+        return is_fleetdeck(a) and is_fleetdeck(b) and a["url"] == b["url"]
     (user, host), (user2, host2) = _split(a.get("ssh", "")), _split(b.get("ssh", ""))
     return user == user2 and host.lower() == host2.lower() and int(a.get("port") or 22) == int(b.get("port") or 22)
 
@@ -491,6 +502,16 @@ def add_machine(spec: dict[str, Any]) -> dict[str, Any]:
         machine = {"name": name, "kind": "unraid", "url": url, "docker": False, "note": note, "os": "unraid"}
         known = any(_same_machine(m, machine) for m in _load())
         return _save_machine({**machine, "name": name or ("" if known else _clean(host, 60) or "Unraid")}, key)
+
+    if spec.get("kind") == "fleetdeck":
+        url, key = fleetdeck.clean_url(spec.get("url")), str(spec.get("api_key") or "").strip()
+        if not key or not key.isascii() or any(c.isspace() for c in key) or len(key) > 500:
+            raise ValueError("Skriv API-nøglen fra FleetDeck")
+        info = fleetdeck.detect(url, key)
+        fleet_names = [_clean(x["name"], 60) for x in info["machines"] if _clean(x["name"], 60)][:50]
+        machine = {"name": name, "kind": "fleetdeck", "url": url, "docker": False, "note": note, "os": "fleetdeck", "fleet_names": fleet_names}
+        known = any(_same_machine(m, machine) for m in _load())
+        return _save_machine({**machine, "name": name or ("" if known else "FleetDeck")}, key)
 
     host, user = str(spec.get("host") or "").strip(), str(spec.get("user") or "").strip()
     if "@" in host and not user:
@@ -584,7 +605,7 @@ def _forget_host(machine: dict[str, Any]) -> None:
 def trust_machine(mid: str) -> dict[str, Any]:
     """Godkender den nøgle, maskinen viser nu."""
     machine = _get(mid)
-    if not is_local(machine) and not is_unraid(machine):
+    if not is_local(machine) and not is_unraid(machine) and not is_fleetdeck(machine):
         _forget_host(machine)
         try:
             _exec(machine, "exit 0", raw=True, strict="accept-new")
@@ -599,7 +620,7 @@ def remove_machine(mid: str, revoke: bool = False) -> None:
 
     machine = _get(mid)
     vms.check_idle(mid)
-    if revoke and not is_local(machine) and not is_unraid(machine):
+    if revoke and not is_local(machine) and not is_unraid(machine) and not is_fleetdeck(machine):
         try:
             run(machine, _revoke_script(machine.get("os") or "linux"), raw=True, timeout=30)
         except RuntimeError as exc:
@@ -679,6 +700,8 @@ def terminal_command(mid: str, container: str | None = None) -> tuple[str, str]:
     machine = _get(mid)
     if is_unraid(machine):
         raise ValueError("Unraid med nøgle har ingen terminal. Tilføj også serveren med SSH, hvis du vil have en.")
+    if is_fleetdeck(machine):
+        raise ValueError("FleetDeck med nøgle har ingen terminal. Brug en agent eller tilføj maskinen med SSH.")
     if not container:
         return machine["name"], shlex.join(argv(machine, tty=True))
     name = shlex.quote(_container_name(container))
@@ -716,6 +739,14 @@ def sync_agent_skill() -> None:
         if is_unraid(m):
             ways = f"`maskine {m['id']} {unraid.HELP}`"
             system = f" Unraid på {m['url']}, styret med en nøgle. Ingen kommandolinje, og nøglen ligger i hubben."
+        elif is_fleetdeck(m):
+            ways = f"`maskine {m['id']} {fleetdeck.HELP}`"
+            names = ", ".join(m.get("fleet_names") or [])
+            known_txt = f" Maskiner: {names}." if names else ""
+            system = (
+                f" FleetDeck på {m['url']}, styret med en API-nøgle i hubben.{known_txt}"
+                " Kører kommandoer og scripts på alle tilsluttede Windows-, Mac- og Linux-maskiner (macOS bruger automatisk `--user`)."
+            )
         elif is_local(m):
             system = " Serveren, hubben selv kører på."
         elif not m.get("password"):
@@ -781,7 +812,7 @@ def copy(source: str, target: str) -> int:
     machine = src or dst
     if not machine or (src and dst):
         raise ValueError("Skriv `maskine kopier <fra> <til>`, hvor den ene side er `<id>:/sti`")
-    if is_unraid(machine):
+    if is_unraid(machine) or is_fleetdeck(machine):
         raise ValueError(f"{machine['name']} styres med en nøgle, så der kan ikke kopieres filer")
     if not is_local(machine) and not machine.get("sudo"):
         user, host = _split(machine["ssh"])
@@ -810,7 +841,12 @@ def main(args: list[str]) -> int:
         return 0
     if not args:
         for m in list_machines():
-            state = "tændt" if m["online"] else f"svarer ikke: {m['error']}"
+            if not m["online"]:
+                state = f"svarer ikke: {m['error']}"
+            elif m.get("kind") == "fleetdeck" and m.get("fleet_total") is not None:
+                state = f"tændt ({m.get('fleet_online', 0)}/{m['fleet_total']} maskiner)"
+            else:
+                state = "tændt"
             print("\t".join([m["id"], m["name"], m["os"], "docker" if m["docker"] else "-", state, m["note"]]).rstrip())
         return 0
     if args[0] == "kopier":
@@ -822,6 +858,8 @@ def main(args: list[str]) -> int:
         raise ValueError(f"Ukendt maskine: {args[0]}. Skriv `maskine` for at se listen.")
     if is_unraid(machine):
         return unraid.command(machine, args[1:])
+    if is_fleetdeck(machine):
+        return fleetdeck.command(machine, args[1:])
     command = " ".join(args[1:])
     if not command and not sys.stdin.isatty():
         raise ValueError(f"Skriv en kommando: maskine {machine['id']} \"<kommando>\"")

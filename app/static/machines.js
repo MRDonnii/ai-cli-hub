@@ -62,15 +62,18 @@
   }
 
   // --- Maskiner ---
-  const OS = { linux: 'Linux', macos: 'Mac', windows: 'Windows', unraid: 'Unraid' };
+  const OS = { linux: 'Linux', macos: 'Mac', windows: 'Windows', unraid: 'Unraid', fleetdeck: 'FleetDeck' };
+  const PLATFORM = { mac: 'Mac', macos: 'Mac', darwin: 'Mac', windows: 'Windows', linux: 'Linux' };
+  const isKeyKind = (k) => k === 'unraid' || k === 'fleetdeck';
 
   function uptime(hours) {
     if (typeof hours !== 'number') return 'Tændt';
     if (hours >= 48) return `Tændt i ${Math.round(hours / 24)} dage`;
     return hours < 1 ? 'Lige tændt' : `Tændt i ${Math.round(hours)} ${Math.round(hours) === 1 ? 'time' : 'timer'}`;
   }
-  const address = (m) => (m.kind === 'local' ? 'Serveren, hubben kører på' : m.kind === 'unraid' ? m.url.replace(/^https?:\/\//, '') : `${m.ssh}${m.port && m.port !== 22 ? `:${m.port}` : ''}`);
-  const machineRow = (m) => row({ dot: m.online ? 'ok' : 'off', title: window.__raa(m.name), sub: [OS[m.os], m.online ? uptime(m.uptime_hours) : 'Kan ikke nås'].filter(Boolean).join(' · '), run: () => openMachine(m.id), key: `m ${m.id}` });
+  const address = (m) => (m.kind === 'local' ? 'Serveren, hubben kører på' : isKeyKind(m.kind) ? m.url.replace(/^https?:\/\//, '') : `${m.ssh}${m.port && m.port !== 22 ? `:${m.port}` : ''}`);
+  const machineStatus = (m) => (!m.online ? 'Kan ikke nås' : m.kind === 'fleetdeck' && typeof m.fleet_total === 'number' ? `${m.fleet_online} af ${m.fleet_total} tændt` : uptime(m.uptime_hours));
+  const machineRow = (m) => row({ dot: m.online ? 'ok' : 'off', title: window.__raa(m.name), sub: [OS[m.os], machineStatus(m)].filter(Boolean).join(' · '), run: () => openMachine(m.id), key: `m ${m.id}` });
 
   function openMachine(id) {
     liveSheet(machine(id).name, () => machine(id), (me) => {
@@ -82,18 +85,44 @@
         group('', [
           !m.online && m.error_code === 'host_changed' && row({ icon: 'check', title: 'Godkend maskinen igen', run: () => { me.close(); trust(m); } }),
           !m.online && m.error_code === 'auth' && row({ icon: 'key', title: 'Giv adgang igen', run: () => { me.close(); addMachine(m); } }),
-          m.online && m.kind !== 'unraid' && row({ icon: 'terminal', title: 'Terminal', run: go(() => openTerminal(`/api/machines/${enc(id)}/terminal`, { container: null })) }),
+          m.online && !isKeyKind(m.kind) && row({ icon: 'terminal', title: 'Terminal', run: go(() => openTerminal(`/api/machines/${enc(id)}/terminal`, { container: null })) }),
+          m.online && m.kind === 'fleetdeck' && row({ icon: 'machines', title: 'Maskiner i FleetDeck', value: typeof m.fleet_total === 'number' ? `${m.fleet_online}/${m.fleet_total}` : '', run: () => { me.close(); openFleetMachines(id); } }),
           m.online && row({ icon: 'chat', title: 'Bed en agent om noget', run: () => { me.close(); askAgent(m); } }),
           m.online && m.containers && row({ icon: 'box', title: 'Containere', run: () => { me.close(); openContainers(id); } }),
           row({ icon: 'refresh', title: 'Prøv forbindelsen', arrow: false, run: async () => { await again(); if (!S.fetched) { toast(status.textContent || 'Det kunne ikke prøves lige nu.', true); return; } const now = machine(id); toast(now?.online ? `${now.name} svarer.` : `${m.name} svarer ikke.`, !now?.online); } }),
         ].filter(Boolean)),
         group('', [
           row({ icon: 'edit', title: 'Navn og note', run: () => { me.close(); rename(m); } }),
-          m.kind === 'unraid' && row({ icon: 'key', title: 'Skift nøgle', run: () => { me.close(); addMachine(m); } }),
+          isKeyKind(m.kind) && row({ icon: 'key', title: 'Skift nøgle', run: () => { me.close(); addMachine(m); } }),
           row({ icon: 'trash', title: 'Fjern', danger: true, run: () => { me.close(); remove(m); } }),
-        ].filter(Boolean), [m.note && address(m), m.online && m.mem && `Hukommelse ${m.mem.replaceAll('.', ',')}`].filter(Boolean).join(' · ')),
+        ].filter(Boolean), [m.note && address(m), m.online && m.fleet_version && `FleetDeck ${m.fleet_version}`, m.online && m.mem && `Hukommelse ${m.mem.replaceAll('.', ',')}`].filter(Boolean).join(' · ')),
       ];
     });
+  }
+
+  function openFleetMachines(id) {
+    let all = null, find = '';
+    const fd = machine(id);
+    const list = el('div', ''), msg = note('Henter …', 'soft');
+    const paint = () => all && ui.draw(list, [find, all], () => {
+      const q = find.toLowerCase();
+      const shown = all.filter((x) => !q || `${x.name} ${x.platform || ''}`.toLowerCase().includes(q));
+      const entry = (x) => row({
+        dot: x.online ? 'ok' : 'off',
+        title: window.__raa(x.name),
+        sub: [PLATFORM[x.platform] || x.platform, x.online ? 'Tændt' : 'Slukket'].filter(Boolean).join(' · '),
+        key: `fm ${x.id}`,
+        run: () => { me.close(); askAgent({ name: `${x.name} via ${fd.name}` }); },
+      });
+      return shown.length ? ui.list(...shown.map(entry)) : ui.empty('machines', q ? 'Ingen maskiner passer på det, du har skrevet.' : 'Der er ingen maskiner i FleetDeck endnu.');
+    });
+    const me = ui.sheet({ title: `Maskiner i ${fd.name}`, body: el('div', '', ui.search('Søg i maskiner', (q) => { find = q; paint(); }), msg, list) });
+    api(`/api/machines/${enc(id)}/fleet`).then((data) => {
+      all = data.machines || [];
+      const on = all.filter((x) => x.online).length;
+      msg.textContent = `${on} tændt, ${all.length - on} slukket.`;
+      paint();
+    }).catch((e) => { msg.textContent = e.message; });
   }
 
   async function openTerminal(url, body = {}) {
@@ -135,7 +164,7 @@
     ask({
       title: `Fjern ${m.name}?`, yes: 'Fjern', danger: true,
       text: 'Dine agenter kan ikke bruge den herfra længere. Der bliver ikke slettet noget på selve maskinen.',
-      more: m.kind === 'ssh' ? [revoke.box] : m.kind === 'unraid' ? [note('Nøglen slettes i hubben. Du kan også slette den i Unraid under API Keys.', 'soft')] : [],
+      more: m.kind === 'ssh' ? [revoke.box] : m.kind === 'unraid' ? [note('Nøglen slettes i hubben. Du kan også slette den i Unraid under API Keys.', 'soft')] : m.kind === 'fleetdeck' ? [note('Nøglen slettes i hubben. Du kan også tilbagekalde den i FleetDeck under Indstillinger, Adgang for programmer.', 'soft')] : [],
       submit: async () => {
         await api(`/api/machines/${enc(m.id)}?revoke=${revoke.checked}`, null, 'DELETE');
         delete S.vms[m.id];
@@ -150,19 +179,22 @@
     f.setTitle(`${m.name} er klar`);
     f.done(note('Alle dine agenter kan nu bruge den.'),
       m.kind === 'unraid' ? note('Tryk på den i listen for at se og styre dens containere.', 'soft') : '',
+      m.kind === 'fleetdeck' ? note('Tryk på den i listen for at se maskinerne i FleetDeck, eller bed en agent arbejde på dem.', 'soft') : '',
       m.docker ? note('Den har Docker, så du kan også lave testmaskiner på den.', 'soft') : '');
   }
 
   // Tre trin: slags, adresse, adgang. old er en maskine, hubben har mistet adgangen til. Den bliver opdateret, ikke lagt ind to gange.
   function addMachine(old) {
-    let kind = old?.kind === 'unraid' ? 'unraid' : 'ssh', step = old ? 3 : 1;
+    let kind = old?.kind === 'unraid' ? 'unraid' : old?.kind === 'fleetdeck' ? 'fleetdeck' : 'ssh', step = old ? 3 : 1;
     const [, u, h] = old?.ssh?.match(/^(.*)@([^@]*)$/) || [];
     const name = field('Hvad skal den hedde?', { value: old?.name || '', placeholder: 'F.eks. Stue-pc', maxLength: 60, autocapitalize: 'sentences' });
     const host = field('Adressen på dit netværk', { value: h || '', placeholder: 'F.eks. 192.168.1.50', inputMode: 'url' });
     const url = field('Adressen på din Unraid', { value: old?.url || '', placeholder: 'F.eks. 192.168.1.50 eller https://unraid.eksempel.dk', inputMode: 'url', readOnly: !!old?.url });
+    const fdUrl = field('Adressen på din FleetDeck', { value: old?.url || '', placeholder: 'F.eks. 192.168.1.20:8585 eller https://fleetdeck.eksempel.dk', inputMode: 'url', readOnly: !!old?.url });
     const user = field('Bruger på maskinen', { value: u || '', placeholder: 'F.eks. root' });
     const pass = field('Adgangskode', { type: 'password', autocomplete: 'new-password' }, 'Bruges én gang til at give hubben sin egen adgang. Koden gemmes ikke.');
     const key = field('API-nøgle', { type: 'password', autocomplete: 'new-password' }, 'Laves i Unraid under Settings, Management Access, API Keys. Den gemmes i hubben og vises ikke igen.');
+    const fdKey = field('API-nøgle', { type: 'password', autocomplete: 'new-password' }, 'Laves i FleetDeck under Indstillinger, Adgang for programmer. Den gemmes i hubben og vises ikke igen.');
     const port = field('Port', { value: String(old?.port || 22), inputMode: 'numeric' });
     const text = field('Note', { value: old?.note || '', maxLength: 200, autocapitalize: 'sentences' }, 'Dine agenter kan læse den, f.eks. hvad maskinen bruges til.');
     const extra = el('div', '');
@@ -179,6 +211,12 @@
       need([url, 'Skriv adressen på din Unraid.'], [key, 'Skriv API-nøglen.']);
       f.say('Prøver nøglen.', 'work');
       const { machine: m } = await api('/api/machines', { kind: 'unraid', name: name.value.trim(), url: url.value.trim(), api_key: key.value.trim(), note: text.value.trim() });
+      await added(f, m);
+    }
+    async function submitFleetdeck(f) {
+      need([fdUrl, 'Skriv adressen på din FleetDeck.'], [fdKey, 'Skriv API-nøglen.']);
+      f.say('Prøver nøglen.', 'work');
+      const { machine: m } = await api('/api/machines', { kind: 'fleetdeck', name: name.value.trim(), url: fdUrl.value.trim(), api_key: fdKey.value.trim(), note: text.value.trim() });
       await added(f, m);
     }
     async function submitSsh(f) {
@@ -224,9 +262,9 @@
       title: old ? `Giv adgang til ${old.name}` : 'Tilføj maskine',
       submit: async (me) => {
         if (step === 2) {
-          need(kind === 'unraid' ? [url, 'Skriv adressen på din Unraid.'] : [host, 'Skriv maskinens adresse.']);
+          need(kind === 'unraid' ? [url, 'Skriv adressen på din Unraid.'] : kind === 'fleetdeck' ? [fdUrl, 'Skriv adressen på din FleetDeck.'] : [host, 'Skriv maskinens adresse.']);
           show(3);
-        } else await (kind === 'unraid' ? submitUnraid : submitSsh)(me);
+        } else await (kind === 'unraid' ? submitUnraid : kind === 'fleetdeck' ? submitFleetdeck : submitSsh)(me);
         return 'bliv';
       },
     });
@@ -246,22 +284,26 @@
         ...(n === 1 ? [
           group('Hvad vil du tilføje?', [
             row({ icon: 'machines', title: 'En computer eller server', sub: 'Du skal bruge adresse, bruger og adgangskode', wrap: true, run: pick('ssh') }),
+            row({ icon: 'machines', title: 'En FleetDeck-server', sub: 'Du skal bruge adresse og en nøgle. Giver adgang til alle maskinerne i FleetDeck', wrap: true, run: pick('fleetdeck') }),
             row({ icon: 'box', title: 'En Unraid-server', sub: 'Du skal bruge adresse og en nøgle', wrap: true, run: pick('unraid') }),
             local && row({ icon: 'power', title: 'Serveren her', sub: 'Den, hubben kører på. Kræver ingen kode', wrap: true, run: () => { f.close(); useLocal(); } }),
           ].filter(Boolean)),
           !S.local.available && localHelp(),
-        ] : n === 2 ? [kind === 'unraid' ? url.box : host.box, name.box]
-          : kind === 'unraid' ? [!old && note(`Nøglen sendes til ${url.value.trim()}.`, 'soft'), old && url.box, key.box, fold('Flere valg', text.box)] : [!old && note(`Koden bruges på ${host.value.trim()}.`, 'soft'), old && host.box, user.box, pass.box, folded, extra]),
+        ] : n === 2 ? [kind === 'unraid' ? url.box : kind === 'fleetdeck' ? fdUrl.box : host.box, name.box]
+          : kind === 'unraid' ? [!old && note(`Nøglen sendes til ${url.value.trim()}.`, 'soft'), old && url.box, key.box, fold('Flere valg', text.box)]
+          : kind === 'fleetdeck' ? [!old && note(`Nøglen sendes til ${fdUrl.value.trim()}.`, 'soft'), old && fdUrl.box, fdKey.box, fold('Flere valg', text.box)]
+          : [!old && note(`Koden bruges på ${host.value.trim()}.`, 'soft'), old && host.box, user.box, pass.box, folded, extra]),
       ].filter(Boolean));
       f.ok.hidden = n === 1;
       back.hidden = n === 1 || !!old;
       if (n === 2) f.setSubmit('Næste');
-      if (n > 1) (n === 2 ? (kind === 'unraid' ? url : host) : kind === 'unraid' ? key : old ? pass : user).focus();
+      if (n > 1) (n === 2 ? (kind === 'unraid' ? url : kind === 'fleetdeck' ? fdUrl : host) : kind === 'unraid' ? key : kind === 'fleetdeck' ? fdKey : old ? pass : user).focus();
     }
     f.body.addEventListener('input', () => { if (store || trusted) reset(); });
     // En kode eller nøgle, der er skrevet til én maskine, må ikke følge med til en anden
     host.addEventListener('change', () => { pass.value = ''; });
     url.addEventListener('change', () => { key.value = ''; });
+    fdUrl.addEventListener('change', () => { fdKey.value = ''; });
     show(step);
   }
 

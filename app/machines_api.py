@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from app import machines_manager as mm
-from app import container_looks, handover, test_setup, vms
+from app import container_looks, fleetdeck, handover, test_setup, vms
 from app.auth import get_current_user, get_ws_user, open_line
 from app.session_manager import create_session
 
@@ -159,6 +159,17 @@ async def api_machine_update(mid: str, body: MachinePatch, _user: str = Depends(
 @router.post("/api/machines/{mid}/trust")
 async def api_machine_trust(mid: str, _user: str = Depends(get_current_user)):
     return {"machine": await _call(mm.trust_machine, mid)}
+
+
+@router.get("/api/machines/{mid}/fleet")
+async def api_machine_fleet(mid: str, _user: str = Depends(get_current_user)):
+    def load() -> dict[str, Any]:
+        machine = mm._get(mid)
+        if not mm.is_fleetdeck(machine):
+            raise ValueError("Maskinen er ikke en FleetDeck-server")
+        return fleetdeck.overview(machine)
+
+    return await _call(load)
 
 
 @router.delete("/api/machines/{mid}")
