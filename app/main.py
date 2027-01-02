@@ -527,6 +527,7 @@ class HubUpdateBody(BaseModel):
     source: str = "auto"
     channel: str = "beta"
     restart_policy: str = "ask"
+    confirm_rebuild: bool = False
 
 
 # --- Root & Health ---
@@ -855,6 +856,7 @@ async def api_hub_update_start(body: HubUpdateBody, _user: str = Depends(get_cur
         source=body.source,
         channel=body.channel,
         restart_policy=body.restart_policy,
+        confirm_rebuild=body.confirm_rebuild,
     )
 
 

@@ -450,20 +450,21 @@
   function paintHub() {
     if (!hub) return;
     paintUpdates();
-    const job = hub.job || {}, waiting = job.status === 'waiting_for_agents', busy = hubBusy();
+    const job = hub.job || {}, waiting = job.status === 'waiting_for_agents', needsRebuild = job.status === 'needs_rebuild', busy = hubBusy();
     ui.draw(hubBox, [hub], () => [
       el('div', 'u-card u-hero',
-        el('h2', '', waiting ? 'Venter på, at agenterne bliver færdige' : busy ? 'Opdaterer hubben …' : hub.update_available ? `Version ${hub.local_rebuild_available ? hub.local_src_version : hub.latest_version} er klar` : 'Hubben er helt opdateret'),
+        el('h2', '', needsRebuild ? 'Docker-pakken skal opdateres' : waiting ? 'Venter på, at agenterne bliver færdige' : busy ? 'Opdaterer hubben …' : hub.update_available ? `Version ${hub.local_rebuild_available ? hub.local_src_version : hub.latest_version} er klar` : 'Hubben er helt opdateret'),
         // Hver sætning for sig, så de kan oversættes hver for sig
-        el('p', 'u-note soft', el('span', '', `Du har version ${hub.current_version}.`), ' ', !busy && el('span', '', hub.no_downtime ? 'En opdatering kan ikke mærkes. Alt, der er i gang, kører videre.' : 'Alle samtaler bliver gemt, når hubben starter igen.')),
+        el('p', 'u-note soft', el('span', '', `Du har version ${hub.current_version}.`), ' ', !busy && el('span', '', hub.no_downtime && !needsRebuild ? 'En opdatering kan ikke mærkes. Alt, der er i gang, kører videre.' : 'Alle samtaler bliver gemt, når hubben starter igen.')),
         job.phase && note(job.phase, job.status === 'error' ? 'bad' : ''),
         busy && !waiting && el('span', 'u-bar wait', el('i', '')),
-        !hub.can_self_update && note('Hubben har ikke lov til at opdatere sig selv her. Gør det på serveren med: git pull && docker compose up -d --build', 'soft'),
+        !hub.can_self_update && note('Hubben har ikke adgang til Docker på serveren. Opdatér containeren på serveren (på Unraid: Docker → Check for Updates → Apply Update, eller med Docker Compose: docker compose pull && docker compose up -d).', 'soft'),
         el('div', 'u-btns',
-          waiting ? [ui.button('Genstart nu', forceRestart, { cls: 'danger' }), ui.button('Annullér', cancelWait)]
-            : busy && job.cancellable ? ui.button('Annullér', cancelWait)
-            : !busy && hub.can_self_update && hub.update_available ? ui.button('Opdatér nu', () => updateHub('auto'), { cls: 'lead' })
-              : !busy && ui.button('Se efter nyt', () => loadHub(true)))),
+          needsRebuild ? [ui.button('Ja, gør det', () => confirmRebuild(job.rebuild_source || 'auto'), { cls: 'lead' }), ui.button('Annullér', cancelWait)]
+            : waiting ? [ui.button('Genstart nu', forceRestart, { cls: 'danger' }), ui.button('Annullér', cancelWait)]
+              : busy && job.cancellable ? ui.button('Annullér', cancelWait)
+                : !busy && hub.can_self_update && hub.update_available ? ui.button('Opdatér nu', () => updateHub('auto'), { cls: 'lead' })
+                  : !busy && ui.button('Se efter nyt', () => loadHub(true)))),
       waiting && group('Arbejder lige nu', (hub.active_agents || []).map(agentRow)),
       group('', [
         channelRow(),
@@ -528,6 +529,7 @@
       Object.assign(hub, { job: st.job, active_agents: st.active_agents || [] });
       paintHub();
       if (st.job?.status === 'running' || st.job?.status === 'waiting_for_agents') setTimeout(() => followHub(before), 1500);
+      else if (st.job?.status === 'needs_rebuild') return;
       else if (st.job?.status === 'restarting' || (st.current_version && before && st.current_version !== before)) waitForHub(before);
       else if (st.job?.status === 'done') await loadHub(false);
     } catch { waitForHub(before); }
@@ -564,20 +566,21 @@
     }, 1500);
   }
   // Er nogen i gang, vælger man selv, om der skal ventes på dem.
-  function guard(agents, source) {
+  function guard(agents, source, rebuild = false) {
     const sheet = ui.sheet({
       title: 'Agenter er i gang', body: el('div', '', note('Genstarter hubben med det samme, bliver deres arbejde afbrudt.'), group('', agents.map(agentRow))),
-      foot: [ui.button('Vent til de er færdige', () => { sheet.close(); return runUpdate(source, 'wait'); }, { cls: 'lead full' }), ui.button('Genstart med det samme', () => { sheet.close(); return runUpdate(source, 'force'); }, { cls: 'danger full' })],
+      foot: [ui.button('Vent til de er færdige', () => { sheet.close(); return runUpdate(source, 'wait', rebuild); }, { cls: 'lead full' }), ui.button('Genstart med det samme', () => { sheet.close(); return runUpdate(source, 'force', rebuild); }, { cls: 'danger full' })],
     });
   }
-  async function runUpdate(source, policy) {
+  async function runUpdate(source, policy, rebuild = false) {
     const before = hub?.current_version || '';
-    const res = await api('/api/hub/update', { source, channel: hub.channel, restart_policy: policy });
-    if (res.blocked && res.active_agents?.length) return guard(res.active_agents, source);
+    const res = await api('/api/hub/update', { source, channel: hub.channel, restart_policy: policy, confirm_rebuild: Boolean(rebuild) });
+    if (res.blocked && res.active_agents?.length) return guard(res.active_agents, source, rebuild);
     Object.assign(hub, { job: res.job, active_agents: res.active_agents || [] });
     paintHub();
-    setTimeout(() => followHub(before), 1000);
+    if (res.job?.status !== 'needs_rebuild') setTimeout(() => followHub(before), 1000);
   }
+  const confirmRebuild = (source) => runUpdate(source, 'ask', true);
   async function updateHub(source) {
     try { hub = await api(`/api/hub/update?refresh=false`); paintHub(); } catch {}
     if (hub?.no_downtime) return runUpdate(source, 'wait');

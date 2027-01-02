@@ -3240,7 +3240,16 @@
     "Tryk på den i listen for at se maskinerne i FleetDeck, eller bed en agent arbejde på dem.": "Tap it in the list to see the machines in FleetDeck, or ask an agent to work on them.",
     "Nøglen slettes i hubben. Du kan også tilbagekalde den i FleetDeck under Indstillinger, Adgang for programmer.": "The key is deleted in the hub. You can also revoke it in FleetDeck under Settings, App access.",
     "Skriv en kommando, der skal køres": "Enter a command to run",
-    "Brug --timeout <minutter>": "Use --timeout <minutes>"
+    "Brug --timeout <minutter>": "Use --timeout <minutes>",
+    "Docker-pakken skal opdateres": "The Docker package needs to be updated",
+    "Ja, gør det": "Yes, do it",
+    "Den nye version kræver, at selve Docker-pakken opdateres. Det giver en kort genstart, og alle samtaler bliver gemt.": "The new version requires updating the Docker package itself. This causes a brief restart, and all conversations are saved.",
+    "Den nye version kræver en ny Docker-pakke, og hubben har ikke adgang til Docker på serveren. Opdatér containeren på serveren (på Unraid: Docker → Check for Updates → Apply Update, eller med Docker Compose: docker compose pull && docker compose up -d).": "The new version requires a new Docker package, and the hub doesn't have access to Docker on the server. Update the container on the server (on Unraid: Docker → Check for Updates → Apply Update, or with Docker Compose: docker compose pull && docker compose up -d).",
+    "Hubben har ikke adgang til Docker på serveren. Opdatér containeren på serveren (på Unraid: Docker → Check for Updates → Apply Update, eller med Docker Compose: docker compose pull && docker compose up -d).": "The hub doesn't have access to Docker on the server. Update the container on the server (on Unraid: Docker → Check for Updates → Apply Update, or with Docker Compose: docker compose pull && docker compose up -d).",
+    "Henter ny Docker-pakke...": "Pulling new Docker package...",
+    "Opdaterer Docker-containeren (tager under et minut)...": "Updating the Docker container (takes under a minute)...",
+    "Det nye Docker-image er endnu ikke færdigbygget på GitHub. Prøv igen om et par minutter.": "The new Docker image hasn't finished building on GitHub yet. Try again in a couple of minutes.",
+    "Kunne ikke finde hubbens egen Docker-container.": "Could not find the hub's own Docker container."
   },
   "moenstre": {
     "{n} løse ender nedenfor.": "{n} loose ends below.",

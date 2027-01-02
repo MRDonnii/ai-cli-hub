@@ -22,7 +22,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from app import handover, slots, vm_inside
 
-APP_VERSION = "4.46.0"
+APP_VERSION = "4.47.0"
 
 DATA_DIR = Path(os.environ.get("AI_HUB_DATA_DIR", "/data"))
 STATUS_FILE = DATA_DIR / "self_update.json"
@@ -166,6 +166,38 @@ def _detect_update_mode() -> str:
     return _rebuild_mode()
 
 
+DOCKER_SOCK = Path("/var/run/docker.sock")
+_MANUAL_REBUILD_MSG = (
+    "Den nye version kræver en ny Docker-pakke, og hubben har ikke adgang til Docker på serveren. "
+    "Opdatér containeren på serveren (på Unraid: Docker → Check for Updates → Apply Update, "
+    "eller med Docker Compose: docker compose pull && docker compose up -d)."
+)
+_NEEDS_REBUILD_MSG = (
+    "Den nye version kræver, at selve Docker-pakken opdateres. "
+    "Det giver en kort genstart, og alle samtaler bliver gemt."
+)
+
+
+def _docker_prefix() -> list[str] | None:
+    """Finder om hubben må køre Docker-kommandoer mod /var/run/docker.sock (direkte eller via sudo)."""
+    if not DOCKER_SOCK.is_socket():
+        return None
+    for prefix in (["docker"], ["sudo", "-n", "docker"]):
+        try:
+            proc = subprocess.run(
+                [*prefix, "version", "--format", "ok"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if proc.returncode == 0 and "ok" in proc.stdout:
+                return prefix
+        except Exception:
+            continue
+    return None
+
+
 def _rebuild_mode() -> str:
     if _own_source():
         try:
@@ -179,9 +211,167 @@ def _rebuild_mode() -> str:
                 return "host_ssh_build"
         except Exception:
             pass
-    if Path("/var/run/docker.sock").exists():
+    if _docker_prefix() is not None:
         return "docker_sock"
     return "manual"
+
+
+def _build_container_create_body(old: dict[str, Any], old_img_cfg: dict[str, Any], new_image: str) -> tuple[dict[str, Any], list[str]]:
+    """Bygger create-body til den nye container ud fra den gamle (samme mounts, env, porte, devices og netværk)."""
+    cfg = old.get("Config") or {}
+    host = dict(old.get("HostConfig") or {})
+    keep = {k: cfg[k] for k in ("Hostname", "Domainname", "Tty", "OpenStdin", "ExposedPorts") if cfg.get(k)}
+    if keep.get("Hostname") == str(old.get("Id") or "")[:12]:
+        keep.pop("Hostname", None)
+    was_env = set(old_img_cfg.get("Env") or [])
+    own_env = [e for e in (cfg.get("Env") or []) if e not in was_env]
+    was_labels = old_img_cfg.get("Labels") or {}
+    labels = {k: v for k, v in (cfg.get("Labels") or {}).items() if was_labels.get(k) != v}
+    body: dict[str, Any] = {
+        **keep,
+        "Image": new_image,
+        "Env": own_env,
+        "Labels": labels,
+        "StopTimeout": max(100, int(cfg.get("StopTimeout") or 0)),
+        "HostConfig": host,
+    }
+    if cfg.get("User") and cfg.get("User") != old_img_cfg.get("User"):
+        body["User"] = cfg["User"]
+    mode = str(host.get("NetworkMode") or "default")
+    nets = (old.get("NetworkSettings") or {}).get("Networks") or {}
+    extra_nets: list[str] = []
+    if nets and mode not in ("default", "bridge", "host", "none") and not mode.startswith("container:"):
+        net_items = list(nets.items())
+        first_name, first_cfg = net_items[0]
+        short_id = str(old.get("Id") or "")[:12]
+        body["NetworkingConfig"] = {
+            "EndpointsConfig": {
+                first_name: {
+                    "IPAMConfig": first_cfg.get("IPAMConfig"),
+                    "Aliases": [a for a in (first_cfg.get("Aliases") or []) if a != short_id],
+                }
+            }
+        }
+        extra_nets = [n for n, _ in net_items[1:]]
+    return body, extra_nets
+
+
+_DOCKER_SWAP_SCRIPT = r"""
+import http.client, json, socket, sys, time
+
+old_id, old_name, new_image = sys.argv[1:4]
+backup_name = f"{old_name}-forrige"
+
+def api(method, path, body=None, allow_error=False):
+    c = http.client.HTTPConnection("localhost", timeout=120)
+    c.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    c.sock.settimeout(120)
+    c.sock.connect("/var/run/docker.sock")
+    headers = {"Content-Type": "application/json"} if body is not None else {}
+    data = json.dumps(body) if body is not None else None
+    c.request(method, path, data, headers)
+    r = c.getresponse()
+    raw = r.read()
+    c.close()
+    if r.status >= 300:
+        if allow_error:
+            return r.status, raw.decode("utf-8", "replace")
+        raise RuntimeError(f"Docker {method} {path} svarede {r.status}: {raw.decode('utf-8', 'replace')[:300]}")
+    return (r.status, json.loads(raw or b"{}")) if allow_error else json.loads(raw or b"{}")
+
+def exec_cmd(target, cmd):
+    st, made = api("POST", f"/containers/{target}/exec", {"Cmd": cmd, "AttachStdout": True, "AttachStderr": True}, allow_error=True)
+    if st >= 300 or not isinstance(made, dict) or not made.get("Id"):
+        return False
+    eid = made["Id"]
+    c = http.client.HTTPConnection("localhost", timeout=15)
+    c.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    c.sock.settimeout(15)
+    c.sock.connect("/var/run/docker.sock")
+    c.request("POST", f"/exec/{eid}/start", json.dumps({"Detach": False, "Tty": False}), {"Content-Type": "application/json"})
+    r = c.getresponse()
+    r.read()
+    c.close()
+    info = api("GET", f"/exec/{eid}/json")
+    return info.get("ExitCode") == 0
+
+def make_body(old, old_img_cfg, image):
+    cfg = old.get("Config") or {}
+    host = dict(old.get("HostConfig") or {})
+    keep = {k: cfg[k] for k in ("Hostname", "Domainname", "Tty", "OpenStdin", "ExposedPorts") if cfg.get(k)}
+    if keep.get("Hostname") == str(old.get("Id") or "")[:12]:
+        keep.pop("Hostname", None)
+    was_env = set(old_img_cfg.get("Env") or [])
+    own_env = [e for e in (cfg.get("Env") or []) if e not in was_env]
+    was_labels = old_img_cfg.get("Labels") or {}
+    labels = {k: v for k, v in (cfg.get("Labels") or {}).items() if was_labels.get(k) != v}
+    body = {
+        **keep,
+        "Image": image,
+        "Env": own_env,
+        "Labels": labels,
+        "StopTimeout": max(100, int(cfg.get("StopTimeout") or 0)),
+        "HostConfig": host,
+    }
+    if cfg.get("User") and cfg.get("User") != old_img_cfg.get("User"):
+        body["User"] = cfg["User"]
+    mode = str(host.get("NetworkMode") or "default")
+    nets = (old.get("NetworkSettings") or {}).get("Networks") or {}
+    extra = []
+    if nets and mode not in ("default", "bridge", "host", "none") and not mode.startswith("container:"):
+        items = list(nets.items())
+        first_name, first_cfg = items[0]
+        short_id = str(old.get("Id") or "")[:12]
+        body["NetworkingConfig"] = {
+            "EndpointsConfig": {
+                first_name: {
+                    "IPAMConfig": first_cfg.get("IPAMConfig"),
+                    "Aliases": [a for a in (first_cfg.get("Aliases") or []) if a != short_id],
+                }
+            }
+        }
+        extra = [n for n, _ in items[1:]]
+    return body, extra
+
+old = api("GET", f"/containers/{old_id}/json")
+old_img_cfg = (api("GET", f"/images/{old['Image']}/json").get("Config") or {})
+orig_restart = (old.get("HostConfig") or {}).get("RestartPolicy") or {"Name": "no"}
+body, extra_nets = make_body(old, old_img_cfg, new_image)
+
+api("POST", f"/containers/{old_id}/stop?t=30", allow_error=True)
+api("POST", f"/containers/{old_id}/update", {"RestartPolicy": {"Name": "no"}}, allow_error=True)
+api("DELETE", f"/containers/{backup_name}?force=true", allow_error=True)
+api("POST", f"/containers/{old_id}/rename?name={backup_name}")
+
+created = False
+try:
+    api("POST", f"/containers/create?name={old_name}", body)
+    created = True
+    for net in extra_nets:
+        api("POST", f"/networks/{net}/connect", {"Container": old_name}, allow_error=True)
+    api("POST", f"/containers/{old_name}/start")
+    ok = 0
+    for _ in range(45):
+        if exec_cmd(old_name, ["curl", "-fsS", "-m", "4", "http://127.0.0.1:8560/api/health"]):
+            ok += 1
+            if ok >= 2:
+                break
+        else:
+            ok = 0
+        time.sleep(2)
+    if ok < 2:
+        raise RuntimeError("Den nye container svarede ikke sundt")
+    api("DELETE", f"/containers/{backup_name}?force=true", allow_error=True)
+except Exception as exc:
+    if created:
+        api("POST", f"/containers/{old_name}/stop?t=15", allow_error=True)
+        api("DELETE", f"/containers/{old_name}?force=true", allow_error=True)
+    api("POST", f"/containers/{backup_name}/rename?name={old_name}", allow_error=True)
+    api("POST", f"/containers/{old_name}/update", {"RestartPolicy": orig_restart}, allow_error=True)
+    api("POST", f"/containers/{old_name}/start", allow_error=True)
+    msg = f"{time.strftime('%Y-%m-%d %H:%M:%S')} fejl: {str(exc)[:260]}"
+    exec_cmd(old_name, ["sh", "-c", 'printf "%s\\n" "$1" > /data/rollout.txt', "_", msg])
+"""
 
 
 def _fetch_latest_github_release(channel: str = "beta", force_refresh: bool = False) -> dict[str, Any]:
@@ -259,6 +449,7 @@ def check_hub_update(force_refresh: bool = False, channel: str = "beta") -> dict
     local_newer = loc_t > cur_t
     job = _current_job()
 
+    rmode = _rebuild_mode()
     return {
         "current_version": APP_VERSION,
         "previous_version": _previous()[1] if mode == "slots" else "",
@@ -276,7 +467,9 @@ def check_hub_update(force_refresh: bool = False, channel: str = "beta") -> dict
         "repo": GITHUB_REPO,
         "channel": ch,
         "mode": mode,
-        "can_self_update": mode in ("slots", "host_ssh_build"),
+        "can_self_update": mode in ("slots", "host_ssh_build", "docker_sock"),
+        "can_rebuild": rmode in ("host_ssh_build", "docker_sock"),
+        "rebuild_mode": rmode,
         "no_downtime": mode == "slots",
         "active_agents": _get_active_agents(),
         "job": job,
@@ -518,7 +711,127 @@ async def _switch_without_downtime(slot: Path, say: Any, save: Any) -> None:
         await asyncio.sleep(3)
 
 
-async def _run_self_update_worker(source: str, channel: str, restart_policy: str = "wait") -> None:
+async def _docker_sock_self_update(
+    root: Path,
+    rel: dict[str, Any] | None,
+    new_version: str,
+    restart_policy: str,
+    say: Any,
+    save: Any,
+) -> None:
+    """Henter det nye GHCR-image og erstatter hubbens egen container via en frikoblet hjælpecontainer (med rollback)."""
+    global _CAN_CANCEL
+    from app import machines_manager as mm
+
+    prefix = await asyncio.to_thread(_docker_prefix)
+    if prefix is None:
+        raise RuntimeError(_MANUAL_REBUILD_MSG)
+    target_ref = await asyncio.to_thread(mm._own_container_id) or CONTAINER_NAME
+    insp = await asyncio.to_thread(
+        subprocess.run,
+        [*prefix, "inspect", target_ref],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    if insp.returncode != 0:
+        raise RuntimeError("Kunne ikke finde hubbens egen Docker-container.")
+    info_list = json.loads(insp.stdout or "[]")
+    if not info_list:
+        raise RuntimeError("Kunne ikke finde hubbens egen Docker-container.")
+    old_id = str(info_list[0].get("Id") or "")
+    old_name = str(info_list[0].get("Name") or "").lstrip("/")
+    if not old_id or not old_name:
+        raise RuntimeError("Kunne ikke finde hubbens egen Docker-container.")
+
+    repo_l = f"ghcr.io/{GITHUB_REPO.lower()}"
+    candidates: list[str] = []
+    if rel and rel.get("latest_tag"):
+        candidates.append(f"{repo_l}:{rel['latest_tag']}")
+    candidates.append(f"{repo_l}:latest")
+
+    chosen_image = ""
+    needed_base = slots.base_of(root)
+    for cand in candidates:
+        _check_cancelled()
+        say(f"Henter Docker-image {cand}...")
+        save("running", "Henter ny Docker-pakke...")
+        proc = await asyncio.create_subprocess_exec(
+            *prefix, "pull", cand,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+        )
+        assert proc.stdout is not None
+        while True:
+            line = await proc.stdout.readline()
+            if not line:
+                break
+            txt = line.decode("utf-8", errors="replace").rstrip()
+            if txt:
+                say(txt)
+        rc = await proc.wait()
+        if rc == 0:
+            chosen_image = cand
+            break
+    if not chosen_image:
+        raise RuntimeError("Det nye Docker-image er endnu ikke færdigbygget på GitHub. Prøv igen om et par minutter.")
+
+    base_chk = await asyncio.to_thread(
+        subprocess.run,
+        [*prefix, "run", "--rm", "--entrypoint", "cat", chosen_image, "/opt/ai-cli-hub/BASE"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    try:
+        img_base = int((base_chk.stdout or "").strip()) if base_chk.returncode == 0 else 0
+    except ValueError:
+        img_base = 0
+    if img_base < needed_base:
+        raise RuntimeError("Det nye Docker-image er endnu ikke færdigbygget på GitHub. Prøv igen om et par minutter.")
+
+    if restart_policy != "force":
+        while not _FORCE_RESTART_NOW and (active := _at_work()):
+            _check_cancelled()
+            names = ", ".join(a.get("title", "Opgave")[:32] for a in active[:3])
+            save("waiting_for_agents", f"Venter på {len(active)} opgaver. {names}")
+            await asyncio.sleep(2)
+
+    _CAN_CANCEL = False
+    handover.rest(True)
+    if await asyncio.to_thread(vm_inside.on):
+        save("running", "Slukker testmaskinerne pænt...")
+    await asyncio.to_thread(vm_inside.stop_all)
+    save("restarting", "Opdaterer Docker-containeren (tager under et minut)...", new_version=new_version)
+
+    run_res = await asyncio.to_thread(
+        subprocess.run,
+        [
+            *prefix, "run", "-d", "--rm", "--user", "root",
+            "--label", "dk.aihub.helper=self-update",
+            "-v", "/var/run/docker.sock:/var/run/docker.sock",
+            "--entrypoint", "/opt/ai-cli-hub/venv/bin/python",
+            chosen_image, "-c", _DOCKER_SWAP_SCRIPT, old_id, old_name, chosen_image,
+        ],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if run_res.returncode != 0:
+        raise RuntimeError(f"Kunne ikke starte opdateringen: {(run_res.stderr or '').strip()[-240:]}")
+    while _current_job().get("status") == "restarting":
+        await asyncio.sleep(2)
+
+
+async def _run_self_update_worker(
+    source: str,
+    channel: str,
+    restart_policy: str = "wait",
+    confirm_rebuild: bool = False,
+) -> None:
     global _CAN_CANCEL
     log_lines: list[str] = []
     stage = None
@@ -559,8 +872,8 @@ async def _run_self_update_worker(source: str, channel: str, restart_policy: str
             return
 
         mode = await asyncio.to_thread(_detect_update_mode)
-        if mode not in ("slots", "host_ssh_build"):
-            raise RuntimeError("Hubben skal opdateres på serveren")
+        if mode not in ("slots", "host_ssh_build", "docker_sock"):
+            raise RuntimeError(_MANUAL_REBUILD_MSG)
         own_src = _own_source()
         local = await asyncio.to_thread(_detect_local_src_version) if own_src else None
         rel = None
@@ -587,14 +900,30 @@ async def _run_self_update_worker(source: str, channel: str, restart_policy: str
                 try:
                     slot = await asyncio.to_thread(slots.prepare, root, say)
                 except slots.NeedsRebuild as exc:
-                    if not own_src or await asyncio.to_thread(_rebuild_mode) != "host_ssh_build":
-                        raise RuntimeError(f"{exc} Kør på serveren: git pull && docker compose up -d --build")
+                    rmode = await asyncio.to_thread(_rebuild_mode)
+                    if rmode not in ("host_ssh_build", "docker_sock"):
+                        raise RuntimeError(_MANUAL_REBUILD_MSG)
+                    if not confirm_rebuild:
+                        _save(
+                            "needs_rebuild",
+                            _NEEDS_REBUILD_MSG,
+                            new_version=new_version,
+                            rebuild_source=source,
+                            rebuild_mode=rmode,
+                        )
+                        return
                     say(str(exc))
+                    if rmode == "docker_sock" or not own_src:
+                        await _docker_sock_self_update(root, rel, new_version, restart_policy, say, _save)
+                        return
                 else:
                     activate_source()
                     await _switch_without_downtime(slot, say, _save)
                     stage = None  # behold den gamle mappe som sikkerhedskopi
                     return
+            elif mode == "docker_sock":
+                await _docker_sock_self_update(root, rel, new_version, restart_policy, say, _save)
+                return
 
         _check_cancelled()
         build_dir = str((Path(HOST_SRC_DIR) if stage.parent == CONTAINER_SRC_DIR else Path(HOST_SRC_DIR).parent) / stage.name) if stage else HOST_SRC_DIR
@@ -670,14 +999,19 @@ async def _run_self_update_worker(source: str, channel: str, restart_policy: str
             await asyncio.to_thread(shutil.rmtree, stage, True)
 
 
-async def start_hub_self_update(source: str = "auto", channel: str = "beta", restart_policy: str = "ask") -> dict[str, Any]:
+async def start_hub_self_update(
+    source: str = "auto",
+    channel: str = "beta",
+    restart_policy: str = "ask",
+    confirm_rebuild: bool = False,
+) -> dict[str, Any]:
     global _UPDATE_TASK, _CANCEL_WAITING, _FORCE_RESTART_NOW, _CAN_CANCEL
     cur = _read_status()
     if _UPDATE_TASK and not _UPDATE_TASK.done():
         return {"blocked": False, "active_agents": _get_active_agents(), "job": cur}
     policy = restart_policy if restart_policy in ("ask", "wait", "force") else "ask"
     active = _get_active_agents()
-    if policy == "ask" and active and not await asyncio.to_thread(slots.supervised):
+    if policy == "ask" and active and (confirm_rebuild or not await asyncio.to_thread(slots.supervised)):
         return {"blocked": True, "active_agents": active, "job": cur}
     src = source if source in ("auto", "github", "local", "previous") else "auto"
     ch = "stable" if channel == "stable" else "beta"
@@ -691,7 +1025,9 @@ async def start_hub_self_update(source: str = "auto", channel: str = "beta", res
         return {"blocked": False, "active_agents": active, "job": _read_status()}
     _CANCEL_WAITING = _FORCE_RESTART_NOW = False
     _CAN_CANCEL = True
-    _UPDATE_TASK = asyncio.create_task(_run_self_update_worker(src, ch, "force" if policy == "force" else "wait"))
+    _UPDATE_TASK = asyncio.create_task(
+        _run_self_update_worker(src, ch, "force" if policy == "force" else "wait", confirm_rebuild=confirm_rebuild)
+    )
     _UPDATE_TASK.add_done_callback(lambda _: lock.close())
     await asyncio.sleep(0.05)
     return {"blocked": False, "active_agents": active, "job": _read_status()}
@@ -705,6 +1041,9 @@ def force_restart_waiting_update() -> dict[str, Any]:
 
 def cancel_waiting_update() -> dict[str, Any]:
     global _CANCEL_WAITING
+    if _read_status().get("status") == "needs_rebuild" and not (_UPDATE_TASK and not _UPDATE_TASK.done()):
+        _write_status({"status": "idle", "phase": "Opdateringen blev annulleret", "log": ""})
+        return {**get_update_job_status(), "cancelled": True}
     if _CAN_CANCEL:
         _CANCEL_WAITING = True
     return {**get_update_job_status(), "cancelled": _CAN_CANCEL}
